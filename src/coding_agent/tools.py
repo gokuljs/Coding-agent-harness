@@ -61,6 +61,34 @@ class _Bash(_Arguments):
     timeout_seconds: int = Field(default=60, ge=1, le=120)
 
 
+_WORKSPACE_TOOLS = {
+    "read": (_Read, "Read numbered lines from a UTF-8 file.", "_prepare_read"),
+    "grep": (_Search, "Search files for a regular expression and return matching lines.", "_prepare_grep"),
+    "glob": (_Search, "Find files by a glob such as **/*.py.", "_prepare_glob"),
+    "write": (_Write, "Create or replace a UTF-8 file after user approval.", "_prepare_write"),
+    "edit": (_Edit, "Replace a unique occurrence of exact text after user approval.", "_prepare_edit"),
+    "bash": (_Bash, "Run a Bash command on the host after user approval.", "_prepare_bash"),
+}
+
+
+def workspace_tool_definitions() -> list[ToolDefinition]:
+    """Describe the tool catalog without accessing a workspace."""
+    definitions = []
+    for name, (schema, description, _) in _WORKSPACE_TOOLS.items():
+        parameters = schema.model_json_schema()
+        parameters.pop("title", None)
+        for field in parameters["properties"].values():
+            field.pop("title", None)
+            field.pop("default", None)
+        definitions.append(ToolDefinition(
+            name=name,
+            description=description,
+            parameters_json_schema=parameters,
+            strict=False,
+        ))
+    return definitions
+
+
 @dataclass(frozen=True)
 class PreparedTool:
     approval: str | None
@@ -104,37 +132,17 @@ class WorkspaceTools:
         if not stat.S_ISDIR(info.st_mode):
             raise WorkspaceToolError("Workspace must be a directory.")
         self._identity = (info.st_dev, info.st_ino)
-        self._handlers = {
-            "read": (_Read, "Read numbered lines from a UTF-8 file.", self._prepare_read),
-            "grep": (_Search, "Search files for a regular expression and return matching lines.", self._prepare_grep),
-            "glob": (_Search, "Find files by a glob such as **/*.py.", self._prepare_glob),
-            "write": (_Write, "Create or replace a UTF-8 file after user approval.", self._prepare_write),
-            "edit": (_Edit, "Replace a unique occurrence of exact text after user approval.", self._prepare_edit),
-            "bash": (_Bash, "Run a Bash command on the host after user approval.", self._prepare_bash),
-        }
 
     @property
     def definitions(self) -> list[ToolDefinition]:
-        definitions = []
-        for name, (schema, description, _) in self._handlers.items():
-            parameters = schema.model_json_schema()
-            parameters.pop("title", None)
-            for field in parameters["properties"].values():
-                field.pop("title", None)
-                field.pop("default", None)
-            definitions.append(ToolDefinition(
-                name=name,
-                description=description,
-                parameters_json_schema=parameters,
-                strict=False,
-            ))
-        return definitions
+        return workspace_tool_definitions()
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> PreparedTool:
-        if name not in self._handlers:
+        if name not in _WORKSPACE_TOOLS:
             raise WorkspaceToolError(f"Unknown tool {name!r}.")
-        schema, _, prepare = self._handlers[name]
+        schema, _, method = _WORKSPACE_TOOLS[name]
         try:
+            prepare = getattr(self, method)
             return prepare(schema.model_validate(arguments))
         except ValidationError as exc:
             details = "; ".join(

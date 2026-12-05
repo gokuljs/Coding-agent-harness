@@ -38,6 +38,16 @@ Set `LOGFIRE_TOKEN` to a [project write token](https://pydantic.dev/docs/logfire
 
 Expand a model or tool step to see its payload spans. Within a payload, sort by `cipher.payload.part` and read the `cipher.payload.text` fields in order. Cipher masks detected secrets before splitting the text for Logfire. The local cassette retains the original content for replay.
 
+## Replay a session offline
+
+After the project dependencies are installed, run:
+
+```sh
+uv run --offline --no-sync coding-agent-replay /path/to/session.json
+```
+
+Cipher feeds saved prompts, steering, and approval decisions through the current Python agent. Model and tool responses come from the tape. Replay leaves the workspace untouched and reports the first divergent step with a nonzero exit status.
+
 ## Check the two flows
 
 The demo uses a fake model and needs no API key. Start it with a temporary workspace:
