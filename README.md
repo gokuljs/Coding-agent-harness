@@ -4,18 +4,15 @@ cipher is a terminal coding agent.
 
 ## Run cipher
 
-Install Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), Bash, ripgrep, and [Bun 1.3.14 or newer](https://opentui.com/docs/getting-started/runtime-support/). From the checkout root, run:
+Install Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), Bash, and ripgrep. Cipher uses [Bun 1.3.14 or newer](https://opentui.com/docs/getting-started/runtime-support/). If Bun is missing or older, the launcher can use npm to install the required version for this checkout.
 
 ```sh
-uv sync --locked
-(cd tui && bun install --frozen-lockfile)
+./start.sh --workspace /path/to/project
 ```
 
-Create a local `.env` from `.env.example` if you don't already have one. The file is ignored by Git. Fill in `OPENAI_API_KEY` and set `CODING_AGENT_MODEL` to a model your project can use. The example selects OpenAI and `gpt-5-mini`. Exported shell variables take precedence over the file.
+The launcher installs the locked dependencies, creates a local `.env` from `.env.example` if needed, and opens Cipher. Cipher starts the Python worker. The launcher uses the Bun on your path or the executable specified by `CIPHER_BUN`.
 
-```sh
-bun tui/src/main.tsx --workspace /path/to/project
-```
+For a live model, fill in `OPENAI_API_KEY` in `.env` and set `CODING_AGENT_MODEL` to a model your project can use. The example selects OpenAI and `gpt-5-mini`. Exported shell variables take precedence over the file.
 
 Omit `--workspace` to use the current directory. To use another provider, set `CODING_AGENT_PROVIDER` to `anthropic`, `openrouter`, or `self-hosted` and enter its model ID in `CODING_AGENT_MODEL`. OpenRouter uses an ID in `provider/model` form. Self-hosted servers need an OpenAI-compatible `CODING_AGENT_BASE_URL` that supports tool calls. Set the matching key shown in `.env.example` if required.
 
@@ -34,8 +31,8 @@ The demo uses a fake model and needs no API key. Start it with a temporary works
 
 ```sh
 demo_workspace="$(mktemp -d)"
-printf 'Original\\n' > "$demo_workspace/note.txt"
-bun tui/src/main.tsx --demo --workspace "$demo_workspace"
+printf '%s\n' Original > "$demo_workspace/note.txt"
+./start.sh --demo --workspace "$demo_workspace"
 ```
 
 Send `wait` and then another message to see it queue. Send `edit note.txt Original => Replacement` to review the proposed change. You can approve, deny, or type `/steer Explain the change` while the approval is visible.
