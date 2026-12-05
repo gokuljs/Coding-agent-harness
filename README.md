@@ -20,8 +20,9 @@ Omit `--workspace` to use the current directory. To use another provider, set `C
 
 - **Enter** sends a message. Messages sent during a run wait in order until it ends. **Shift+Enter** inserts a newline.
 - **`/steer <message>`** changes direction within the active run. It waits for the current model call or running tool and skips tool calls that are still pending from that response. The transcript shows when steering is queued and applied.
-- **Tab** moves between the composer, approval review when present, and transcript. In review, **←/→** selects **Deny** or **Approve once**, and **Enter** confirms. **Esc** returns to the composer. The review stays visible while you type a steering message. The first action for the pending proposal takes effect.
-- **PgUp/PgDn** scrolls the transcript or the focused approval preview. **Ctrl+C** copies a selection or exits.
+- **Tab** moves between the composer, approval review when present, transcript, and backend logs. In review, **←/→** selects **Deny** or **Approve once**, and **Enter** confirms. **Esc** returns to the composer. The review stays visible while you type a steering message. The first action for the pending proposal takes effect.
+- **Ctrl+L** shows or hides the backend logs. The pane opens at startup with the composer focused. It shows worker startup, model calls, tools, approvals, and errors. Tool output appears in the transcript.
+- **PgUp/PgDn** scrolls the focused log pane or approval preview, or the transcript. **Ctrl+C** copies a selection or exits.
 
 `read`, `grep`, and `glob` run inside the workspace automatically. `write` and `edit` show the proposed diff for approval. Each `bash` invocation shows its command and working directory. Approved commands run with your host account's permissions.
 

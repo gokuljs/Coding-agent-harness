@@ -23,7 +23,9 @@ const phaseLabels: Record<Phase, string> = {
 }
 
 type Entry = { label: string; text: string; color: string }
-type Focus = "composer" | "review" | "transcript"
+type Focus = "composer" | "review" | "transcript" | "logs"
+
+const MAX_LOG_LINES = 200
 
 interface AppProps {
   workspace: string
@@ -33,20 +35,34 @@ interface AppProps {
 
 export function App({ workspace, startWorker, onExit }: AppProps) {
   const renderer = useRenderer()
-  const { height } = useTerminalDimensions()
+  const { width, height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
+  const logs = useRef<ScrollBoxRenderable>(null)
   const connection = useRef<WorkerConnection>(null)
   const reviewActionSent = useRef<string | null>(null)
   const pressedChoice = useRef<boolean | null>(null)
   const [entries, setEntries] = useState<Entry[]>([])
+  const [workerLogs, setWorkerLogs] = useState<string[]>([])
+  const [logsOpen, setLogsOpen] = useState(true)
   const [status, setStatus] = useState("Starting worker")
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
   const [approvalChoice, setApprovalChoice] = useState(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
+
+  const logsFit = height >= (approval ? 18 : 11)
+  const showLogs = logsOpen && logsFit
+  const logRows = approval ? 3 : Math.min(6, Math.floor(height / 4))
+  const reviewSpace = height - (width < 80 ? 10 : 9) - (showLogs ? logRows + 2 : 0)
+  const reviewRows = Math.max(1, Math.min(10, reviewSpace))
+  const surfaces: Focus[] = ["composer"]
+  if (approval) surfaces.push("review")
+  surfaces.push("transcript")
+  if (showLogs) surfaces.push("logs")
+  const activeFocus = surfaces.includes(focus) ? focus : "composer"
 
   function addEntry(label: string, text: string, color = colors.muted) {
     setEntries((current) => [...current, { label, text, color }])
@@ -94,6 +110,12 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
       }
     }
 
+    function receiveLog(line: string) {
+      if (!active) return
+      const displayLine = visibleText(line)
+      setWorkerLogs((current) => [...current.slice(-(MAX_LOG_LINES - 1)), displayLine])
+    }
+
     function disconnected(reason: string) {
       if (!active) return
       connection.current = null
@@ -105,7 +127,7 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
 
     let worker: WorkerConnection
     try {
-      worker = startWorker(receive, disconnected)
+      worker = startWorker(receive, disconnected, receiveLog)
       connection.current = worker
     } catch (error) {
       disconnected(errorText(error))
@@ -119,8 +141,8 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
   }, [startWorker])
 
   useEffect(() => {
-    if (!approval) setFocus((current) => current === "review" ? "composer" : current)
-  }, [approval])
+    if (focus !== activeFocus) setFocus(activeFocus)
+  }, [focus, activeFocus])
 
   function markReviewAction(id: string, feedback: string) {
     reviewActionSent.current = id
@@ -168,8 +190,6 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
     })
   }
 
-  const activeFocus = focus === "review" && !approval ? "composer" : focus
-
   useKeyboard((key) => {
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
@@ -178,15 +198,21 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
       else onExit()
       return
     }
+    if (key.ctrl && key.name === "l" && logsFit) {
+      key.preventDefault()
+      setLogsOpen((open) => !open)
+      return
+    }
     if (key.name === "pageup" || key.name === "pagedown") {
       key.preventDefault()
-      const scrollbox = activeFocus === "review" ? preview.current : transcript.current
+      const scrollbox = activeFocus === "review"
+        ? preview.current
+        : activeFocus === "logs" ? logs.current : transcript.current
       scrollbox?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport")
       return
     }
     if (key.name === "tab") {
       key.preventDefault()
-      const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
       const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
       setFocus(surfaces[(next + surfaces.length) % surfaces.length])
       return
@@ -205,13 +231,14 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
   const composerFocused = connected && activeFocus === "composer"
   const reviewFocused = activeFocus === "review"
   const transcriptFocused = activeFocus === "transcript"
+  const logsFocused = activeFocus === "logs"
   const footer = !connected
     ? "Ctrl+C exit"
     : reviewFocused
       ? reviewFeedback
         ? "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
         : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
-      : transcriptFocused
+      : transcriptFocused || logsFocused
         ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
         : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
@@ -266,6 +293,30 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
           </box>
         ))}
       </scrollbox>
+      {showLogs && (
+        <box
+          flexShrink={0}
+          flexDirection="column"
+          paddingX={1}
+          backgroundColor={colors.panel}
+          border={["top"]}
+          borderColor={logsFocused ? colors.accent : colors.edge}
+        >
+          <text fg={logsFocused ? colors.accent : colors.text} truncate>
+            {logsFocused ? "▸ " : ""}Backend logs · Ctrl+L hide
+          </text>
+          <scrollbox
+            ref={logs}
+            height={logRows}
+            focused={logsFocused}
+            stickyScroll
+            stickyStart="bottom"
+            verticalScrollbarOptions={{ visible: false }}
+          >
+            <text fg={colors.muted} wrapMode="char">{workerLogs.join("\n") || "Waiting for backend output"}</text>
+          </scrollbox>
+        </box>
+      )}
       {approval && (
         <box
           flexShrink={0}
@@ -279,7 +330,7 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
           <scrollbox
             key={approval.approval_id}
             ref={preview}
-            height={Math.max(1, Math.min(10, height - 9))}
+            height={reviewRows}
             verticalScrollbarOptions={{ visible: false }}
           >
             <text fg={colors.text} wrapMode="char">{visibleText(approval.details)}</text>
@@ -316,7 +367,7 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
           ]}
         />
       </box>
-      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>{footer}</text>
+      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>{footer}{logsFit && !showLogs ? " · Ctrl+L logs" : ""}</text>
     </box>
   )
 }

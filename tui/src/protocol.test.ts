@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { parseSubmission, type WorkerEvent } from "./protocol"
-import { readWorkerEvents } from "./worker"
+import { readWorkerEvents, readWorkerLogs } from "./worker"
 
 test("ordinary text stays a prompt and only /steer redirects a run", () => {
   expect(parseSubmission("Check /steer in the docs")).toEqual({
@@ -40,4 +40,29 @@ test("an incomplete approval event fails the transport", async () => {
     },
   })
   await expect(readWorkerEvents(stream, () => {})).rejects.toThrow("ended during an event")
+})
+
+test("backend stderr lines arrive before exit and long lines stay bounded", async () => {
+  const lines: string[] = []
+  const firstLine = Promise.withResolvers<void>()
+  let writer!: ReadableStreamDefaultController<Uint8Array>
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      writer = controller
+    },
+  })
+  const settled = readWorkerLogs(stream, (line) => {
+    lines.push(line)
+    firstLine.resolve()
+  })
+  const encoder = new TextEncoder()
+  for (const byte of encoder.encode("café started\r\n")) writer.enqueue(Uint8Array.of(byte))
+  await firstLine.promise
+  expect(lines).toEqual(["café started"])
+
+  writer.enqueue(encoder.encode("x".repeat(700)))
+  writer.enqueue(encoder.encode("x".repeat(700) + "\n\nworker stopped"))
+  writer.close()
+  await settled
+  expect(lines).toEqual(["café started", "x".repeat(512) + "…", "worker stopped"])
 })
