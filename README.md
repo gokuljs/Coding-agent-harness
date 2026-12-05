@@ -1,3 +1,50 @@
 # cipher
 
 cipher is a terminal coding agent.
+
+## Run cipher
+
+Install Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), Bash, ripgrep, and [Bun 1.3.14 or newer](https://opentui.com/docs/getting-started/runtime-support/). From the checkout root, run:
+
+```sh
+uv sync --locked
+(cd tui && bun install --frozen-lockfile)
+```
+
+Create a local `.env` from `.env.example` if you don't already have one. The file is ignored by Git. Fill in `OPENAI_API_KEY` and set `CODING_AGENT_MODEL` to a model your project can use. The example selects OpenAI and `gpt-5-mini`. Exported shell variables take precedence over the file.
+
+```sh
+bun tui/src/main.tsx --workspace /path/to/project
+```
+
+Omit `--workspace` to use the current directory. To use another provider, set `CODING_AGENT_PROVIDER` to `anthropic`, `openrouter`, or `self-hosted` and enter its model ID in `CODING_AGENT_MODEL`. OpenRouter uses an ID in `provider/model` form. Self-hosted servers need an OpenAI-compatible `CODING_AGENT_BASE_URL` that supports tool calls. Set the matching key shown in `.env.example` if required.
+
+## Use the terminal
+
+- **Enter** sends a message. Messages sent during a run wait in order until it ends. **Shift+Enter** inserts a newline.
+- **`/steer <message>`** changes direction within the active run. It waits for the current model call or running tool and skips tool calls that are still pending from that response. The transcript shows when steering is queued and applied.
+- **Tab** moves between the composer, approval review when present, and transcript. In review, **←/→** selects **Deny** or **Approve once**, and **Enter** confirms. **Esc** returns to the composer. The review stays visible while you type a steering message. The first action for the pending proposal takes effect.
+- **PgUp/PgDn** scrolls the transcript or the focused approval preview. **Ctrl+C** copies a selection or exits.
+
+`read`, `grep`, and `glob` run inside the workspace automatically. `write` and `edit` show the proposed diff for approval. Each `bash` invocation shows its command and working directory. Approved commands run with your host account's permissions.
+
+## Check the two flows
+
+The demo uses a fake model and needs no API key. Start it with a temporary workspace:
+
+```sh
+demo_workspace="$(mktemp -d)"
+printf 'Original\\n' > "$demo_workspace/note.txt"
+bun tui/src/main.tsx --demo --workspace "$demo_workspace"
+```
+
+Send `wait` and then another message to see it queue. Send `edit note.txt Original => Replacement` to review the proposed change. You can approve, deny, or type `/steer Explain the change` while the approval is visible.
+
+After setting the OpenAI key, relaunch without `--demo` in the same temporary workspace. Ask the model to use the `read` tool on `note.txt` and check that the transcript shows the tool result followed by the model's answer.
+
+Run the automated tests from the checkout root:
+
+```sh
+uv run --locked python -m unittest discover -s backend/tests
+(cd tui && bun run typecheck && bun test)
+```
