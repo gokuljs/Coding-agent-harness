@@ -182,44 +182,30 @@ test("a mouse release over Approve does not count as a click on the control", as
   }
 })
 
-test("backend logs start visible, follow live output, and toggle without losing the draft", async () => {
-  const { terminal, emit, emitLog, sent } = await renderApp()
+test("the manual developer log path stays visible while the worker starts", async () => {
+  const devLogPath = "/test/dev directory/backend.log"
+  const { terminal, emit } = await renderApp(88, 24, false, devLogPath)
   try {
+    const startup = await terminal.waitForFrame((frame) => frame.includes(devLogPath))
+    expect(startup).toContain("Backend log")
     act(() => emit({ type: "status", phase: "idle" }))
-    await terminal.waitForFrame((frame) => frame.includes("Backend logs"))
-    act(() => emitLog("Backend is running"))
-    await terminal.waitForFrame((frame) => frame.includes("Backend is running"))
-    await terminal.mockInput.typeText("composer draft")
-
-    act(() => terminal.mockInput.pressTab({ shift: true }))
-    await terminal.waitForFrame((frame) => frame.includes("▸ Backend logs"))
-    act(() => terminal.mockInput.pressKey("l", { ctrl: true }))
-    const hidden = await terminal.waitForFrame((frame) => !frame.includes("Backend logs"))
-    expect(hidden).toContain("composer draft")
-    expect(hidden).toContain("Ctrl+L logs")
-
-    act(() => emitLog("Received while hidden"))
-    act(() => terminal.mockInput.pressKey("l", { ctrl: true }))
-    await terminal.waitForFrame((frame) => frame.includes("Received while hidden"))
-    await terminal.mockInput.typeText(" preserved")
-    act(() => terminal.mockInput.pressEnter())
-    expect(sent).toEqual([{ type: "prompt", text: "composer draft preserved" }])
+    const ready = await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    expect(ready).toContain(devLogPath)
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
   }
 })
 
-async function renderApp(width = 88, height = 24, useMouse = false) {
+async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string) {
   const sent: WorkerRequest[] = []
   let receive: ((event: WorkerEvent) => void) | undefined
-  let receiveLog: ((line: string) => void) | undefined
   const terminal = await testRender(
     <App
       workspace="/test/workspace"
-      startWorker={(handle, _disconnected, handleLog) => {
+      devLogPath={devLogPath}
+      startWorker={(handle) => {
         receive = handle
-        receiveLog = handleLog
         return {
           async send(request) {
             sent.push(request)
@@ -235,10 +221,6 @@ async function renderApp(width = 88, height = 24, useMouse = false) {
   return {
     terminal,
     sent,
-    emitLog(line: string) {
-      if (!receiveLog) throw new Error("Worker log handler is missing.")
-      receiveLog(line)
-    },
     emit(event: WorkerEvent) {
       if (!receive) throw new Error("Worker event handler is missing.")
       receive(event)

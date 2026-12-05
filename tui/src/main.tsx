@@ -15,7 +15,7 @@ async function main() {
     },
   })
   if (values.help) {
-    console.log("Usage: bun tui/src/main.tsx [--workspace <directory>] [--demo]")
+    console.log("Usage: ./start.sh [--workspace <directory>] [--demo] [--dev]")
     return
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -23,13 +23,15 @@ async function main() {
   }
   const workspace = resolve(values.workspace ?? process.cwd())
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url))
+  const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
   renderer.once("destroy", () => root.unmount())
   root.render(
     <App
       workspace={workspace}
-      startWorker={workerLauncher(projectRoot, workspace, values.demo ?? false)}
+      startWorker={workerLauncher(projectRoot, workspace, values.demo ?? false, devLogPath)}
+      devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}
     />,
   )

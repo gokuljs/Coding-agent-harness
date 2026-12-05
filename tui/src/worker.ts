@@ -8,11 +8,9 @@ export interface WorkerConnection {
 export type StartWorker = (
   receive: (event: WorkerEvent) => void,
   disconnected: (reason: string) => void,
-  receiveLog: (line: string) => void,
 ) => WorkerConnection
 
 const MAX_EVENT_LENGTH = 1_000_000
-const MAX_LOG_LINE_LENGTH = 512
 
 export async function readWorkerEvents(
   stream: ReadableStream<Uint8Array>,
@@ -34,33 +32,8 @@ export async function readWorkerEvents(
   if (pending.trim()) throw new Error("Worker connection ended during an event.")
 }
 
-export async function readWorkerLogs(
-  stream: ReadableStream<Uint8Array>,
-  receive: (line: string) => void,
-): Promise<void> {
-  let pending = ""
-  let truncated = false
-  function flush() {
-    const line = pending.trimEnd()
-    if (line || truncated) receive(truncated ? `${line}…` : line)
-    pending = ""
-    truncated = false
-  }
-
-  for await (const chunk of decodeText(stream)) {
-    const parts = chunk.split("\n")
-    for (const [index, part] of parts.entries()) {
-      const room = MAX_LOG_LINE_LENGTH - pending.length
-      pending += part.slice(0, room)
-      if (part.length > room) truncated = true
-      if (index < parts.length - 1) flush()
-    }
-  }
-  flush()
-}
-
-export function workerLauncher(projectRoot: string, workspace: string, demo: boolean): StartWorker {
-  return (receive, disconnected, receiveLog) => {
+export function workerLauncher(projectRoot: string, workspace: string, demo: boolean, devLogPath?: string): StartWorker {
+  return (receive, disconnected) => {
     const cmd = [
       "uv", "run", "--project", projectRoot, "--locked", "coding-agent-worker", "--workspace", workspace,
     ]
@@ -70,22 +43,36 @@ export function workerLauncher(projectRoot: string, workspace: string, demo: boo
       cwd: projectRoot,
       stdin: "pipe",
       stdout: "pipe",
-      stderr: "pipe",
+      stderr: devLogPath ? Bun.file(devLogPath) : "pipe",
     })
     let closing: Promise<void> | undefined
     let pendingSend = Promise.resolve()
     let protocolError = ""
-    const stdoutDone = readWorkerEvents(child.stdout, receive).catch((error: unknown) => {
+    let receivedStatus = false
+    let receivedError = false
+    const stdoutDone = readWorkerEvents(child.stdout, (event) => {
+      if (event.type === "status") receivedStatus = true
+      if (event.type === "error") receivedError = true
+      receive(event)
+    }).catch((error: unknown) => {
       protocolError = `Worker protocol error. ${errorText(error)}`
       if (child.exitCode === null) child.kill()
     })
-    const stderrDone = readWorkerLogs(child.stderr, receiveLog).catch(() => {})
+    let stderrTail = ""
+    const stderr = child.stderr
+    const stderrDone = (async () => {
+      if (!stderr || typeof stderr === "number") return
+      for await (const chunk of decodeText(stderr)) {
+        stderrTail = (stderrTail + chunk).slice(-2048)
+      }
+    })().catch(() => {})
     void (async () => {
       const code = await child.exited
       await Promise.all([stdoutDone, stderrDone])
       if (closing) return
       const status = code === 0 ? "Worker stopped." : `Worker exited with code ${code}.`
-      disconnected(protocolError || status)
+      const startupError = code !== 0 && !receivedStatus && !receivedError ? stderrTail.trim() : ""
+      disconnected(protocolError || (startupError ? `${status}\n${startupError}` : status))
     })()
 
     return {

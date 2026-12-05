@@ -14,6 +14,53 @@ supported_bun() {
     "$minimum_bun" >/dev/null 2>&1
 }
 
+open_dev_terminal() (
+  [[ "$(uname -s)" == Darwin ]] || exit 1
+  umask 077
+  follower="$1/Cipher Backend Logs.command"
+  cat > "$follower" <<'FOLLOW_LOG' || exit 1
+#!/usr/bin/env bash
+set -eu
+
+log_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+IFS= read -r cipher_pid < "$log_dir/cipher.pid"
+
+if ! kill -0 "$cipher_pid" 2>/dev/null; then
+  exec cat "$log_dir/backend.log"
+fi
+
+tail -n +1 -f "$log_dir/backend.log" &
+tail_pid=$!
+cleanup() {
+  kill "$tail_pid" 2>/dev/null || true
+  wait "$tail_pid" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 0' HUP INT TERM
+
+while kill -0 "$cipher_pid" 2>/dev/null && kill -0 "$tail_pid" 2>/dev/null; do
+  sleep 1
+done
+FOLLOW_LOG
+  chmod u+x "$follower" || exit 1
+  open -g -a Terminal "$follower" >/dev/null 2>&1
+)
+
+dev=false
+help_requested=false
+parse_options=true
+for arg in "$@"; do
+  shift
+  if [[ "$parse_options" == true ]]; then
+    case "$arg" in
+      --dev) dev=true; continue ;;
+      -h|--help) help_requested=true ;;
+      --) parse_options=false ;;
+    esac
+  fi
+  set -- "$@" "$arg"
+done
+
 command -v uv >/dev/null || fail "Install uv with Python 3.12 or newer to start Cipher."
 
 if [[ -n "${CIPHER_BUN:-}" ]]; then
@@ -39,4 +86,17 @@ fi
 
 uv sync --project "$project_root" --locked
 "$bun_binary" install --cwd "$project_root/tui" --frozen-lockfile
-exec "$bun_binary" --no-env-file "$project_root/tui/src/main.tsx" "$@"
+dev_log_path=""
+dev_log_fallback=""
+if [[ "$dev" == true && "$help_requested" == false ]]; then
+  log_dir="$(mktemp -d "${TMPDIR:-/tmp}/cipher-dev.XXXXXX")"
+  dev_log_path="$log_dir/backend.log"
+  (umask 077; : > "$dev_log_path"; printf '%s\n' "$$" > "$log_dir/cipher.pid")
+  if ! open_dev_terminal "$log_dir"; then
+    printf 'Cipher could not open the log terminal. Follow this file with tail -f\n%s\n' "$dev_log_path" >&2
+    dev_log_fallback=1
+  fi
+fi
+
+CIPHER_DEV_LOG_PATH="$dev_log_path" CIPHER_DEV_LOG_FALLBACK="$dev_log_fallback" \
+  exec "$bun_binary" --no-env-file "$project_root/tui/src/main.tsx" "$@"
