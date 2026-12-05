@@ -27,6 +27,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.providers import ProviderConfigurationError, configured_model
+from coding_agent.recording import Recording, recording_directory
 from coding_agent.settings import load_settings
 from coding_agent.tools import WorkspaceTools
 
@@ -63,7 +64,7 @@ def _log_event(event: dict[str, Any]) -> None:
         _log(f"{label} queued ({event['count']} pending).")
     elif kind == "steering_applied":
         _log("Steering applied.")
-    elif kind == "error":
+    elif kind in ("error", "warning"):
         _log("Worker reported an error. See the transcript.", level="WARN")
 
 
@@ -78,8 +79,8 @@ def _error(message: str) -> None:
     _emit({"type": "error", "message": message})
 
 
-async def _serve(model: ModelClient, tools: ToolRegistry) -> int:
-    session = AgentSession(model, tools, _emit)
+async def _serve(model: ModelClient, tools: ToolRegistry, recording: Recording | None = None) -> int:
+    session = AgentSession(model, tools, _emit, observe=recording.observe if recording else None)
     stdin = sys.stdin.buffer
     transport = None
     reader = None
@@ -125,7 +126,11 @@ async def _serve(model: ModelClient, tools: ToolRegistry) -> int:
     finally:
         if transport is not None:
             transport.close()
-        await session.close()
+        try:
+            await session.close()
+        finally:
+            if recording is not None:
+                recording.close()
 
 
 class _DemoModel:
@@ -178,7 +183,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            model = _DemoModel() if args.demo else configured_model(load_settings())
+            settings = load_settings()
+            model = _DemoModel() if args.demo else configured_model(settings)
         except ProviderConfigurationError as error:
             _error(str(error))
             return 1
@@ -187,7 +193,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            return asyncio.run(_serve(model, tools))
+            recording = Recording(
+                recording_directory(settings),
+                lambda message: _emit({"type": "warning", "message": message}),
+            )
+            return asyncio.run(_serve(model, tools, recording))
         except BrokenPipeError:
             return 1
         except KeyboardInterrupt:

@@ -7,6 +7,15 @@ resolution-markers = [
 ]
 
 [[package]]
+name = "agenttape"
+version = "0.1.8"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/80/fb/f0ce10f15b52a3c54ab7f6a8237e6d9989af9251fb1e8758a3cf394d5886/agenttape-0.1.8.tar.gz", hash = "sha256:21065cd5606f815f723949b21452617088ffc70a188f29fa567f436c19fbea9a", size = 73847, upload-time = "2026-06-17T15:16:44.355Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/96/f0/5b9fd3b2c7aaf79a7ac07c6d5b5e3a810ad965901ded2e2962846abd7628/agenttape-0.1.8-py3-none-any.whl", hash = "sha256:039fdc1a6984424bce56a617a61037cf1764bbc0d9a8bab88bde1dbd9bff1cbf", size = 83762, upload-time = "2026-06-17T15:16:42.88Z" },
+]
+
+[[package]]
 name = "annotated-types"
 version = "0.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -192,12 +201,14 @@ name = "coding-agent-harness"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "agenttape" },
     { name = "pydantic-ai-slim", extra = ["anthropic", "openai", "openrouter"] },
     { name = "python-dotenv" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "agenttape", specifier = "==0.1.8" },
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "openrouter"], specifier = ">=2.79,<3" },
     { name = "python-dotenv", specifier = ">=1.2,<2" },
 ]

@@ -117,6 +117,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         case "error":
           addEntry("Error", event.message, colors.error)
           break
+        case "warning":
+          addEntry("Warning", event.message, colors.attention)
+          break
       }
     }
 

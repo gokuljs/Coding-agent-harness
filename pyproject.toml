@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A local terminal coding agent"
 requires-python = ">=3.12"
 dependencies = [
+    "agenttape==0.1.8",
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3",
     "python-dotenv>=1.2,<2",
 ]

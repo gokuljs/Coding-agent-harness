@@ -25,6 +25,8 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
+from coding_agent.recording import serialize_model_request, serialize_model_response
+
 
 class ModelClient(Protocol):
     async def request(
@@ -75,11 +77,13 @@ class AgentSession:
         emit: Callable[[dict[str, Any]], None],
         *,
         max_model_calls: int = 40,
+        observe: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
         self._emit = emit
         self._max_model_calls = max_model_calls
+        self._observe = observe
         self._history: list[ModelMessage] = [ModelRequest(parts=[SystemPromptPart(_INSTRUCTIONS)])]
         self._prompts: deque[str] = deque()
         self._steering: deque[str] = deque()
@@ -171,7 +175,18 @@ class AgentSession:
         for index in range(self._max_model_calls):
             self._status("model")
             with self._stage("model"):
-                response = await self._model.request(list(self._history), self._tools.definitions)
+                messages = list(self._history)
+                tools = self._tools.definitions
+                if self._observe is not None:
+                    self._observe("model_request", serialize_model_request(messages, tools))
+                try:
+                    response = await self._model.request(messages, tools)
+                except (Exception, asyncio.CancelledError) as error:
+                    if self._observe is not None:
+                        self._observe("model_error", {"type": type(error).__name__})
+                    raise
+                if self._observe is not None:
+                    self._observe("model_response", {"response": serialize_model_response(response)})
             self._history.append(response)
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
