@@ -157,8 +157,37 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.approved_edit_request()
         await self.stop()
         self.assertEqual(self.worker.returncode, 0)
-        self.assertEqual(await self.worker.stderr.read(), b"")
+        stderr = (await self.worker.stderr.read()).decode()
+        self.assertIn("Worker stopped.", stderr)
         self.assertEqual(self.note.read_text(), "Original\n")
+
+    async def test_backend_logs_stream_on_stderr_without_prompt_or_preview_content(self) -> None:
+        await self.start(demo=True)
+        private_content = "workspace-content-for-transcript-only"
+        await self.send({"type": "prompt", "text": f"write note.txt {private_content}"})
+        approval = await self.event("approval_required", name="write")
+        self.assertIn(private_content, approval["details"])
+
+        log_lines = []
+        async with asyncio.timeout(5):
+            while True:
+                line = await self.worker.stderr.readline()
+                self.assertTrue(line, "Worker exited before logging the approval.")
+                log_lines.append(line.decode())
+                if b"Waiting for approval for write." in line:
+                    break
+        self.assertIsNone(self.worker.returncode)
+        await self.send({"type": "approval", "approval_id": approval["approval_id"], "approved": False})
+        await self.event("status", phase="idle")
+        await self.stop()
+
+        logs = "".join(log_lines) + (await self.worker.stderr.read()).decode()
+        self.assertRegex(logs, r"\d{2}:\d{2}:\d{2} INFO Worker starting \(demo mode\)\.")
+        self.assertIn("Model call started.", logs)
+        self.assertIn("Approval request resolved.", logs)
+        self.assertIn("Worker stopped.", logs)
+        self.assertNotIn(private_content, logs)
+        self.assertNotIn("note.txt", logs)
 
     async def test_bad_frames_do_not_break_the_next_utf8_message(self) -> None:
         await self.start(demo=True)

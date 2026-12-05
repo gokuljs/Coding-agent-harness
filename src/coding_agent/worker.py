@@ -9,6 +9,8 @@ import os
 import stat
 import sys
 from collections.abc import Sequence
+from contextlib import suppress
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,12 +31,46 @@ from coding_agent.tools import WorkspaceTools
 
 
 MAX_REQUEST_BYTES = 1_000_000
+_TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash"})
+
+
+def _log(message: str, *, level: str = "INFO") -> None:
+    with suppress(OSError):
+        print(f"{datetime.now():%H:%M:%S} {level} {message}", file=sys.stderr, flush=True)
+
+
+def _log_event(event: dict[str, Any]) -> None:
+    # Log the event metadata only. Payloads may contain workspace or provider data.
+    kind = event["type"]
+    if kind == "status":
+        if event["phase"] == "model":
+            _log("Model call started.")
+        elif event["phase"] == "idle":
+            _log("Worker ready.")
+    elif kind in ("tool", "approval_required"):
+        name = event["name"] if event["name"] in _TOOL_NAMES else "unrecognized"
+        if kind == "approval_required":
+            _log(f"Waiting for approval for {name}.")
+        elif event["phase"] == "started":
+            _log(f"Running {name}.")
+        else:
+            _log(f"Tool request ended for {name}.")
+    elif kind == "approval_resolved":
+        _log("Approval request resolved.")
+    elif kind == "queued":
+        label = "Steering" if event["kind"] == "steer" else "Prompt"
+        _log(f"{label} queued ({event['count']} pending).")
+    elif kind == "steering_applied":
+        _log("Steering applied.")
+    elif kind == "error":
+        _log("Worker reported an error. See the transcript.", level="WARN")
 
 
 def _emit(event: dict[str, Any]) -> None:
     line = json.dumps(event, ensure_ascii=False) + "\n"
     sys.stdout.buffer.write(line.encode("utf-8", errors="backslashreplace"))
     sys.stdout.buffer.flush()
+    _log_event(event)
 
 
 def _error(message: str) -> None:
@@ -131,27 +167,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--demo", action="store_true", help="Use a deterministic demo model")
     args = parser.parse_args(argv)
 
+    mode = "demo" if args.demo else "live"
+    _log(f"Worker starting ({mode} mode).")
     try:
-        tools = WorkspaceTools(args.workspace)
-    except (OSError, ValueError):
-        _error("Choose an existing workspace directory.")
-        return 1
+        try:
+            tools = WorkspaceTools(args.workspace)
+        except (OSError, ValueError):
+            _error("Choose an existing workspace directory.")
+            return 1
 
-    try:
-        model = _DemoModel() if args.demo else configured_model()
-    except ProviderConfigurationError as error:
-        _error(str(error))
-        return 1
-    except Exception as error:
-        _error(f"The model could not be configured ({type(error).__name__}).")
-        return 1
+        try:
+            model = _DemoModel() if args.demo else configured_model()
+        except ProviderConfigurationError as error:
+            _error(str(error))
+            return 1
+        except Exception as error:
+            _error(f"The model could not be configured ({type(error).__name__}).")
+            return 1
 
-    try:
-        return asyncio.run(_serve(model, tools))
-    except BrokenPipeError:
-        return 1
-    except KeyboardInterrupt:
-        return 130
+        try:
+            return asyncio.run(_serve(model, tools))
+        except BrokenPipeError:
+            return 1
+        except KeyboardInterrupt:
+            return 130
+    finally:
+        _log("Worker stopped.")
 
 
 if __name__ == "__main__":
