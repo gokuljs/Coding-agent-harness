@@ -1,0 +1,158 @@
+"""Host one agent session over newline-delimited JSON on stdin and stdout."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import stat
+import sys
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import ToolDefinition
+
+from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
+from coding_agent.providers import ProviderConfigurationError, configured_model
+from coding_agent.tools import WorkspaceTools
+
+
+MAX_REQUEST_BYTES = 1_000_000
+
+
+def _emit(event: dict[str, Any]) -> None:
+    line = json.dumps(event, ensure_ascii=False) + "\n"
+    sys.stdout.buffer.write(line.encode("utf-8", errors="backslashreplace"))
+    sys.stdout.buffer.flush()
+
+
+def _error(message: str) -> None:
+    _emit({"type": "error", "message": message})
+
+
+async def _serve(model: ModelClient, tools: ToolRegistry) -> int:
+    session = AgentSession(model, tools, _emit)
+    stdin = sys.stdin.buffer
+    transport = None
+    reader = None
+    try:
+        mode = os.fstat(stdin.fileno()).st_mode
+        if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stdin.isatty():
+            reader = asyncio.StreamReader(limit=MAX_REQUEST_BYTES)
+            loop = asyncio.get_running_loop()
+            transport, _ = await loop.connect_read_pipe(
+                lambda: asyncio.StreamReaderProtocol(reader), stdin
+            )
+
+        _emit({"type": "status", "phase": "idle"})
+        while True:
+            try:
+                if reader is None:
+                    line = await asyncio.to_thread(stdin.readline, MAX_REQUEST_BYTES + 2)
+                else:
+                    line = await reader.readline()
+            except ValueError:
+                _error("The input line exceeds the size limit.")
+                return 1
+
+            if not line:
+                return 0
+            if len(line) > MAX_REQUEST_BYTES + 1:
+                _error("The input line exceeds the size limit.")
+                return 1
+            if not line.endswith(b"\n"):
+                _error("The input ended during a JSON message.")
+                return 1
+            if not line.strip():
+                continue
+
+            try:
+                request = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                request = None
+            if not isinstance(request, dict):
+                _error("Expected one UTF-8 JSON object per line.")
+                continue
+            await session.handle(request)
+    finally:
+        if transport is not None:
+            transport.close()
+        await session.close()
+
+
+class _DemoModel:
+    """Make a few reproducible tool proposals without a provider connection."""
+
+    async def request(
+        self, messages: list[ModelMessage], tools: list[ToolDefinition]
+    ) -> ModelResponse:
+        request = messages[-1]
+        assert isinstance(request, ModelRequest)
+        part = request.parts[-1]
+
+        if isinstance(part, ToolReturnPart):
+            return ModelResponse([TextPart(f"Demo {part.outcome}: {part.content}")])
+
+        assert isinstance(part, UserPromptPart) and isinstance(part.content, str)
+        text = part.content
+        if text == "wait":
+            await asyncio.sleep(1)
+            return ModelResponse([TextPart("Demo wait finished.")])
+
+        command, _, rest = text.partition(" ")
+        path, _, content = rest.partition(" ")
+        if command == "read" and rest:
+            return ModelResponse([ToolCallPart("read", {"path": rest})])
+        if command == "write" and path and content:
+            return ModelResponse([ToolCallPart("write", {"path": path, "content": content + "\n"})])
+        if command == "edit" and path:
+            old_text, separator, new_text = content.partition(" => ")
+            if old_text and separator:
+                return ModelResponse([ToolCallPart(
+                    "edit", {"path": path, "old_text": old_text, "new_text": new_text}
+                )])
+        return ModelResponse([TextPart(f"Demo: {text}")])
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
+    parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Workspace directory")
+    parser.add_argument("--demo", action="store_true", help="Use a deterministic demo model")
+    args = parser.parse_args(argv)
+
+    try:
+        tools = WorkspaceTools(args.workspace)
+    except (OSError, ValueError):
+        _error("Choose an existing workspace directory.")
+        return 1
+
+    try:
+        model = _DemoModel() if args.demo else configured_model()
+    except ProviderConfigurationError as error:
+        _error(str(error))
+        return 1
+    except Exception as error:
+        _error(f"The model could not be configured ({type(error).__name__}).")
+        return 1
+
+    try:
+        return asyncio.run(_serve(model, tools))
+    except BrokenPipeError:
+        return 1
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
