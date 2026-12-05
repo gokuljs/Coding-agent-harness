@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import asyncio
+import unittest
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import ToolDefinition
+
+from coding_agent.agent import AgentSession
+
+
+class FakeModel:
+    def __init__(self) -> None:
+        self.requests: asyncio.Queue[list[ModelMessage]] = asyncio.Queue()
+        self.responses: asyncio.Queue[ModelResponse | Exception] = asyncio.Queue()
+
+    async def request(
+        self, messages: list[ModelMessage], tools: list[ToolDefinition]
+    ) -> ModelResponse:
+        self.requests.put_nowait(messages)
+        response = await self.responses.get()
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+
+@dataclass
+class FakePreparedTool:
+    approval: str | None
+    run: Callable[[], Awaitable[str]]
+
+    async def execute(self) -> str:
+        return await self.run()
+
+
+class FakeTools:
+    def __init__(self) -> None:
+        self.definitions = [ToolDefinition(name=name) for name in ("read", "edit", "bash")]
+        self.prepared: list[str] = []
+        self.started: asyncio.Queue[str] = asyncio.Queue()
+        self.results: asyncio.Queue[str] = asyncio.Queue()
+
+    async def prepare(self, name: str, arguments: dict[str, Any]) -> FakePreparedTool:
+        self.prepared.append(name)
+
+        async def run() -> str:
+            self.started.put_nowait(name)
+            return await self.results.get()
+
+        approval = None if name == "read" else f"Allow {name}?"
+        return FakePreparedTool(approval, run)
+
+
+def user_prompts(messages: list[ModelMessage]) -> list[str]:
+    return [
+        part.content
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, UserPromptPart) and isinstance(part.content, str)
+    ]
+
+
+def tool_results(messages: list[ModelMessage]) -> list[ToolReturnPart]:
+    return [
+        part
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, ToolReturnPart)
+    ]
+
+
+class AgentTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        self.model = FakeModel()
+        self.tools = FakeTools()
+        self.events: list[dict[str, Any]] = []
+        self.event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.session = AgentSession(self.model, self.tools, self.capture_event)
+        self.addAsyncCleanup(self.session.close)
+
+    def capture_event(self, event: dict[str, Any]) -> None:
+        self.events.append(event)
+        self.event_queue.put_nowait(event)
+
+    async def event(self, event_type: str, **fields: Any) -> dict[str, Any]:
+        async with asyncio.timeout(2):
+            while True:
+                event = await self.event_queue.get()
+                if event["type"] == event_type and all(
+                    event.get(key) == value for key, value in fields.items()
+                ):
+                    return event
+
+    async def send(self, text: str, kind: str = "prompt") -> None:
+        await self.session.handle({"type": kind, "text": text})
+
+    async def request(self) -> list[ModelMessage]:
+        return await asyncio.wait_for(self.model.requests.get(), 2)
+
+    def respond(self, *parts: TextPart | ToolCallPart) -> ModelResponse:
+        response = ModelResponse(list(parts))
+        self.model.responses.put_nowait(response)
+        return response
+
+    async def approve(self, approval_id: str, approved: bool) -> None:
+        await self.session.handle(
+            {"type": "approval", "approval_id": approval_id, "approved": approved}
+        )
+
+    async def test_prompts_wait_for_the_whole_active_run_in_order(self) -> None:
+        await self.send("Read the source")
+        self.assertEqual(user_prompts(await self.request()), ["Read the source"])
+        await self.send("First follow-up")
+        await self.event("queued", kind="prompt", count=1)
+        self.respond(ToolCallPart("read", {"path": "source.py"}, tool_call_id="read-1"))
+        self.assertEqual(await asyncio.wait_for(self.tools.started.get(), 2), "read")
+
+        await self.send("Second follow-up")
+        await self.event("queued", kind="prompt", count=2)
+        self.assertTrue(self.model.requests.empty())
+        self.tools.results.put_nowait("source.py contents")
+        continuation = await self.request()
+        self.assertEqual(user_prompts(continuation), ["Read the source"])
+        self.assertEqual(tool_results(continuation)[0].content, "source.py contents")
+        original_answer = self.respond(TextPart("I read the source."))
+
+        first_follow_up = await self.request()
+        self.assertIn(original_answer, first_follow_up)
+        self.assertEqual(user_prompts(first_follow_up), ["Read the source", "First follow-up"])
+        self.respond(TextPart("First follow-up answer."))
+        self.assertEqual(
+            user_prompts(await self.request()),
+            ["Read the source", "First follow-up", "Second follow-up"],
+        )
+        self.respond(TextPart("Second follow-up answer."))
+        await self.event("status", phase="idle")
+
+    async def test_steering_waits_for_model_and_skips_its_tools(self) -> None:
+        await self.send("Edit the file and run tests")
+        await self.request()
+        await self.send("Next task")
+        await self.event("queued", kind="prompt", count=1)
+        await self.send("Explain it only", kind="steer")
+        await self.event("queued", kind="steer", count=1)
+        await self.send("Keep it short", kind="steer")
+        await self.event("queued", kind="steer", count=2)
+        self.assertTrue(self.model.requests.empty())
+
+        old_response = self.respond(
+            TextPart("I'll make the change."),
+            ToolCallPart("edit", {}, tool_call_id="edit-1"),
+            ToolCallPart("bash", {}, tool_call_id="bash-1"),
+        )
+        steered = await self.request()
+        self.assertIn(old_response, steered)
+        self.assertEqual(self.tools.prepared, [])
+        self.assertEqual(
+            user_prompts(steered),
+            ["Edit the file and run tests", "Explain it only", "Keep it short"],
+        )
+        self.assertEqual(
+            [(result.tool_call_id, result.outcome) for result in tool_results(steered)],
+            [("edit-1", "interrupted"), ("bash-1", "interrupted")],
+        )
+        self.assertEqual(
+            [event["text"] for event in self.events if event["type"] == "steering_applied"],
+            ["Explain it only", "Keep it short"],
+        )
+        self.assertFalse(any(event.get("text") == "I'll make the change." for event in self.events))
+
+        self.respond(TextPart("Here is the explanation."))
+        self.assertEqual(user_prompts(await self.request())[-1], "Next task")
+        self.respond(TextPart("Answer to next task."))
+        await self.event("status", phase="idle")
+
+    async def test_steering_continues_after_a_potential_final_answer(self) -> None:
+        await self.send("Explain the module")
+        await self.request()
+        await self.send("Explain just its public interface", kind="steer")
+        self.respond(TextPart("Old final answer."))
+
+        self.assertEqual(user_prompts(await self.request())[-1], "Explain just its public interface")
+        self.respond(TextPart("Revised final answer."))
+        await self.event("message", role="assistant", text="Revised final answer.")
+        await self.event("status", phase="idle")
+        self.assertFalse(any(event.get("text") == "Old final answer." for event in self.events))
+
+    async def test_approvals_are_required_and_match_the_pending_action(self) -> None:
+        await self.send("Edit the file and run tests")
+        await self.request()
+        self.respond(
+            ToolCallPart("edit", {}, tool_call_id="edit-1"),
+            ToolCallPart("bash", {}, tool_call_id="bash-1"),
+        )
+        edit = await self.event("approval_required", name="edit")
+        await self.approve("unrelated", True)
+        await self.event("error", message="This approval is no longer pending.")
+        self.assertTrue(self.tools.started.empty())
+        await self.approve(edit["approval_id"], False)
+
+        bash = await self.event("approval_required", name="bash")
+        await self.approve(edit["approval_id"], True)
+        await self.event("error", message="This approval is no longer pending.")
+        self.assertTrue(self.tools.started.empty())
+        await self.approve(bash["approval_id"], True)
+        self.assertEqual(await asyncio.wait_for(self.tools.started.get(), 2), "bash")
+        self.tools.results.put_nowait("All tests passed")
+
+        results = tool_results(await self.request())
+        self.assertEqual(
+            [(result.tool_call_id, result.outcome) for result in results],
+            [("edit-1", "denied"), ("bash-1", "success")],
+        )
+        self.assertEqual(results[1].content, "All tests passed")
+        self.assertTrue(self.tools.started.empty())
+        self.respond(TextPart("Finished."))
+        await self.event("status", phase="idle")
+
+    async def test_steering_closes_pending_approval_before_mutation(self) -> None:
+        await self.send("Edit the file")
+        await self.request()
+        self.respond(ToolCallPart("edit", {}, tool_call_id="edit-1"))
+        approval = await self.event("approval_required", name="edit")
+        await self.send("Leave the file alone", kind="steer")
+        await self.event("approval_resolved", approval_id=approval["approval_id"])
+
+        continuation = await self.request()
+        self.assertEqual(tool_results(continuation)[0].outcome, "interrupted")
+        self.assertEqual(user_prompts(continuation)[-1], "Leave the file alone")
+        self.assertTrue(self.tools.started.empty())
+        self.respond(TextPart("The file is unchanged."))
+        await self.event("status", phase="idle")
+
+    async def test_approval_received_before_steering_still_runs_once(self) -> None:
+        await self.send("Edit then run tests")
+        await self.request()
+        self.respond(
+            ToolCallPart("edit", {}, tool_call_id="edit-1"),
+            ToolCallPart("bash", {}, tool_call_id="bash-1"),
+        )
+        approval = await self.event("approval_required", name="edit")
+        self.tools.results.put_nowait("File changed")
+        await self.approve(approval["approval_id"], True)
+        await self.send("Explain the edit without running tests", kind="steer")
+
+        continuation = await self.request()
+        self.assertEqual(
+            [(item.tool_call_id, item.outcome) for item in tool_results(continuation)],
+            [("edit-1", "success"), ("bash-1", "interrupted")],
+        )
+        self.assertEqual(self.tools.prepared, ["edit"])
+        self.assertEqual(self.tools.started.get_nowait(), "edit")
+        self.assertTrue(self.tools.started.empty())
+        self.assertEqual(user_prompts(continuation)[-1], "Explain the edit without running tests")
+        self.respond(TextPart("I changed the file."))
+        await self.event("status", phase="idle")
+
+    async def test_steering_lets_a_started_tool_finish(self) -> None:
+        await self.send("Read then edit the source")
+        await self.request()
+        self.respond(
+            ToolCallPart("read", {}, tool_call_id="read-1"),
+            ToolCallPart("edit", {}, tool_call_id="edit-1"),
+        )
+        self.assertEqual(await asyncio.wait_for(self.tools.started.get(), 2), "read")
+        await self.send("Summarize it instead", kind="steer")
+        self.assertTrue(self.model.requests.empty())
+        self.tools.results.put_nowait("source.py contents")
+
+        continuation = await self.request()
+        self.assertEqual(user_prompts(continuation)[-1], "Summarize it instead")
+        self.assertEqual(self.tools.prepared, ["read"])
+        self.assertEqual(
+            [result.outcome for result in tool_results(continuation)],
+            ["success", "interrupted"],
+        )
+        self.respond(TextPart("Summary."))
+        await self.event("status", phase="idle")
+
+    async def test_a_provider_error_keeps_the_next_prompt_runnable(self) -> None:
+        await self.send("First task")
+        await self.request()
+        await self.send("Second task")
+        self.model.responses.put_nowait(RuntimeError("private provider details"))
+        await self.event("error", message="The run failed (RuntimeError).")
+        self.assertEqual(user_prompts(await self.request())[-1], "Second task")
+        self.respond(TextPart("Task done."))
+        await self.event("status", phase="idle")
+        self.assertFalse(any("private provider details" in str(event) for event in self.events))

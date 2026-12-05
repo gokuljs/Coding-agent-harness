@@ -1,0 +1,283 @@
+"""Run the agent independently of the model provider and terminal transport."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections import deque
+from collections.abc import Callable
+from typing import Any, Literal, Protocol
+from uuid import uuid4
+
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelRequestPart,
+    ModelResponse,
+    SystemPromptPart,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
+from pydantic_ai.tools import ToolDefinition
+
+
+class ModelClient(Protocol):
+    async def request(
+        self, messages: list[ModelMessage], tools: list[ToolDefinition]
+    ) -> ModelResponse: ...
+
+
+class PreparedTool(Protocol):
+    @property
+    def approval(self) -> str | None: ...
+
+    async def execute(self) -> str: ...
+
+
+class ToolRegistry(Protocol):
+    @property
+    def definitions(self) -> list[ToolDefinition]: ...
+
+    async def prepare(
+        self, name: str, arguments: dict[str, Any]
+    ) -> PreparedTool: ...
+
+
+_INSTRUCTIONS = (
+    "You are a coding agent working in the user's selected workspace. "
+    "Inspect relevant files before editing. Prefer the dedicated file and search tools for workspace operations. "
+    "Use Bash for development commands such as running tests. Respect declined actions and use tool results "
+    "to report what you changed and verified."
+)
+_STEERED = "Skipped because the user steered the run before this tool started."
+ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
+ApprovalDecision = Literal["approved", "denied", "steered"]
+
+
+class AgentSession:
+    def __init__(
+        self,
+        model: ModelClient,
+        tools: ToolRegistry,
+        emit: Callable[[dict[str, Any]], None],
+        *,
+        max_model_calls: int = 40,
+    ) -> None:
+        self._model = model
+        self._tools = tools
+        self._emit = emit
+        self._max_model_calls = max_model_calls
+        self._history: list[ModelMessage] = [ModelRequest(parts=[SystemPromptPart(_INSTRUCTIONS)])]
+        self._prompts: deque[str] = deque()
+        self._steering: deque[str] = deque()
+        self._task: asyncio.Task[None] | None = None
+        self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
+        self._closed = False
+
+    async def handle(self, message: dict[str, Any]) -> None:
+        if self._closed:
+            return
+
+        kind = message.get("type")
+        if kind == "approval":
+            self._accept_approval(message)
+            return
+        if kind not in ("prompt", "steer"):
+            self._error("Unknown input message.")
+            return
+
+        text = message.get("text")
+        if not isinstance(text, str) or not text.strip():
+            self._error("Enter a message before sending it.")
+            return
+
+        if kind == "steer":
+            if self._task is None:
+                self._error("Steering requires an active run.")
+                return
+            self._steering.append(text)
+            self._emit(
+                {"type": "queued", "kind": "steer", "count": len(self._steering), "text": text}
+            )
+            if self._approval is not None and not self._approval[1].done():
+                self._approval[1].set_result("steered")
+            return
+
+        self._prompts.append(text)
+        if self._task is None:
+            self._task = asyncio.create_task(self._drain())
+        else:
+            self._emit(
+                {"type": "queued", "kind": "prompt", "count": len(self._prompts), "text": text}
+            )
+
+    async def close(self) -> None:
+        self._closed = True
+        self._prompts.clear()
+        self._steering.clear()
+        if self._task is not None:
+            self._task.cancel()
+            await asyncio.gather(self._task, return_exceptions=True)
+
+    def _accept_approval(self, message: dict[str, Any]) -> None:
+        approved = message.get("approved")
+        if not isinstance(approved, bool):
+            self._error("Approval must be allowed or denied.")
+            return
+        if self._approval is None:
+            self._error("This approval is no longer pending.")
+            return
+        approval_id, decision = self._approval
+        if message.get("approval_id") != approval_id or decision.done():
+            self._error("This approval is no longer pending.")
+            return
+        decision.set_result("approved" if approved else "denied")
+
+    async def _drain(self) -> None:
+        try:
+            while self._prompts:
+                prompt = self._prompts.popleft()
+                self._message("user", prompt)
+                try:
+                    await self._run(prompt)
+                except Exception as error:
+                    # Provider exception bodies can contain credentials or request data.
+                    self._error(f"The run failed ({type(error).__name__}).")
+                finally:
+                    if self._steering:
+                        self._steering.clear()
+                        self._error("Queued steering could not be applied because the run ended.")
+        finally:
+            self._task = None
+            if not self._closed:
+                self._status("idle")
+
+    async def _run(self, prompt: str) -> None:
+        self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
+
+        for index in range(self._max_model_calls):
+            self._status("model")
+            response = await self._model.request(list(self._history), self._tools.definitions)
+            self._history.append(response)
+            calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
+
+            if not self._steering:
+                text = "\n".join(
+                    part.content for part in response.parts if isinstance(part, TextPart)
+                )
+                has_text = bool(text.strip())
+                if has_text:
+                    self._message("assistant", text)
+                if not calls:
+                    if not has_text:
+                        self._error("The model returned no text or tool calls.")
+                    return
+
+            if index + 1 == self._max_model_calls:
+                self._record_tool_results(
+                    [
+                        self._result(
+                            call,
+                            "Skipped because the run reached its model call limit.",
+                            "interrupted",
+                        )
+                        for call in calls
+                    ]
+                )
+                break
+
+            results = [await self._run_tool(call) for call in calls]
+            self._record_tool_results(results)
+            if self._steering:
+                self._apply_steering()
+
+        self._error(f"The run reached its limit of {self._max_model_calls} model calls.")
+
+    def _apply_steering(self) -> None:
+        prompts: list[ModelRequestPart] = []
+        while self._steering:
+            text = self._steering.popleft()
+            prompts.append(UserPromptPart(text))
+            self._emit({"type": "steering_applied", "text": text})
+        self._history.append(ModelRequest(parts=prompts))
+
+    async def _run_tool(self, call: ToolCallPart) -> ToolReturnPart:
+        if self._steering:
+            return self._result(call, _STEERED, "interrupted")
+
+        name = call.tool_name
+        self._status("tool")
+        try:
+            prepared = await self._tools.prepare(name, self._arguments(call))
+            if self._steering:
+                return self._result(call, _STEERED, "interrupted")
+            if prepared.approval is not None:
+                decision = await self._request_approval(name, prepared.approval)
+                if decision == "steered":
+                    return self._result(call, _STEERED, "interrupted")
+                if decision == "denied":
+                    return self._finish_tool(call, "The user denied this action.", "denied")
+                self._status("tool")
+
+            self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
+            result = await prepared.execute()
+        except Exception as error:
+            return self._finish_tool(call, f"Tool error: {error}", "failed")
+        return self._finish_tool(call, result)
+
+    async def _request_approval(self, name: str, details: str) -> ApprovalDecision:
+        approval_id = uuid4().hex
+        decision = asyncio.get_running_loop().create_future()
+        self._approval = approval_id, decision
+        self._status("approval")
+        self._emit(
+            {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
+        )
+        try:
+            return await decision
+        finally:
+            self._approval = None
+            if not self._closed:
+                self._emit({"type": "approval_resolved", "approval_id": approval_id})
+
+    @staticmethod
+    def _arguments(call: ToolCallPart) -> dict[str, Any]:
+        arguments = call.args
+        if arguments is None:
+            return {}
+        if isinstance(arguments, str):
+            arguments = json.loads(arguments)
+        if not isinstance(arguments, dict):
+            raise ValueError("Expected tool arguments as a JSON object.")
+        return arguments
+
+    @staticmethod
+    def _result(call: ToolCallPart, content: str, outcome: ToolOutcome) -> ToolReturnPart:
+        return ToolReturnPart(
+            tool_name=call.tool_name,
+            content=content,
+            tool_call_id=call.tool_call_id,
+            outcome=outcome,
+        )
+
+    def _record_tool_results(self, results: list[ToolReturnPart]) -> None:
+        if results:
+            self._history.append(ModelRequest(parts=[*results]))
+
+    def _finish_tool(
+        self, call: ToolCallPart, result: str, outcome: ToolOutcome = "success"
+    ) -> ToolReturnPart:
+        preview = result if len(result) <= 2000 else result[:2000] + "\n[Output preview truncated]"
+        self._emit({"type": "tool", "name": call.tool_name, "phase": "finished", "text": preview})
+        return self._result(call, result, outcome)
+
+    def _status(self, phase: str) -> None:
+        self._emit({"type": "status", "phase": phase})
+
+    def _message(self, role: str, text: str) -> None:
+        self._emit({"type": "message", "role": role, "text": text})
+
+    def _error(self, message: str) -> None:
+        self._emit({"type": "error", "message": message})
