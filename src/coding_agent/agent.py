@@ -203,10 +203,8 @@ class AgentSession:
             if index + 1 == self._max_model_calls:
                 self._record_tool_results(
                     [
-                        self._result(
-                            call,
-                            "Skipped because the run reached its model call limit.",
-                            "interrupted",
+                        await self._run_tool(
+                            call, skip_reason="Skipped because the run reached its model call limit.",
                         )
                         for call in calls
                     ]
@@ -228,18 +226,49 @@ class AgentSession:
             self._emit({"type": "steering_applied", "text": text})
         self._history.append(ModelRequest(parts=prompts))
 
-    async def _run_tool(self, call: ToolCallPart) -> ToolReturnPart:
+    async def _run_tool(
+        self, call: ToolCallPart, *, skip_reason: str | None = None
+    ) -> ToolReturnPart:
+        self._record("tool_action", {"name": call.tool_name, "arguments": call.args})
+        try:
+            result = (
+                self._result(call, skip_reason, "interrupted")
+                if skip_reason is not None else await self._perform_tool(call)
+            )
+        except asyncio.CancelledError:
+            self._record("tool_outcome", {
+                "name": call.tool_name, "outcome": "interrupted", "content": "The session closed.",
+            })
+            raise
+        self._record("tool_outcome", {
+            "name": call.tool_name, "outcome": result.outcome, "content": result.content,
+        })
+        return result
+
+    def _record(self, kind: str, data: dict[str, Any]) -> None:
+        if self._observe is not None:
+            self._observe(kind, data)
+
+    async def _perform_tool(self, call: ToolCallPart) -> ToolReturnPart:
         if self._steering:
             return self._result(call, _STEERED, "interrupted")
 
         name = call.tool_name
         self._status("tool")
         try:
-            prepared = await self._tools.prepare(name, self._arguments(call))
+            arguments = self._arguments(call)
+            self._record("tool_prepare", {"name": name, "arguments": arguments})
+            try:
+                prepared = await self._tools.prepare(name, arguments)
+                approval = prepared.approval
+            except (Exception, asyncio.CancelledError) as error:
+                self._record("tool_prepare_error", {"type": type(error).__name__, "message": str(error)})
+                raise
+            self._record("tool_prepared", {"approval": approval})
             if self._steering:
                 return self._result(call, _STEERED, "interrupted")
-            if prepared.approval is not None:
-                decision = await self._request_approval(name, prepared.approval)
+            if approval is not None:
+                decision = await self._request_approval(name, approval)
                 if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
                 if decision == "denied":
@@ -248,7 +277,13 @@ class AgentSession:
 
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
-                result = await prepared.execute()
+                self._record("tool_execute", {"name": name})
+                try:
+                    result = await prepared.execute()
+                except (Exception, asyncio.CancelledError) as error:
+                    self._record("tool_execute_error", {"type": type(error).__name__, "message": str(error)})
+                    raise
+                self._record("tool_executed", {"result": result})
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         return self._finish_tool(call, result)
@@ -265,6 +300,7 @@ class AgentSession:
                 )
                 resolved = await decision
                 stage.outcome = "interrupted" if resolved == "steered" else resolved
+                self._record("approval_decision", {"name": name, "decision": resolved})
                 return resolved
         finally:
             self._approval = None

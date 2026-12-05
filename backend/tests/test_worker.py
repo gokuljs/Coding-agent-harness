@@ -128,6 +128,16 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Original\n")
         self.assertFalse(any(event.get("phase") == "started" for event in self.events))
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        _, events = load_recording(path)
+        tool_events = [event for event in events if event["kind"].startswith(("tool_", "approval_"))]
+        self.assertEqual([event["kind"] for event in tool_events], [
+            "tool_action", "tool_prepare", "tool_prepared", "approval_decision", "tool_outcome",
+        ])
+        self.assertEqual(tool_events[1]["data"]["arguments"]["path"], "note.txt")
+        self.assertEqual(tool_events[3]["data"]["decision"], "denied")
+        self.assertEqual(tool_events[-1]["data"]["outcome"], "denied")
 
     async def test_records_model_calls_in_one_private_cassette(self) -> None:
         await self.start(demo=True)
