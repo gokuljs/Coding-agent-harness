@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+
+from coding_agent.recording import load_recording
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -16,6 +19,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.workspace = Path(directory.name)
         self.note = self.workspace / "note.txt"
         self.note.write_text("Original\n")
+        self.recordings = self.workspace / "test-recordings"
         self.events: list[dict[str, Any]] = []
 
     async def start(self, *, demo: bool = False) -> None:
@@ -30,6 +34,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "CIPHER_RECORDINGS_DIR": str(self.recordings)},
         )
         self.addAsyncCleanup(self.stop)
         await self.event("status", phase="idle")
@@ -123,6 +128,63 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Original\n")
         self.assertFalse(any(event.get("phase") == "started" for event in self.events))
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        _, events = load_recording(path)
+        tool_events = [event for event in events if event["kind"].startswith(("tool_", "approval_"))]
+        self.assertEqual([event["kind"] for event in tool_events], [
+            "tool_action", "tool_prepare", "tool_prepared", "approval_decision", "tool_outcome",
+        ])
+        self.assertEqual(tool_events[1]["data"]["arguments"]["path"], "note.txt")
+        self.assertEqual(tool_events[3]["data"]["decision"], "denied")
+        self.assertEqual(tool_events[-1]["data"]["outcome"], "denied")
+
+    async def test_records_model_calls_in_one_private_cassette(self) -> None:
+        await self.start(demo=True)
+        for prompt in ("First turn", "Second turn"):
+            await self.send({"type": "prompt", "text": prompt})
+            await self.event("message", role="assistant", text=f"Demo: {prompt}")
+            await self.event("status", phase="idle")
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        session_id, events = load_recording(path)
+        self.assertEqual(path.stem, session_id)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        model_events = [event for event in events if event["kind"].startswith("model_")]
+        self.assertEqual(
+            [event["kind"] for event in model_events], ["model_request", "model_response"] * 2
+        )
+        self.assertEqual(model_events[-2]["data"]["messages"][-1]["parts"][0]["content"], "Second turn")
+        self.assertEqual(model_events[-1]["data"]["response"]["parts"][0]["content"], "Demo: Second turn")
+        self.assertEqual(
+            [event["data"]["message"]["text"] for event in events if event["kind"] == "input"],
+            ["First turn", "Second turn"],
+        )
+        self.assertEqual(events[-1]["kind"], "session_close")
+
+    async def test_records_steering_during_a_model_call(self) -> None:
+        await self.start(demo=True)
+        await self.send({"type": "prompt", "text": "wait"})
+        await self.event("stage_started", kind="model")
+        await self.send({"type": "steer", "text": "Change direction"})
+        await self.event("steering_applied", text="Change direction")
+        await self.event("status", phase="idle")
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        _, events = load_recording(path)
+        request = next(event for event in events if event["kind"] == "model_request")
+        steering = next(event for event in events if event["kind"] == "input"
+                        and event["data"]["message"]["type"] == "steer")
+        reply = next(event for event in events if event["kind"] == "model_response")
+        self.assertLess(request["sequence"], steering["sequence"])
+        self.assertLess(steering["sequence"], reply["sequence"])
+
+    async def test_unwritable_recording_warns_and_the_session_continues(self) -> None:
+        self.recordings.touch()
+        await self.start(demo=True)
+        self.assertTrue(any(event["type"] == "warning" for event in self.events))
+        await self.send({"type": "prompt", "text": "Continue"})
+        await self.event("message", role="assistant", text="Demo: Continue")
 
     async def test_steer_first_invalidates_the_pending_approval(self) -> None:
         await self.start(demo=True)

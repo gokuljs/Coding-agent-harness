@@ -35,7 +35,7 @@ export type WorkerEvent =
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
   | Approval
   | { type: "approval_resolved"; approval_id: string }
-  | { type: "error"; message: string }
+  | { type: "error" | "warning"; message: string }
 
 export function parseWorkerEvent(line: string): WorkerEvent {
   const value: unknown = JSON.parse(line)
@@ -92,6 +92,7 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "approval_resolved":
       return { type: data.type, approval_id: string("approval_id") }
     case "error":
+    case "warning":
       return { type: data.type, message: string("message") }
   }
   throw new Error("Unrecognized or invalid worker event.")
