@@ -27,6 +27,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.providers import ProviderConfigurationError, configured_model
+from coding_agent.settings import load_settings
 from coding_agent.tools import WorkspaceTools
 
 
@@ -177,7 +178,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            model = _DemoModel() if args.demo else configured_model()
+            model = _DemoModel() if args.demo else configured_model(load_settings())
         except ProviderConfigurationError as error:
             _error(str(error))
             return 1
