@@ -55,6 +55,7 @@ Use the same model settings as a live Cipher session. Each case starts in a temp
 ```sh
 uv run --locked coding-agent-eval
 uv run --locked coding-agent-eval --case "Respect a denied edit"
+uv run --locked coding-agent-eval --case "Follow a long prompt"
 ```
 
 The report lists each named check. Any failed check or case error makes the command exit nonzero.
