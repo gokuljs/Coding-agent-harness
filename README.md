@@ -48,6 +48,17 @@ uv run --offline --no-sync coding-agent-replay /path/to/session.json
 
 Cipher feeds saved prompts, steering, and approval decisions through the current Python agent. Model and tool responses come from the tape. Replay leaves the workspace untouched and reports the first divergent step with a nonzero exit status.
 
+## Run fresh evals
+
+Use the same model settings as a live Cipher session. Each case starts in a temporary workspace and makes fresh model calls.
+
+```sh
+uv run --locked coding-agent-eval
+uv run --locked coding-agent-eval --case "Respect a denied edit"
+```
+
+The report lists each named check. Any failed check or case error makes the command exit nonzero.
+
 ## Check the two flows
 
 The demo uses a fake model and needs no API key. Start it with a temporary workspace:
