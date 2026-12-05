@@ -1,0 +1,113 @@
+"""Configure the provider at startup and expose one model request interface."""
+
+import os
+from collections.abc import Mapping
+from urllib.parse import urlsplit
+
+from pydantic_ai.direct import model_request
+from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models import Model, ModelRequestParameters
+from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
+from pydantic_ai.models.openrouter import OpenRouterModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
+from pydantic_ai.providers.openai import OpenAIProvider
+from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
+from pydantic_ai.providers.openrouter import OpenRouterProvider
+from pydantic_ai.tools import ToolDefinition
+
+
+class ProviderConfigurationError(ValueError):
+    """The environment does not describe a usable model connection."""
+
+
+class PydanticModelClient:
+    def __init__(self, model: Model):
+        self._model = model
+
+    async def request(
+        self, messages: list[ModelMessage], tools: list[ToolDefinition]
+    ) -> ModelResponse:
+        return await model_request(
+            self._model,
+            messages,
+            model_request_parameters=ModelRequestParameters(function_tools=tools),
+            model_settings={"timeout": 120},
+            instrument=False,
+        )
+
+
+def _required(environment: Mapping[str, str], name: str) -> str:
+    value = environment.get(name, "").strip()
+    if not value:
+        raise ProviderConfigurationError(f"Set {name} before starting the agent.")
+    return value
+
+
+def _self_hosted_url(environment: Mapping[str, str]) -> str:
+    url = _required(environment, "CODING_AGENT_BASE_URL")
+    try:
+        parts = urlsplit(url)
+        if (
+            parts.scheme in ("http", "https")
+            and parts.hostname
+            and parts.username is None
+            and not parts.query
+            and not parts.fragment
+        ):
+            return url
+    except ValueError:
+        pass
+    raise ProviderConfigurationError(
+        "Set CODING_AGENT_BASE_URL to an HTTP or HTTPS API URL without credentials, a query, or a fragment."
+    )
+
+
+def configured_model(environment: Mapping[str, str] = os.environ) -> PydanticModelClient:
+    provider = _required(environment, "CODING_AGENT_PROVIDER").lower()
+    if provider not in ("openai", "anthropic", "openrouter", "self-hosted"):
+        raise ProviderConfigurationError(
+            "Choose openai, anthropic, openrouter, or self-hosted for CODING_AGENT_PROVIDER."
+        )
+    name = _required(environment, "CODING_AGENT_MODEL")
+
+    if provider == "openai":
+        model = OpenAIResponsesModel(
+            name,
+            provider=OpenAIProvider(
+                base_url="https://api.openai.com/v1",
+                api_key=_required(environment, "OPENAI_API_KEY"),
+            ),
+        )
+    elif provider == "anthropic":
+        model = AnthropicModel(
+            name,
+            provider=AnthropicProvider(
+                base_url="https://api.anthropic.com",
+                api_key=_required(environment, "ANTHROPIC_API_KEY"),
+            ),
+        )
+    elif provider == "openrouter":
+        upstream, separator, model_id = name.partition("/")
+        if not (upstream and separator and model_id):
+            raise ProviderConfigurationError(
+                "Set CODING_AGENT_MODEL to an OpenRouter model ID in provider/model form."
+            )
+        model = OpenRouterModel(
+            name,
+            provider=OpenRouterProvider(
+                base_url="https://openrouter.ai/api/v1",
+                api_key=_required(environment, "OPENROUTER_API_KEY"),
+            ),
+        )
+    else:
+        model = OpenAIChatModel(
+            name,
+            provider=OpenAICompatibleProvider(
+                "self-hosted",
+                base_url=_self_hosted_url(environment),
+                api_key=environment.get("CODING_AGENT_API_KEY", "").strip() or None,
+            ),
+        )
+
+    return PydanticModelClient(model)
