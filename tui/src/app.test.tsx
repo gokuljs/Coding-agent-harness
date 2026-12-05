@@ -29,6 +29,51 @@ test("the composer submits while a model runs and displays steering acknowledgme
   }
 })
 
+test("timed stages update the same transcript rows and preserve summaries and approval previews", async () => {
+  const { terminal, emit } = await renderApp(100, 32)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "model" })
+      emit({ type: "message", role: "user", text: "Update README.md" })
+      emit({ type: "stage_started", stage_id: "think-1", kind: "model" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Thinking · 0ms …"))
+    await act(async () => { await Bun.sleep(125) })
+    await terminal.waitForFrame((frame) => /Thinking · [1-9]\d*ms …/u.test(frame))
+
+    act(() => {
+      emit({ type: "stage_finished", stage_id: "think-1", duration_ms: 1200, outcome: "completed" })
+      emit({ type: "stage_started", stage_id: "approval-1", kind: "approval", name: "edit" })
+      emit({ type: "approval_required", approval_id: "a1", name: "edit", details: "README.md diff" })
+    })
+    const reviewing = await terminal.waitForFrame((frame) => frame.includes("Review edit"))
+    expect(reviewing).toContain("Waiting for approval ·")
+    expect(reviewing).toContain("README.md diff")
+
+    act(() => {
+      emit({ type: "approval_resolved", approval_id: "a1" })
+      emit({ type: "stage_finished", stage_id: "approval-1", duration_ms: 4600, outcome: "approved" })
+      emit({ type: "stage_started", stage_id: "edit-1", kind: "tool", name: "edit" })
+      emit({ type: "stage_finished", stage_id: "edit-1", duration_ms: 100, outcome: "completed" })
+      emit({ type: "tool", name: "edit", phase: "finished", text: "Raw tool output" })
+      emit({ type: "stage_started", stage_id: "think-2", kind: "model" })
+      emit({ type: "stage_finished", stage_id: "think-2", duration_ms: 900, outcome: "completed" })
+      emit({ type: "message", role: "assistant", text: "Updated README.md." })
+      emit({ type: "status", phase: "idle" })
+    })
+    const summary = await terminal.waitForFrame((frame) => frame.includes("Updated README.md."))
+    expect(summary).toContain("Thinking · 1.2s")
+    expect(summary).toContain("Waiting for approval · 4.6s · Approved")
+    expect(summary).toContain("Running edit · 100ms")
+    expect(summary).toContain("Thinking · 900ms")
+    expect(summary.match(/Thinking ·/gu)).toHaveLength(2)
+    expect(summary).not.toContain("Raw tool output")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("review defaults to deny and preserves the composer draft", async () => {
   const { terminal, emit, sent } = await renderApp()
   try {

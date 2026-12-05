@@ -79,6 +79,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
         (self.workspace / "release-model").touch()
         approval = await self.event("approval_required", name="edit")
+        self.assertFalse(any(event.get("role") == "assistant" for event in self.events))
         await self.send({"type": "prompt", "text": "Second follow-up"})
         await self.event("queued", kind="prompt", count=2, text="Second follow-up")
         self.assertEqual(self.note.read_text(), "Original\n")
@@ -86,7 +87,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
         await self.event("tool", name="edit", phase="started")
         result = await self.event("tool", name="edit", phase="finished")
-        await self.event("message", role="assistant", text=f"Demo success: {result['text']}")
+        self.assertEqual(result["text"], "")
+        await self.event("message", role="assistant", text="Demo success: Updated note.txt (12 bytes).")
         await self.event("message", role="user", text="First follow-up")
         await self.event("message", role="assistant", text="Demo: First follow-up")
         await self.event("message", role="user", text="Second follow-up")
@@ -188,6 +190,15 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Worker stopped.", logs)
         self.assertNotIn(private_content, logs)
         self.assertNotIn("note.txt", logs)
+
+    async def test_tool_failures_remain_visible_without_tool_output(self) -> None:
+        await self.start(demo=True)
+        await self.send({"type": "prompt", "text": "read missing.txt"})
+        await self.event("error", message="Tool error: File missing.txt does not exist.")
+        result = await self.event("tool", name="read", phase="finished")
+        self.assertEqual(result["text"], "")
+        await self.event("message", role="assistant", text="Demo failed: Tool error: File missing.txt does not exist.")
+        await self.event("status", phase="idle")
 
     async def test_bad_frames_do_not_break_the_next_utf8_message(self) -> None:
         await self.start(demo=True)

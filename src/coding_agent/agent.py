@@ -174,17 +174,15 @@ class AgentSession:
             self._history.append(response)
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
-            if not self._steering:
+            if not self._steering and not calls:
                 text = "\n".join(
                     part.content for part in response.parts if isinstance(part, TextPart)
                 )
-                has_text = bool(text.strip())
-                if has_text:
+                if text.strip():
                     self._message("assistant", text)
-                if not calls:
-                    if not has_text:
-                        self._error("The model returned no text or tool calls.")
-                    return
+                else:
+                    self._error("The model returned no text or tool calls.")
+                return
 
             if index + 1 == self._max_model_calls:
                 self._record_tool_results(
@@ -309,8 +307,10 @@ class AgentSession:
     def _finish_tool(
         self, call: ToolCallPart, result: str, outcome: ToolOutcome = "success"
     ) -> ToolReturnPart:
-        preview = result if len(result) <= 2000 else result[:2000] + "\n[Output preview truncated]"
-        self._emit({"type": "tool", "name": call.tool_name, "phase": "finished", "text": preview})
+        if outcome == "failed":
+            detail = result if len(result) <= 2000 else result[:2000] + "\n[Error truncated]"
+            self._error(detail)
+        self._emit({"type": "tool", "name": call.tool_name, "phase": "finished", "text": ""})
         return self._result(call, result, outcome)
 
     def _status(self, phase: str) -> None:

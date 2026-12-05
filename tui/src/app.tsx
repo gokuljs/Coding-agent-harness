@@ -22,7 +22,15 @@ const phaseLabels: Record<Phase, string> = {
   approval: "Approval needed",
 }
 
-type Entry = { label: string; text: string; color: string }
+type StageFinish = Pick<Extract<WorkerEvent, { type: "stage_finished" }>, "duration_ms" | "outcome">
+type StageEntry = {
+  type: "stage"
+  id: string
+  label: string
+  startedAt: number
+  finished?: StageFinish
+}
+type Entry = { type: "message"; label: string; text: string; color: string } | StageEntry
 type Focus = "composer" | "review" | "transcript" | "logs"
 
 const MAX_LOG_LINES = 200
@@ -65,7 +73,7 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
   const activeFocus = surfaces.includes(focus) ? focus : "composer"
 
   function addEntry(label: string, text: string, color = colors.muted) {
-    setEntries((current) => [...current, { label, text, color }])
+    setEntries((current) => [...current, { type: "message", label, text, color }])
   }
 
   useEffect(() => {
@@ -88,10 +96,21 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
         case "steering_applied":
           addEntry("Steering applied", event.text, colors.accent)
           break
-        case "tool":
-          if (event.phase === "started") setStatus(`Running ${event.name}`)
-          else addEntry(event.name, event.text)
+        case "stage_started": {
+          const startedAt = performance.now()
+          const label = event.kind === "model"
+            ? "Thinking"
+            : event.kind === "approval" ? "Waiting for approval" : `Running ${event.name ?? "tool"}`
+          setEntries((current) => [...current, { type: "stage", id: event.stage_id, label, startedAt }])
           break
+        }
+        case "stage_finished": {
+          const finished = { duration_ms: event.duration_ms, outcome: event.outcome }
+          setEntries((current) => current.map((entry) =>
+            entry.type === "stage" && entry.id === event.stage_id ? { ...entry, finished } : entry,
+          ))
+          break
+        }
         case "approval_required":
           reviewActionSent.current = null
           pressedChoice.current = null
@@ -99,7 +118,6 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
           setApprovalChoice(false)
           setApproval(event)
           setStatus("Approval needed")
-          addEntry(`Approval requested · ${event.name}`, "", colors.attention)
           break
         case "approval_resolved":
           setApproval((current) => current?.approval_id === event.approval_id ? null : current)
@@ -122,6 +140,10 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
       setApproval(null)
       setConnected(false)
       setStatus("Worker disconnected")
+      const endedAt = performance.now()
+      setEntries((current) => current.map((entry) => entry.type === "stage" && !entry.finished
+        ? { ...entry, finished: { duration_ms: Math.floor(endedAt - entry.startedAt), outcome: "interrupted" } }
+        : entry))
       addEntry("Connection closed", reason, colors.error)
     }
 
@@ -286,7 +308,9 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
         stickyStart="bottom"
         verticalScrollbarOptions={{ visible: false }}
       >
-        {entries.map((entry, index) => (
+        {entries.map((entry, index) => entry.type === "stage" ? (
+          <StageLine key={`stage:${entry.id}`} stage={entry} />
+        ) : (
           <box key={index} flexDirection="column" marginBottom={1}>
             <text fg={entry.color}>{visibleText(entry.label)}</text>
             {entry.text && <text fg={colors.text} wrapMode="word">{visibleText(entry.text)}</text>}
@@ -370,6 +394,29 @@ export function App({ workspace, startWorker, onExit }: AppProps) {
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>{footer}{logsFit && !showLogs ? " · Ctrl+L logs" : ""}</text>
     </box>
   )
+}
+
+const outcomeLabels: Record<StageFinish["outcome"], string> = {
+  completed: "",
+  approved: " · Approved",
+  denied: " · Denied",
+  failed: " · Failed",
+  interrupted: " · Interrupted",
+}
+
+function StageLine({ stage }: { stage: StageEntry }) {
+  const [now, setNow] = useState(stage.startedAt)
+  useEffect(() => {
+    if (stage.finished) return
+    const timer = setInterval(() => setNow(performance.now()), 100)
+    return () => clearInterval(timer)
+  }, [stage.finished])
+
+  const elapsed = stage.finished?.duration_ms ?? Math.floor(now - stage.startedAt)
+  const duration = elapsed < 1000 ? `${elapsed}ms` : `${(elapsed / 1000).toFixed(1)}s`
+  const suffix = stage.finished ? outcomeLabels[stage.finished.outcome] : " …"
+  const color = stage.finished?.outcome === "failed" ? colors.error : stage.finished ? colors.muted : colors.accent
+  return <text fg={color} truncate>{visibleText(stage.label)} · {duration}{suffix}</text>
 }
 
 // Show unprintable bytes from commands and model output as visible escapes.

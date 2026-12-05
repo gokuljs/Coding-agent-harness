@@ -6,7 +6,7 @@ import asyncio
 import sys
 from pathlib import Path
 
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.tools import WorkspaceTools
@@ -26,9 +26,10 @@ class GatedModel(_DemoModel):
             if isinstance(part, UserPromptPart) and part.content == "Edit after the model gate":
                 while not self._release.exists():
                     await asyncio.sleep(0.01)
-                return ModelResponse([ToolCallPart(
-                    "edit", {"path": "note.txt", "old_text": "Original", "new_text": "Replacement"}
-                )])
+                return ModelResponse([
+                    TextPart("I will edit the note."),
+                    ToolCallPart("edit", {"path": "note.txt", "old_text": "Original", "new_text": "Replacement"}),
+                ])
         return await super().request(messages, tools)
 
 
