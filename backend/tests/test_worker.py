@@ -156,6 +156,28 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(model_events[-2]["data"]["messages"][-1]["parts"][0]["content"], "Second turn")
         self.assertEqual(model_events[-1]["data"]["response"]["parts"][0]["content"], "Demo: Second turn")
+        self.assertEqual(
+            [event["data"]["message"]["text"] for event in events if event["kind"] == "input"],
+            ["First turn", "Second turn"],
+        )
+        self.assertEqual(events[-1]["kind"], "session_close")
+
+    async def test_records_steering_during_a_model_call(self) -> None:
+        await self.start(demo=True)
+        await self.send({"type": "prompt", "text": "wait"})
+        await self.event("stage_started", kind="model")
+        await self.send({"type": "steer", "text": "Change direction"})
+        await self.event("steering_applied", text="Change direction")
+        await self.event("status", phase="idle")
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        _, events = load_recording(path)
+        request = next(event for event in events if event["kind"] == "model_request")
+        steering = next(event for event in events if event["kind"] == "input"
+                        and event["data"]["message"]["type"] == "steer")
+        reply = next(event for event in events if event["kind"] == "model_response")
+        self.assertLess(request["sequence"], steering["sequence"])
+        self.assertLess(steering["sequence"], reply["sequence"])
 
     async def test_unwritable_recording_warns_and_the_session_continues(self) -> None:
         self.recordings.touch()

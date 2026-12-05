@@ -81,7 +81,7 @@ class AgentSession:
     ) -> None:
         self._model = model
         self._tools = tools
-        self._emit = emit
+        self._send = emit
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._history: list[ModelMessage] = [ModelRequest(parts=[SystemPromptPart(_INSTRUCTIONS)])]
@@ -95,6 +95,7 @@ class AgentSession:
         if self._closed:
             return
 
+        self._record("input", {"message": message})
         kind = message.get("type")
         if kind == "approval":
             self._accept_approval(message)
@@ -129,6 +130,7 @@ class AgentSession:
             )
 
     async def close(self) -> None:
+        self._record("session_close", {})
         self._closed = True
         self._prompts.clear()
         self._steering.clear()
@@ -248,6 +250,10 @@ class AgentSession:
     def _record(self, kind: str, data: dict[str, Any]) -> None:
         if self._observe is not None:
             self._observe(kind, data)
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        self._record("output", {"event": event})
+        self._send(event)
 
     async def _perform_tool(self, call: ToolCallPart) -> ToolReturnPart:
         if self._steering:
