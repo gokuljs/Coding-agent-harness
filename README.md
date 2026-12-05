@@ -1,1 +1,3 @@
-# Terminal Coding Agent
+# cipher
+
+cipher is a terminal coding agent.
