@@ -4,6 +4,20 @@ export type WorkerRequest =
 
 export type Phase = "idle" | "model" | "tool" | "approval"
 
+export type StageStarted = {
+  type: "stage_started"
+  stage_id: string
+  kind: "model" | "tool" | "approval"
+  name?: string
+}
+
+export type StageFinished = {
+  type: "stage_finished"
+  stage_id: string
+  duration_ms: number
+  outcome: "completed" | "failed" | "approved" | "denied" | "interrupted"
+}
+
 export type Approval = {
   type: "approval_required"
   approval_id: string
@@ -14,6 +28,8 @@ export type Approval = {
 export type WorkerEvent =
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
+  | StageStarted
+  | StageFinished
   | { type: "queued"; kind: "prompt" | "steer"; count: number; text: string }
   | { type: "steering_applied"; text: string }
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
@@ -41,6 +57,21 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "status":
       if (data.phase === "idle" || data.phase === "model" || data.phase === "tool" || data.phase === "approval") {
         return { type: data.type, phase: data.phase }
+      }
+      break
+    case "stage_started":
+      if (data.kind === "model") {
+        return { type: data.type, stage_id: string("stage_id"), kind: data.kind }
+      }
+      if (data.kind === "tool" || data.kind === "approval") {
+        return { type: data.type, stage_id: string("stage_id"), kind: data.kind, name: string("name") }
+      }
+      break
+    case "stage_finished":
+      if (typeof data.duration_ms === "number" && Number.isSafeInteger(data.duration_ms) && data.duration_ms >= 0 &&
+        (data.outcome === "completed" || data.outcome === "failed" || data.outcome === "approved" ||
+          data.outcome === "denied" || data.outcome === "interrupted")) {
+        return { type: data.type, stage_id: string("stage_id"), duration_ms: data.duration_ms, outcome: data.outcome }
       }
       break
     case "queued":

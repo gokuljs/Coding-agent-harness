@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { parseSubmission, type WorkerEvent } from "./protocol"
+import { parseSubmission, parseWorkerEvent, type WorkerEvent } from "./protocol"
 import { readWorkerEvents, readWorkerLogs } from "./worker"
 
 test("ordinary text stays a prompt and only /steer redirects a run", () => {
@@ -40,6 +40,14 @@ test("an incomplete approval event fails the transport", async () => {
     },
   })
   await expect(readWorkerEvents(stream, () => {})).rejects.toThrow("ended during an event")
+})
+
+test("the worker protocol accepts paired stage events and validates duration", () => {
+  const start = { type: "stage_started", stage_id: "1", kind: "approval", name: "edit" } satisfies WorkerEvent
+  const finish = { type: "stage_finished", stage_id: "1", duration_ms: 1234, outcome: "approved" } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(start))).toEqual(start)
+  expect(parseWorkerEvent(JSON.stringify(finish))).toEqual(finish)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...finish, duration_ms: -1 }))).toThrow("invalid worker event")
 })
 
 test("backend stderr lines arrive before exit and long lines stay bounded", async () => {

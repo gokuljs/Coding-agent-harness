@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
+from unittest.mock import patch
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -119,6 +120,38 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await self.session.handle(
             {"type": "approval", "approval_id": approval_id, "approved": approved}
         )
+
+    async def test_timing_pairs_model_approval_tool_and_interrupted_model_stages(self) -> None:
+        now = 0
+        with patch("coding_agent.agent.monotonic_ns", side_effect=lambda: now):
+            await self.send("Edit the file")
+            await self.request()
+            now += 120_000_000
+            self.respond(ToolCallPart("edit", {}, tool_call_id="edit-1"))
+            approval = await self.event("approval_required", name="edit")
+            now += 3_000_000_000
+            await self.approve(approval["approval_id"], True)
+            self.assertEqual(await asyncio.wait_for(self.tools.started.get(), 2), "edit")
+            now += 45_000_000
+            self.tools.results.put_nowait("File updated")
+            self.assertEqual(tool_results(await self.request())[0].content, "File updated")
+            now += 250_000_000
+            await self.session.close()
+
+        events = [event for event in self.events if event["type"].startswith("stage_")]
+        pairs = list(zip(events[::2], events[1::2], strict=True))
+        self.assertEqual(
+            [
+                (start["kind"], start.get("name"), finish["duration_ms"], finish["outcome"])
+                for start, finish in pairs
+            ],
+            [("model", None, 120, "completed"), ("approval", "edit", 3000, "approved"),
+             ("tool", "edit", 45, "completed"), ("model", None, 250, "interrupted")],
+        )
+        self.assertEqual(len({start["stage_id"] for start, _ in pairs}), 4)
+        for start, finish in pairs:
+            self.assertEqual((start["type"], finish["type"]), ("stage_started", "stage_finished"))
+            self.assertEqual(start["stage_id"], finish["stage_id"])
 
     async def test_prompts_wait_for_the_whole_active_run_in_order(self) -> None:
         await self.send("Read the source")
@@ -243,6 +276,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.tools.started.empty())
         self.respond(TextPart("The file is unchanged."))
         await self.event("status", phase="idle")
+        stages = [event["kind"] for event in self.events if event["type"] == "stage_started"]
+        outcomes = [event["outcome"] for event in self.events if event["type"] == "stage_finished"]
+        self.assertEqual(stages, ["model", "approval", "model"])
+        self.assertEqual(outcomes, ["completed", "interrupted", "completed"])
 
     async def test_approval_received_before_steering_still_runs_once(self) -> None:
         await self.send("Edit then run tests")
@@ -300,3 +337,5 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.respond(TextPart("Task done."))
         await self.event("status", phase="idle")
         self.assertFalse(any("private provider details" in str(event) for event in self.events))
+        outcomes = [event["outcome"] for event in self.events if event["type"] == "stage_finished"]
+        self.assertEqual(outcomes, ["failed", "completed"])

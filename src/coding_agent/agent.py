@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from time import monotonic_ns
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -54,6 +57,13 @@ _INSTRUCTIONS = (
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
 ApprovalDecision = Literal["approved", "denied", "steered"]
+StageKind = Literal["model", "tool", "approval"]
+StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
+
+
+@dataclass
+class _Stage:
+    outcome: StageOutcome = "completed"
 
 
 class AgentSession:
@@ -159,7 +169,8 @@ class AgentSession:
 
         for index in range(self._max_model_calls):
             self._status("model")
-            response = await self._model.request(list(self._history), self._tools.definitions)
+            with self._stage("model"):
+                response = await self._model.request(list(self._history), self._tools.definitions)
             self._history.append(response)
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
@@ -221,8 +232,9 @@ class AgentSession:
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
 
-            self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
-            result = await prepared.execute()
+            with self._stage("tool", name):
+                self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
+                result = await prepared.execute()
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         return self._finish_tool(call, result)
@@ -231,16 +243,44 @@ class AgentSession:
         approval_id = uuid4().hex
         decision = asyncio.get_running_loop().create_future()
         self._approval = approval_id, decision
-        self._status("approval")
-        self._emit(
-            {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
-        )
         try:
-            return await decision
+            with self._stage("approval", name) as stage:
+                self._status("approval")
+                self._emit(
+                    {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
+                )
+                resolved = await decision
+                stage.outcome = "interrupted" if resolved == "steered" else resolved
+                return resolved
         finally:
             self._approval = None
             if not self._closed:
                 self._emit({"type": "approval_resolved", "approval_id": approval_id})
+
+    @contextmanager
+    def _stage(self, kind: StageKind, name: str | None = None) -> Iterator[_Stage]:
+        stage_id = uuid4().hex
+        event = {"type": "stage_started", "stage_id": stage_id, "kind": kind}
+        if name is not None:
+            event["name"] = name
+        stage = _Stage()
+        started_at = monotonic_ns()
+        self._emit(event)
+        try:
+            yield stage
+        except asyncio.CancelledError:
+            stage.outcome = "interrupted"
+            raise
+        except Exception:
+            stage.outcome = "failed"
+            raise
+        finally:
+            self._emit({
+                "type": "stage_finished",
+                "stage_id": stage_id,
+                "duration_ms": (monotonic_ns() - started_at) // 1_000_000,
+                "outcome": stage.outcome,
+            })
 
     @staticmethod
     def _arguments(call: ToolCallPart) -> dict[str, Any]:
