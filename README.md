@@ -30,6 +30,12 @@ Omit `--workspace` to use the current directory. To use another provider, set `C
 
 On macOS, `./start.sh --dev` opens a second Terminal window with diagnostics from the same Python worker. Add `--demo` to try it with the demo model. If Cipher can't open that window, it shows the log path so you can follow the file with `tail -f`.
 
+## Inspect a session
+
+Cipher records each terminal session locally in AgentTape. On normal exit, find the private cassette in `${XDG_STATE_HOME:-$HOME/.local/state}/cipher/recordings` or set `CIPHER_RECORDINGS_DIR` to choose a directory. An interrupted recording has a `.partial` suffix. Keep recordings private because they contain session inputs and outputs.
+
+Set `LOGFIRE_TOKEN` to a [project write token](https://pydantic.dev/docs/logfire/manage/create-write-tokens/) in the checkout's `.env` and start Cipher normally. In the Logfire project, find the session by the `cipher.run_id` attribute, which matches the cassette filename without its extension.
+
 ## Check the two flows
 
 The demo uses a fake model and needs no API key. Start it with a temporary workspace:

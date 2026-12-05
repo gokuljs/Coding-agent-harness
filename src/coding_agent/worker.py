@@ -9,9 +9,10 @@ import os
 import stat
 import sys
 from collections.abc import Sequence
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
+from time import time_ns
 from typing import Any
 
 from pydantic_ai.messages import (
@@ -29,6 +30,7 @@ from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
 from coding_agent.settings import load_settings
+from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
 
 
@@ -79,8 +81,28 @@ def _error(message: str) -> None:
     _emit({"type": "error", "message": message})
 
 
-async def _serve(model: ModelClient, tools: ToolRegistry, recording: Recording | None = None) -> int:
-    session = AgentSession(model, tools, _emit, observe=recording.observe if recording else None)
+async def _serve(
+    model: ModelClient,
+    tools: ToolRegistry,
+    recording: Recording | None = None,
+    trace: SessionTrace | None = None,
+) -> int:
+    sequence = 0
+
+    def observe(kind: str, data: dict[str, Any]) -> None:
+        nonlocal sequence, trace
+        sequence += 1
+        event = {"sequence": sequence, "kind": kind, "time_ns": time_ns(), "data": data}
+        if recording is not None:
+            recording.record(event)
+        if trace is not None:
+            try:
+                trace.record(event)
+            except Exception:
+                trace = None
+                _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
+
+    session = AgentSession(model, tools, _emit, observe=observe if recording or trace else None)
     stdin = sys.stdin.buffer
     transport = None
     reader = None
@@ -197,7 +219,21 @@ def main(argv: Sequence[str] | None = None) -> int:
                 recording_directory(settings),
                 lambda message: _emit({"type": "warning", "message": message}),
             )
-            return asyncio.run(_serve(model, tools, recording))
+            try:
+                logfire = configure_logfire(settings)
+            except Exception:
+                logfire = None
+                _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
+            try:
+                with SessionTrace(recording.session_id) if logfire else nullcontext() as trace:
+                    return asyncio.run(_serve(model, tools, recording, trace))
+            finally:
+                if logfire is not None:
+                    try:
+                        if not logfire.force_flush(timeout_millis=1500):
+                            _log("Logfire did not finish exporting the session.", level="WARN")
+                    except Exception:
+                        _log("Logfire could not finish exporting the session.", level="WARN")
         except BrokenPipeError:
             return 1
         except KeyboardInterrupt:
