@@ -36,6 +36,8 @@ Cipher records each terminal session locally in AgentTape. On normal exit, find 
 
 Set `LOGFIRE_TOKEN` to a [project write token](https://pydantic.dev/docs/logfire/manage/create-write-tokens/) in the checkout's `.env` and start Cipher normally. In the Logfire project, find the session by the `cipher.run_id` attribute, which matches the cassette filename without its extension.
 
+Expand a model or tool step to see its payload spans. Within a payload, sort by `cipher.payload.part` and read the `cipher.payload.text` fields in order. Cipher masks detected secrets before splitting the text for Logfire. The local cassette retains the original content for replay.
+
 ## Check the two flows
 
 The demo uses a fake model and needs no API key. Start it with a temporary workspace:

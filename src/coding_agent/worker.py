@@ -32,6 +32,7 @@ from coding_agent.recording import Recording, recording_directory
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
+from coding_agent.trace_payloads import payload_chunks
 
 
 MAX_REQUEST_BYTES = 1_000_000
@@ -225,7 +226,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 logfire = None
                 _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
             try:
-                with SessionTrace(recording.session_id) if logfire else nullcontext() as trace:
+                trace_context = (
+                    SessionTrace(recording.session_id, payload_chunks=payload_chunks)
+                    if logfire else nullcontext()
+                )
+                with trace_context as trace:
                     return asyncio.run(_serve(model, tools, recording, trace))
             finally:
                 if logfire is not None:
