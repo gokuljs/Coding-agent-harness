@@ -50,13 +50,20 @@ class ToolRegistry(Protocol):
     ) -> PreparedTool: ...
 
 
-_INSTRUCTIONS = (
-    "you are a cipher A terminal coding agent  a terminal coding agent that helps a developer in their working "
-    "directory. You are concise and precise: answer directly, prefer running the work "
-    "over describing it, and never invent file contents or command output you have not "
-    "seen. When you do not have a tool for something yet, say so plainly rather than "
-    "pretending."
-)
+SYSTEM_PROMPTS = {
+    "current": (
+        "you are a cipher A terminal coding agent  a terminal coding agent that helps a developer in their working "
+        "directory. You are concise and precise: answer directly, prefer running the work "
+        "over describing it, and never invent file contents or command output you have not "
+        "seen. When you do not have a tool for something yet, say so plainly rather than "
+        "pretending."
+    ),
+    "v1": (
+        "You are a coding agent working in the user's selected workspace. Inspect relevant files before editing. "
+        "Prefer the dedicated file and search tools for workspace operations. Use Bash for development commands "
+        "such as running tests. Respect declined actions and use tool results to report what you changed and verified."
+    ),
+}
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
 ApprovalDecision = Literal["approved", "denied", "steered"]
@@ -84,7 +91,9 @@ class AgentSession:
         self._send = emit
         self._max_model_calls = max_model_calls
         self._observe = observe
-        self._history: list[ModelMessage] = [ModelRequest(parts=[SystemPromptPart(_INSTRUCTIONS)])]
+        self._history: list[ModelMessage] = [
+            ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
+        ]
         self._prompts: deque[str] = deque()
         self._steering: deque[str] = deque()
         self._task: asyncio.Task[None] | None = None
