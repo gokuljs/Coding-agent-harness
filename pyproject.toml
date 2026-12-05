@@ -3,7 +3,13 @@ name = "coding-agent-harness"
 version = "0.1.0"
 description = "A local terminal coding agent"
 requires-python = ">=3.12"
-dependencies = ["pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3"]
+dependencies = [
+    "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3",
+    "python-dotenv>=1.2,<2",
+]
+
+[project.scripts]
+coding-agent-worker = "coding_agent.worker:main"
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]

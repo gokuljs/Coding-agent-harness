@@ -1,0 +1,211 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+
+class WorkerTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self) -> None:
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.workspace = Path(directory.name)
+        self.note = self.workspace / "note.txt"
+        self.note.write_text("Original\n")
+        self.events: list[dict[str, Any]] = []
+
+    async def start(self, *, demo: bool = False) -> None:
+        if demo:
+            command = ("-m", "coding_agent.worker", "--workspace", str(self.workspace), "--demo")
+        else:
+            fixture = Path(__file__).with_name("fixtures") / "worker_model.py"
+            command = (str(fixture), str(self.workspace))
+        self.worker = await asyncio.create_subprocess_exec(
+            sys.executable,
+            *command,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        self.addAsyncCleanup(self.stop)
+        await self.event("status", phase="idle")
+
+    async def stop(self) -> None:
+        self.worker.stdin.close()
+        try:
+            await asyncio.wait_for(self.worker.wait(), 5)
+        except TimeoutError:
+            self.worker.kill()
+            await self.worker.wait()
+            raise
+
+    async def send(self, *requests: dict[str, Any]) -> None:
+        frame = "".join(json.dumps(request) + "\n" for request in requests)
+        self.worker.stdin.write(frame.encode("utf-8"))
+        await self.worker.stdin.drain()
+
+    async def event(self, event_type: str, **fields: Any) -> dict[str, Any]:
+        try:
+            async with asyncio.timeout(5):
+                while True:
+                    line = await self.worker.stdout.readline()
+                    if not line:
+                        stderr = (await self.worker.stderr.read()).decode("utf-8", "replace")
+                        self.fail(f"Worker exited before {event_type} {fields}: {stderr}")
+                    event = json.loads(line)
+                    self.events.append(event)
+                    if event["type"] == event_type and all(event.get(key) == value for key, value in fields.items()):
+                        return event
+        except TimeoutError:
+            self.fail(f"Timed out waiting for {event_type} {fields}. Events: {self.events}")
+
+    async def approved_edit_request(self) -> dict[str, Any]:
+        await self.send({"type": "prompt", "text": "edit note.txt Original => Replacement"})
+        approval = await self.event("approval_required", name="edit")
+        self.assertIn("-Original\n+Replacement", approval["details"])
+        self.assertEqual(self.note.read_text(), "Original\n")
+        return approval
+
+    async def test_normal_prompts_wait_for_model_tool_and_answer_in_order(self) -> None:
+        await self.start()
+        await self.send({"type": "prompt", "text": "Edit after the model gate"})
+        await self.event("status", phase="model")
+        await self.send({"type": "prompt", "text": "First follow-up"})
+        await self.event("queued", kind="prompt", count=1, text="First follow-up")
+
+        (self.workspace / "release-model").touch()
+        approval = await self.event("approval_required", name="edit")
+        self.assertFalse(any(event.get("role") == "assistant" for event in self.events))
+        await self.send({"type": "prompt", "text": "Second follow-up"})
+        await self.event("queued", kind="prompt", count=2, text="Second follow-up")
+        self.assertEqual(self.note.read_text(), "Original\n")
+        await self.send({"type": "approval", "approval_id": approval["approval_id"], "approved": True})
+
+        await self.event("tool", name="edit", phase="started")
+        result = await self.event("tool", name="edit", phase="finished")
+        self.assertEqual(result["text"], "")
+        await self.event("message", role="assistant", text="Demo success: Updated note.txt (12 bytes).")
+        await self.event("message", role="user", text="First follow-up")
+        await self.event("message", role="assistant", text="Demo: First follow-up")
+        await self.event("message", role="user", text="Second follow-up")
+        await self.event("message", role="assistant", text="Demo: Second follow-up")
+        await self.event("status", phase="idle")
+        self.assertEqual(self.note.read_text(), "Replacement\n")
+        self.assertEqual(
+            [event["text"] for event in self.events if event.get("role") == "user"],
+            ["Edit after the model gate", "First follow-up", "Second follow-up"],
+        )
+
+    async def test_steering_a_model_in_flight_skips_its_proposed_edit(self) -> None:
+        await self.start()
+        await self.send({"type": "prompt", "text": "Edit after the model gate"})
+        await self.event("status", phase="model")
+        await self.send({"type": "steer", "text": "Explain instead"})
+        await self.event("queued", kind="steer", count=1, text="Explain instead")
+        (self.workspace / "release-model").touch()
+
+        await self.event("steering_applied", text="Explain instead")
+        await self.event("message", role="assistant", text="Demo: Explain instead")
+        await self.event("status", phase="idle")
+        self.assertEqual(self.note.read_text(), "Original\n")
+        self.assertFalse(any(event["type"] in ("approval_required", "tool") for event in self.events))
+
+    async def test_denial_leaves_the_file_untouched(self) -> None:
+        await self.start(demo=True)
+        approval = await self.approved_edit_request()
+        await self.send({"type": "approval", "approval_id": approval["approval_id"], "approved": False})
+        await self.event("approval_resolved", approval_id=approval["approval_id"])
+        await self.event("message", role="assistant", text="Demo denied: The user denied this action.")
+        await self.event("status", phase="idle")
+        self.assertEqual(self.note.read_text(), "Original\n")
+        self.assertFalse(any(event.get("phase") == "started" for event in self.events))
+
+    async def test_steer_first_invalidates_the_pending_approval(self) -> None:
+        await self.start(demo=True)
+        approval = await self.approved_edit_request()
+        await self.send(
+            {"type": "steer", "text": "Explain instead"},
+            {"type": "approval", "approval_id": approval["approval_id"], "approved": True},
+        )
+        await self.event("steering_applied", text="Explain instead")
+        await self.event("message", role="assistant", text="Demo: Explain instead")
+        await self.event("status", phase="idle")
+        self.assertEqual(self.note.read_text(), "Original\n")
+        self.assertFalse(any(event.get("phase") == "started" for event in self.events))
+        self.assertTrue(any(event.get("message") == "This approval is no longer pending." for event in self.events))
+
+    async def test_approval_first_runs_the_edit_before_steering(self) -> None:
+        await self.start(demo=True)
+        approval = await self.approved_edit_request()
+        await self.send(
+            {"type": "approval", "approval_id": approval["approval_id"], "approved": True},
+            {"type": "steer", "text": "Explain the edit"},
+        )
+        await self.event("message", role="assistant", text="Demo: Explain the edit")
+        await self.event("status", phase="idle")
+        self.assertEqual(self.note.read_text(), "Replacement\n")
+        self.assertEqual(
+            [event["type"] for event in self.events
+             if event.get("phase") == "finished" or event["type"] == "steering_applied"],
+            ["tool", "steering_applied"],
+        )
+
+    async def test_eof_abandons_the_pending_approval(self) -> None:
+        await self.start(demo=True)
+        await self.approved_edit_request()
+        await self.stop()
+        self.assertEqual(self.worker.returncode, 0)
+        stderr = (await self.worker.stderr.read()).decode()
+        self.assertIn("Worker stopped.", stderr)
+        self.assertEqual(self.note.read_text(), "Original\n")
+
+    async def test_backend_logs_stream_on_stderr_without_prompt_or_preview_content(self) -> None:
+        await self.start(demo=True)
+        private_content = "workspace-content-for-transcript-only"
+        await self.send({"type": "prompt", "text": f"write note.txt {private_content}"})
+        approval = await self.event("approval_required", name="write")
+        self.assertIn(private_content, approval["details"])
+
+        log_lines = []
+        async with asyncio.timeout(5):
+            while True:
+                line = await self.worker.stderr.readline()
+                self.assertTrue(line, "Worker exited before logging the approval.")
+                log_lines.append(line.decode())
+                if b"Waiting for approval for write." in line:
+                    break
+        self.assertIsNone(self.worker.returncode)
+        await self.send({"type": "approval", "approval_id": approval["approval_id"], "approved": False})
+        await self.event("status", phase="idle")
+        await self.stop()
+
+        logs = "".join(log_lines) + (await self.worker.stderr.read()).decode()
+        self.assertRegex(logs, r"\d{2}:\d{2}:\d{2} INFO Worker starting \(demo mode\)\.")
+        self.assertIn("Model call started.", logs)
+        self.assertIn("Approval request resolved.", logs)
+        self.assertIn("Worker stopped.", logs)
+        self.assertNotIn(private_content, logs)
+        self.assertNotIn("note.txt", logs)
+
+    async def test_tool_failures_remain_visible_without_tool_output(self) -> None:
+        await self.start(demo=True)
+        await self.send({"type": "prompt", "text": "read missing.txt"})
+        await self.event("error", message="Tool error: File missing.txt does not exist.")
+        result = await self.event("tool", name="read", phase="finished")
+        self.assertEqual(result["text"], "")
+        await self.event("message", role="assistant", text="Demo failed: Tool error: File missing.txt does not exist.")
+        await self.event("status", phase="idle")
+
+    async def test_bad_frames_do_not_break_the_next_utf8_message(self) -> None:
+        await self.start(demo=True)
+        self.worker.stdin.write(b"bad-json\n[]\n" + '{"type":"prompt","text":"café'.encode()[:-1])
+        await self.worker.stdin.drain()
+        await self.event("error", message="Expected one UTF-8 JSON object per line.")
+        await self.event("error", message="Expected one UTF-8 JSON object per line.")
+        self.worker.stdin.write(b'\xa9"}\n')
+        await self.worker.stdin.drain()
+        await self.event("message", role="assistant", text="Demo: café")

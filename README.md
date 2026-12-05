@@ -1,3 +1,52 @@
 # cipher
 
 cipher is a terminal coding agent.
+
+## Run cipher
+
+Install Python 3.12 or newer, [uv](https://docs.astral.sh/uv/), Bash, and ripgrep. Cipher uses [Bun 1.3.14 or newer](https://opentui.com/docs/getting-started/runtime-support/). If Bun is missing or older, the launcher can use npm to install the required version for this checkout.
+
+```sh
+./start.sh --workspace /path/to/project
+```
+
+The launcher installs the locked dependencies, creates a local `.env` from `.env.example` if needed, and opens Cipher. Cipher starts the Python worker. The launcher uses the Bun on your path or the executable specified by `CIPHER_BUN`.
+
+For a live model, fill in `OPENAI_API_KEY` in `.env` and set `CODING_AGENT_MODEL` to a model your project can use. The example selects OpenAI and `gpt-5-mini`. Exported shell variables take precedence over the file.
+
+Omit `--workspace` to use the current directory. To use another provider, set `CODING_AGENT_PROVIDER` to `anthropic`, `openrouter`, or `self-hosted` and enter its model ID in `CODING_AGENT_MODEL`. OpenRouter uses an ID in `provider/model` form. Self-hosted servers need an OpenAI-compatible `CODING_AGENT_BASE_URL` that supports tool calls. Set the matching key shown in `.env.example` if required.
+
+## Use the terminal
+
+- **Enter** sends a message. Messages sent during a run wait in order until it ends. **Shift+Enter** inserts a newline.
+- **`/steer <message>`** changes direction within the active run. It waits for the current model call or running tool and skips tool calls that are still pending from that response. The transcript shows when steering is queued and applied.
+- **Tab** moves between the composer, approval review when present, and transcript. In review, **←/→** selects **Deny** or **Approve once**, and **Enter** confirms. **Esc** returns to the composer. The review stays visible while you type a steering message. The first action for the pending proposal takes effect.
+- The transcript shows a live timer for the active stage and the duration of each completed stage. Tool results feed the model as it works toward the final answer.
+- **PgUp/PgDn** scrolls the transcript or the focused approval preview. **Ctrl+C** copies a selection or exits.
+
+`read`, `grep`, and `glob` run inside the workspace automatically. `write` and `edit` show the proposed diff for approval. Each `bash` invocation shows its command and working directory. Approved commands run with your host account's permissions.
+
+## Follow backend logs
+
+On macOS, `./start.sh --dev` opens a second Terminal window with diagnostics from the same Python worker. Add `--demo` to try it with the demo model. If Cipher can't open that window, it shows the log path so you can follow the file with `tail -f`.
+
+## Check the two flows
+
+The demo uses a fake model and needs no API key. Start it with a temporary workspace:
+
+```sh
+demo_workspace="$(mktemp -d)"
+printf '%s\n' Original > "$demo_workspace/note.txt"
+./start.sh --demo --workspace "$demo_workspace"
+```
+
+Send `wait` and then another message to see it queue. Send `edit note.txt Original => Replacement` to review the proposed change. You can approve, deny, or type `/steer Explain the change` while the approval is visible.
+
+After setting the OpenAI key, relaunch without `--demo` in the same temporary workspace. Ask the model to use the `read` tool on `note.txt` and check that the transcript shows the tool result followed by the model's answer.
+
+Run the automated tests from the checkout root:
+
+```sh
+uv run --locked python -m unittest discover -s backend/tests
+(cd tui && bun run typecheck && bun test)
+```

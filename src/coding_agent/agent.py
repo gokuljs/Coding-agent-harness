@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from time import monotonic_ns
 from typing import Any, Literal, Protocol
 from uuid import uuid4
 
@@ -46,13 +49,22 @@ class ToolRegistry(Protocol):
 
 
 _INSTRUCTIONS = (
-    "You are a coding agent working in the user's selected workspace. "
-    "Inspect relevant files before editing. Prefer the dedicated file and search tools for workspace operations. "
-    "Use Bash for development commands such as running tests. Respect declined actions and use tool results "
-    "to report what you changed and verified."
+    "you are a cipher A terminal coding agent  a terminal coding agent that helps a developer in their working "
+    "directory. You are concise and precise: answer directly, prefer running the work "
+    "over describing it, and never invent file contents or command output you have not "
+    "seen. When you do not have a tool for something yet, say so plainly rather than "
+    "pretending."
 )
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
+ApprovalDecision = Literal["approved", "denied", "steered"]
+StageKind = Literal["model", "tool", "approval"]
+StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
+
+
+@dataclass
+class _Stage:
+    outcome: StageOutcome = "completed"
 
 
 class AgentSession:
@@ -72,7 +84,7 @@ class AgentSession:
         self._prompts: deque[str] = deque()
         self._steering: deque[str] = deque()
         self._task: asyncio.Task[None] | None = None
-        self._approval: tuple[str, asyncio.Future[bool]] | None = None
+        self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._closed = False
 
     async def handle(self, message: dict[str, Any]) -> None:
@@ -101,7 +113,7 @@ class AgentSession:
                 {"type": "queued", "kind": "steer", "count": len(self._steering), "text": text}
             )
             if self._approval is not None and not self._approval[1].done():
-                self._approval[1].set_result(False)
+                self._approval[1].set_result("steered")
             return
 
         self._prompts.append(text)
@@ -132,7 +144,7 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
-        decision.set_result(approved)
+        decision.set_result("approved" if approved else "denied")
 
     async def _drain(self) -> None:
         try:
@@ -158,21 +170,20 @@ class AgentSession:
 
         for index in range(self._max_model_calls):
             self._status("model")
-            response = await self._model.request(list(self._history), self._tools.definitions)
+            with self._stage("model"):
+                response = await self._model.request(list(self._history), self._tools.definitions)
             self._history.append(response)
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
-            if not self._steering:
+            if not self._steering and not calls:
                 text = "\n".join(
                     part.content for part in response.parts if isinstance(part, TextPart)
                 )
-                has_text = bool(text.strip())
-                if has_text:
+                if text.strip():
                     self._message("assistant", text)
-                if not calls:
-                    if not has_text:
-                        self._error("The model returned no text or tool calls.")
-                    return
+                else:
+                    self._error("The model returned no text or tool calls.")
+                return
 
             if index + 1 == self._max_model_calls:
                 self._record_tool_results(
@@ -213,33 +224,62 @@ class AgentSession:
             if self._steering:
                 return self._result(call, _STEERED, "interrupted")
             if prepared.approval is not None:
-                approved = await self._request_approval(name, prepared.approval)
-                if self._steering:
+                decision = await self._request_approval(name, prepared.approval)
+                if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
-                if not approved:
+                if decision == "denied":
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
 
-            self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
-            result = await prepared.execute()
+            with self._stage("tool", name):
+                self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
+                result = await prepared.execute()
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         return self._finish_tool(call, result)
 
-    async def _request_approval(self, name: str, details: str) -> bool:
+    async def _request_approval(self, name: str, details: str) -> ApprovalDecision:
         approval_id = uuid4().hex
         decision = asyncio.get_running_loop().create_future()
         self._approval = approval_id, decision
-        self._status("approval")
-        self._emit(
-            {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
-        )
         try:
-            return await decision
+            with self._stage("approval", name) as stage:
+                self._status("approval")
+                self._emit(
+                    {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
+                )
+                resolved = await decision
+                stage.outcome = "interrupted" if resolved == "steered" else resolved
+                return resolved
         finally:
             self._approval = None
             if not self._closed:
                 self._emit({"type": "approval_resolved", "approval_id": approval_id})
+
+    @contextmanager
+    def _stage(self, kind: StageKind, name: str | None = None) -> Iterator[_Stage]:
+        stage_id = uuid4().hex
+        event = {"type": "stage_started", "stage_id": stage_id, "kind": kind}
+        if name is not None:
+            event["name"] = name
+        stage = _Stage()
+        started_at = monotonic_ns()
+        self._emit(event)
+        try:
+            yield stage
+        except asyncio.CancelledError:
+            stage.outcome = "interrupted"
+            raise
+        except Exception:
+            stage.outcome = "failed"
+            raise
+        finally:
+            self._emit({
+                "type": "stage_finished",
+                "stage_id": stage_id,
+                "duration_ms": (monotonic_ns() - started_at) // 1_000_000,
+                "outcome": stage.outcome,
+            })
 
     @staticmethod
     def _arguments(call: ToolCallPart) -> dict[str, Any]:
@@ -268,8 +308,10 @@ class AgentSession:
     def _finish_tool(
         self, call: ToolCallPart, result: str, outcome: ToolOutcome = "success"
     ) -> ToolReturnPart:
-        preview = result if len(result) <= 2000 else result[:2000] + "\n[Output preview truncated]"
-        self._emit({"type": "tool", "name": call.tool_name, "phase": "finished", "text": preview})
+        if outcome == "failed":
+            detail = result if len(result) <= 2000 else result[:2000] + "\n[Error truncated]"
+            self._error(detail)
+        self._emit({"type": "tool", "name": call.tool_name, "phase": "finished", "text": ""})
         return self._result(call, result, outcome)
 
     def _status(self, phase: str) -> None:

@@ -1,4 +1,8 @@
+import os
+import tempfile
 import unittest
+from contextlib import chdir
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart
@@ -37,6 +41,17 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(selected_model.model_name, name)
                 self.assertIs(history, messages)
                 self.assertEqual(request.await_args.kwargs["model_request_parameters"].function_tools, tools)
+
+    async def test_startup_reads_dotenv_and_prefers_shell_settings(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            Path(".env").write_text(
+                "CODING_AGENT_PROVIDER=openai\nCODING_AGENT_MODEL=file-model\nOPENAI_API_KEY=test\n",
+                encoding="utf-8",
+            )
+            with patch.dict(os.environ, {"CODING_AGENT_MODEL": "shell-model"}, clear=True):
+                model = configured_model()
+            self.assertIsInstance(model._model, OpenAIResponsesModel)
+            self.assertEqual(model._model.model_name, "shell-model")
 
     async def test_missing_configuration_explains_which_variable_to_set(self):
         with self.assertRaisesRegex(ProviderConfigurationError, "CODING_AGENT_PROVIDER"):

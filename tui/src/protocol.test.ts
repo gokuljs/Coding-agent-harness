@@ -1,0 +1,51 @@
+import { expect, test } from "bun:test"
+import { parseSubmission, parseWorkerEvent, type WorkerEvent } from "./protocol"
+import { readWorkerEvents } from "./worker"
+
+test("ordinary text stays a prompt and only /steer redirects a run", () => {
+  expect(parseSubmission("Check /steer in the docs")).toEqual({
+    type: "prompt", text: "Check /steer in the docs",
+  })
+  expect(parseSubmission("/steering status")).toEqual({ type: "prompt", text: "/steering status" })
+  expect(parseSubmission("/steer Leave the file alone.\nExplain the bug.")).toEqual({
+    type: "steer", text: "Leave the file alone.\nExplain the bug.",
+  })
+  expect(parseSubmission(" ")).toBeUndefined()
+  expect(() => parseSubmission("/steer")).toThrow("Provide an instruction")
+})
+
+test("worker events survive fragmented lines and UTF-8 across chunks", async () => {
+  const events: WorkerEvent[] = []
+  const bytes = new TextEncoder().encode(
+    '{"type":"status","phase":"model"}\n{"type":"message","role":"assistant","text":"café"}\n',
+  )
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const byte of bytes) controller.enqueue(Uint8Array.of(byte))
+      controller.close()
+    },
+  })
+  await readWorkerEvents(stream, (event) => events.push(event))
+  expect(events).toEqual([
+    { type: "status", phase: "model" },
+    { type: "message", role: "assistant", text: "café" },
+  ])
+})
+
+test("an incomplete approval event fails the transport", async () => {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new TextEncoder().encode('{"type":"approval_required","details":'))
+      controller.close()
+    },
+  })
+  await expect(readWorkerEvents(stream, () => {})).rejects.toThrow("ended during an event")
+})
+
+test("the worker protocol accepts paired stage events and validates duration", () => {
+  const start = { type: "stage_started", stage_id: "1", kind: "approval", name: "edit" } satisfies WorkerEvent
+  const finish = { type: "stage_finished", stage_id: "1", duration_ms: 1234, outcome: "approved" } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(start))).toEqual(start)
+  expect(parseWorkerEvent(JSON.stringify(finish))).toEqual(finish)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...finish, duration_ms: -1 }))).toThrow("invalid worker event")
+})
