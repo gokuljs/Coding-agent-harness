@@ -60,6 +60,8 @@ uv run --locked coding-agent-eval --case "Follow a long prompt"
 
 The report lists each named check. Any failed check or case error makes the command exit nonzero.
 
+With `LOGFIRE_TOKEN` configured, each invocation publishes a distinct experiment under the **Cipher behavior** dataset. Run the suite twice, open that dataset in Logfire, and choose **Compare runs** on the candidate experiment. Select the other run as the baseline and use the **Cases** tab to inspect named checks across both runs.
+
 ## Check the two flows
 
 The demo uses a fake model and needs no API key. Start it with a temporary workspace:

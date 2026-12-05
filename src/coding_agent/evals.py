@@ -18,6 +18,7 @@ from pydantic_evals.reporting import EvaluationReport
 from coding_agent.agent import AgentSession, ModelClient
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.settings import load_settings
+from coding_agent.telemetry import configure_logfire
 from coding_agent.tools import WorkspaceTools
 
 
@@ -191,14 +192,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=_CASE_NAMES, help="Run one named case.")
     args = parser.parse_args(argv)
+    settings = load_settings()
     try:
-        model = configured_model(load_settings())
+        model = configured_model(settings)
     except ProviderConfigurationError as error:
         print(error, file=sys.stderr)
         return 1
+    export_failed = False
+    try:
+        logfire = configure_logfire(settings)
+    except Exception as error:
+        print(f"Could not configure Logfire ({type(error).__name__}).", file=sys.stderr)
+        logfire = None
+        export_failed = True
+
     report = asyncio.run(run_evals(model, case_name=args.case))
     _print_report(report)
-    return int(_checks_failed(report))
+    if logfire is not None:
+        if report.trace_id:
+            print(f"Logfire trace ID: {report.trace_id}")
+        try:
+            export_failed = not logfire.force_flush(timeout_millis=3_000)
+        except Exception:
+            export_failed = True
+        if export_failed:
+            print("Could not flush the eval results to Logfire.", file=sys.stderr)
+    return int(_checks_failed(report) or export_failed)
 
 
 if __name__ == "__main__":
