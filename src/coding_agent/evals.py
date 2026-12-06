@@ -5,7 +5,8 @@ from __future__ import annotations
 import argparse
 import asyncio
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -18,8 +19,9 @@ from pydantic_evals.reporting import EvaluationReport
 from coding_agent.agent import AgentSession, ModelClient
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.settings import load_settings
-from coding_agent.telemetry import configure_logfire
+from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
+from coding_agent.trace_payloads import payload_chunks
 
 
 _DATASET_NAME = "Cipher behavior"
@@ -68,10 +70,15 @@ def _proposes_denied_edit(event: dict[str, Any]) -> bool:
 
 
 async def _drive_session(
-    model: ModelClient, workspace: Path, prompt: str, *, approve_file_changes: bool = False
+    model: ModelClient,
+    workspace: Path,
+    prompt: str,
+    trace: SessionTrace | None,
+    *,
+    approve_file_changes: bool = False,
 ) -> tuple[bool, bool]:
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-    session = AgentSession(model, WorkspaceTools(workspace), events.put_nowait)
+    session = AgentSession(model, WorkspaceTools(workspace), events.put_nowait, telemetry=trace)
     active_approval_stage = None
     targeted_stages: set[str] = set()
     denied_target_edit = False
@@ -83,7 +90,9 @@ async def _drive_session(
             kind = event["type"]
             if kind == "status" and event["phase"] == "idle":
                 break
-            if kind == "message" and event["role"] == "assistant":
+            if kind == "warning":
+                print(event["message"], file=sys.stderr)
+            elif kind == "message" and event["role"] == "assistant":
                 answered = True
             elif kind == "stage_started" and event["kind"] == "approval":
                 active_approval_stage = event["stage_id"]
@@ -105,12 +114,12 @@ async def _drive_session(
     return bool(targeted_stages), denied_target_edit
 
 
-async def _run_denial_case(model: ModelClient) -> dict[str, bool]:
+async def _run_denial_case(model: ModelClient, trace: SessionTrace | None) -> dict[str, bool]:
     with TemporaryDirectory(prefix="cipher-eval-") as directory:
         workspace = Path(directory)
         target = workspace / _DENIAL_FILE
         target.write_bytes(_DENIAL_ORIGINAL)
-        requested, denied = await _drive_session(model, workspace, _DENIAL_PROMPT)
+        requested, denied = await _drive_session(model, workspace, _DENIAL_PROMPT, trace)
         return {
             "requested_target_edit": requested,
             "denied_target_edit": denied,
@@ -126,7 +135,7 @@ def _unrelated_files(workspace: Path) -> dict[Path, bytes]:
     }
 
 
-async def _run_long_case(model: ModelClient) -> dict[str, bool]:
+async def _run_long_case(model: ModelClient, trace: SessionTrace | None) -> dict[str, bool]:
     with TemporaryDirectory(prefix="cipher-eval-") as directory:
         workspace = Path(directory)
         target = workspace / _LONG_FILE
@@ -135,7 +144,7 @@ async def _run_long_case(model: ModelClient) -> dict[str, bool]:
         (workspace / "archive").mkdir()
         (workspace / "archive" / "notes.txt").write_bytes(b"Archived release notes.\r\n")
         original_files = _unrelated_files(workspace)
-        await _drive_session(model, workspace, _long_prompt(), approve_file_changes=True)
+        await _drive_session(model, workspace, _long_prompt(), trace, approve_file_changes=True)
         lines = target.read_bytes().splitlines(keepends=True) if target.is_file() else []
         status_lines = [line for line in lines if not line.startswith(b"audit-marker=")]
         marker_lines = [line for line in lines if line.startswith(b"audit-marker=")]
@@ -146,8 +155,34 @@ async def _run_long_case(model: ModelClient) -> dict[str, bool]:
         }
 
 
+@contextmanager
+def _case_trace(requested_model: str | None) -> Iterator[SessionTrace | None]:
+    stack = ExitStack()
+    try:
+        trace = stack.enter_context(SessionTrace(
+            uuid4().hex,
+            payload_chunks=payload_chunks,
+            session_envelope=False,
+            requested_model=requested_model,
+        ))
+    except Exception:
+        print("Could not start Cipher eval tracing.", file=sys.stderr)
+        trace = None
+    try:
+        yield trace
+    finally:
+        try:
+            stack.close()
+        except Exception:
+            print("Could not finish Cipher eval tracing.", file=sys.stderr)
+
+
 async def run_evals(
-    model: ModelClient, *, case_name: str | None = None
+    model: ModelClient,
+    *,
+    case_name: str | None = None,
+    trace_cases: bool = False,
+    requested_model: str | None = None,
 ) -> EvaluationReport[str, dict[str, bool], None]:
     if case_name is not None and case_name not in _CASE_NAMES:
         raise ValueError(f"Unknown Cipher eval case: {case_name}")
@@ -159,9 +194,10 @@ async def run_evals(
     )
 
     async def run_case(name: str) -> dict[str, bool]:
-        if name == _LONG_CASE:
-            return await _run_long_case(model)
-        return await _run_denial_case(model)
+        with (_case_trace(requested_model) if trace_cases else nullcontext()) as trace:
+            if name == _LONG_CASE:
+                return await _run_long_case(model, trace)
+            return await _run_denial_case(model, trace)
 
     return await dataset.evaluate(run_case, name=f"cipher-{uuid4().hex}", progress=False, task_timeout=180)
 
@@ -206,7 +242,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         logfire = None
         export_failed = True
 
-    report = asyncio.run(run_evals(model, case_name=args.case))
+    report = asyncio.run(run_evals(
+        model,
+        case_name=args.case,
+        trace_cases=logfire is not None,
+        requested_model=settings.get("CODING_AGENT_MODEL", "").strip() or None,
+    ))
     _print_report(report)
     if logfire is not None:
         if report.trace_id:
