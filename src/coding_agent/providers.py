@@ -1,10 +1,8 @@
 """Configure the provider at startup and expose one model request interface."""
 
-import os
 from collections.abc import Mapping
 from urllib.parse import urlsplit
 
-from dotenv import dotenv_values
 from pydantic_ai.direct import model_request
 from pydantic_ai.messages import ModelMessage, ModelResponse
 from pydantic_ai.models import Model, ModelRequestParameters
@@ -16,6 +14,8 @@ from pydantic_ai.providers.openai import OpenAIProvider
 from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.tools import ToolDefinition
+
+from coding_agent.settings import load_settings
 
 
 class ProviderConfigurationError(ValueError):
@@ -66,12 +66,7 @@ def _self_hosted_url(environment: Mapping[str, str]) -> str:
 
 def configured_model(environment: Mapping[str, str] | None = None) -> PydanticModelClient:
     if environment is None:
-        file_settings = {
-            name: value
-            for name, value in dotenv_values(".env", interpolate=False).items()
-            if value is not None
-        }
-        environment = {**file_settings, **os.environ}
+        environment = load_settings()
 
     provider = _required(environment, "CODING_AGENT_PROVIDER").lower()
     if provider not in ("openai", "anthropic", "openrouter", "self-hosted"):

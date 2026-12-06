@@ -8,8 +8,8 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Sequence
-from contextlib import suppress
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -27,7 +27,11 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.providers import ProviderConfigurationError, configured_model
+from coding_agent.recording import Recording, recording_directory
+from coding_agent.settings import load_settings
+from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
+from coding_agent.trace_payloads import payload_chunks
 
 
 MAX_REQUEST_BYTES = 1_000_000
@@ -62,7 +66,7 @@ def _log_event(event: dict[str, Any]) -> None:
         _log(f"{label} queued ({event['count']} pending).")
     elif kind == "steering_applied":
         _log("Steering applied.")
-    elif kind == "error":
+    elif kind in ("error", "warning"):
         _log("Worker reported an error. See the transcript.", level="WARN")
 
 
@@ -77,8 +81,43 @@ def _error(message: str) -> None:
     _emit({"type": "error", "message": message})
 
 
-async def _serve(model: ModelClient, tools: ToolRegistry) -> int:
-    session = AgentSession(model, tools, _emit)
+@contextmanager
+def _open_session_trace(session_id: str, requested_model: str | None) -> Iterator[SessionTrace | None]:
+    try:
+        context = SessionTrace(session_id, payload_chunks=payload_chunks, requested_model=requested_model)
+        trace = context.__enter__()
+    except Exception:
+        _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
+        trace = None
+    if trace is None:
+        yield None
+        return
+
+    error = None
+    try:
+        yield trace
+    except BaseException as caught:
+        error = caught
+        raise
+    finally:
+        try:
+            if error is None:
+                context.__exit__(None, None, None)
+            else:
+                context.__exit__(type(error), error, error.__traceback__)
+        except Exception:
+            _log("Logfire could not finish tracing the session.", level="WARN")
+
+
+async def _serve(
+    model: ModelClient,
+    tools: ToolRegistry,
+    recording: Recording | None = None,
+    trace: SessionTrace | None = None,
+) -> int:
+    session = AgentSession(
+        model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
+    )
     stdin = sys.stdin.buffer
     transport = None
     reader = None
@@ -124,7 +163,11 @@ async def _serve(model: ModelClient, tools: ToolRegistry) -> int:
     finally:
         if transport is not None:
             transport.close()
-        await session.close()
+        try:
+            await session.close()
+        finally:
+            if recording is not None:
+                recording.close()
 
 
 class _DemoModel:
@@ -177,7 +220,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            model = _DemoModel() if args.demo else configured_model()
+            settings = load_settings()
+            model = _DemoModel() if args.demo else configured_model(settings)
         except ProviderConfigurationError as error:
             _error(str(error))
             return 1
@@ -186,7 +230,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            return asyncio.run(_serve(model, tools))
+            recording = Recording(
+                recording_directory(settings),
+                lambda message: _emit({"type": "warning", "message": message}),
+            )
+            try:
+                logfire = configure_logfire(settings)
+            except Exception:
+                logfire = None
+                _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
+            try:
+                trace_context = (
+                    _open_session_trace(recording.session_id, None if args.demo else settings.get("CODING_AGENT_MODEL"))
+                    if logfire else nullcontext()
+                )
+                with trace_context as trace:
+                    return asyncio.run(_serve(model, tools, recording, trace))
+            finally:
+                if logfire is not None:
+                    try:
+                        if not logfire.force_flush(timeout_millis=1500):
+                            _log("Logfire did not finish exporting the session.", level="WARN")
+                    except Exception:
+                        _log("Logfire could not finish exporting the session.", level="WARN")
         except BrokenPipeError:
             return 1
         except KeyboardInterrupt:

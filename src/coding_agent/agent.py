@@ -6,7 +6,7 @@ import asyncio
 import json
 from collections import deque
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from time import monotonic_ns
 from typing import Any, Literal, Protocol
@@ -24,6 +24,8 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.tools import ToolDefinition
+
+from coding_agent.recording import serialize_model_request, serialize_model_response
 
 
 class ModelClient(Protocol):
@@ -48,18 +50,36 @@ class ToolRegistry(Protocol):
     ) -> PreparedTool: ...
 
 
-_INSTRUCTIONS = (
-    "you are a cipher A terminal coding agent  a terminal coding agent that helps a developer in their working "
-    "directory. You are concise and precise: answer directly, prefer running the work "
-    "over describing it, and never invent file contents or command output you have not "
-    "seen. When you do not have a tool for something yet, say so plainly rather than "
-    "pretending."
-)
+class AgentTelemetry(Protocol):
+    def start_turn(self, prompt: str) -> None: ...
+
+    def finish_turn(self, outcome: str, error_type: str | None = None) -> None: ...
+
+    def observe(
+        self, kind: str, data: dict[str, Any], *, tool_call_id: str | None = None,
+    ) -> None: ...
+
+
+SYSTEM_PROMPTS = {
+    "current": (
+        "you are a cipher A terminal coding agent  a terminal coding agent that helps a developer in their working "
+        "directory. You are concise and precise: answer directly, prefer running the work "
+        "over describing it, and never invent file contents or command output you have not "
+        "seen. When you do not have a tool for something yet, say so plainly rather than "
+        "pretending."
+    ),
+    "v1": (
+        "You are a coding agent working in the user's selected workspace. Inspect relevant files before editing. "
+        "Prefer the dedicated file and search tools for workspace operations. Use Bash for development commands "
+        "such as running tests. Respect declined actions and use tool results to report what you changed and verified."
+    ),
+}
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
 ApprovalDecision = Literal["approved", "denied", "steered"]
 StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
+TurnOutcome = Literal["completed", "failed", "interrupted"]
 
 
 @dataclass
@@ -75,12 +95,18 @@ class AgentSession:
         emit: Callable[[dict[str, Any]], None],
         *,
         max_model_calls: int = 40,
+        observe: Callable[[str, dict[str, Any]], None] | None = None,
+        telemetry: AgentTelemetry | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
-        self._emit = emit
+        self._send = emit
         self._max_model_calls = max_model_calls
-        self._history: list[ModelMessage] = [ModelRequest(parts=[SystemPromptPart(_INSTRUCTIONS)])]
+        self._observe = observe
+        self._telemetry = telemetry
+        self._history: list[ModelMessage] = [
+            ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
+        ]
         self._prompts: deque[str] = deque()
         self._steering: deque[str] = deque()
         self._task: asyncio.Task[None] | None = None
@@ -91,6 +117,7 @@ class AgentSession:
         if self._closed:
             return
 
+        self._record("input", {"message": message})
         kind = message.get("type")
         if kind == "approval":
             self._accept_approval(message)
@@ -125,6 +152,7 @@ class AgentSession:
             )
 
     async def close(self) -> None:
+        self._record("session_close", {})
         self._closed = True
         self._prompts.clear()
         self._steering.clear()
@@ -150,28 +178,49 @@ class AgentSession:
         try:
             while self._prompts:
                 prompt = self._prompts.popleft()
-                self._message("user", prompt)
-                try:
-                    await self._run(prompt)
-                except Exception as error:
-                    # Provider exception bodies can contain credentials or request data.
-                    self._error(f"The run failed ({type(error).__name__}).")
-                finally:
-                    if self._steering:
-                        self._steering.clear()
-                        self._error("Queued steering could not be applied because the run ended.")
+                await self._run_turn(prompt)
         finally:
             self._task = None
             if not self._closed:
                 self._status("idle")
 
-    async def _run(self, prompt: str) -> None:
+    async def _run_turn(self, prompt: str) -> None:
+        self._trace(lambda telemetry: telemetry.start_turn(prompt))
+        outcome: TurnOutcome = "failed"
+        error_type = None
+        try:
+            self._message("user", prompt)
+            try:
+                outcome, error_type = await self._run(prompt)
+            except asyncio.CancelledError:
+                outcome = "interrupted"
+                raise
+            except Exception as error:
+                # Provider exception bodies can contain credentials or request data.
+                error_type = type(error).__name__
+                self._error(f"The run failed ({error_type}).")
+            finally:
+                if self._steering:
+                    self._steering.clear()
+                    self._error("Queued steering could not be applied because the run ended.")
+        finally:
+            self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
+
+    async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
             self._status("model")
             with self._stage("model"):
-                response = await self._model.request(list(self._history), self._tools.definitions)
+                messages = list(self._history)
+                tools = self._tools.definitions
+                self._record("model_request", lambda: serialize_model_request(messages, tools))
+                try:
+                    response = await self._model.request(messages, tools)
+                except (Exception, asyncio.CancelledError) as error:
+                    self._record("model_error", {"type": type(error).__name__})
+                    raise
+                self._record("model_response", lambda: {"response": serialize_model_response(response)})
             self._history.append(response)
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
@@ -181,17 +230,15 @@ class AgentSession:
                 )
                 if text.strip():
                     self._message("assistant", text)
-                else:
-                    self._error("The model returned no text or tool calls.")
-                return
+                    return "completed", None
+                self._error("The model returned no text or tool calls.")
+                return "failed", "EmptyModelResponse"
 
             if index + 1 == self._max_model_calls:
                 self._record_tool_results(
                     [
-                        self._result(
-                            call,
-                            "Skipped because the run reached its model call limit.",
-                            "interrupted",
+                        await self._run_tool(
+                            call, skip_reason="Skipped because the run reached its model call limit.",
                         )
                         for call in calls
                     ]
@@ -204,6 +251,7 @@ class AgentSession:
                 self._apply_steering()
 
         self._error(f"The run reached its limit of {self._max_model_calls} model calls.")
+        return "failed", "ModelCallLimitReached"
 
     def _apply_steering(self) -> None:
         prompts: list[ModelRequestPart] = []
@@ -213,18 +261,75 @@ class AgentSession:
             self._emit({"type": "steering_applied", "text": text})
         self._history.append(ModelRequest(parts=prompts))
 
-    async def _run_tool(self, call: ToolCallPart) -> ToolReturnPart:
+    async def _run_tool(
+        self, call: ToolCallPart, *, skip_reason: str | None = None
+    ) -> ToolReturnPart:
+        self._record(
+            "tool_action", {"name": call.tool_name, "arguments": call.args}, tool_call_id=call.tool_call_id,
+        )
+        try:
+            result = (
+                self._result(call, skip_reason, "interrupted")
+                if skip_reason is not None else await self._perform_tool(call)
+            )
+        except asyncio.CancelledError:
+            self._record("tool_outcome", {
+                "name": call.tool_name, "outcome": "interrupted", "content": "The session closed.",
+            }, tool_call_id=call.tool_call_id)
+            raise
+        self._record("tool_outcome", {
+            "name": call.tool_name, "outcome": result.outcome, "content": result.content,
+        }, tool_call_id=call.tool_call_id)
+        return result
+
+    def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
+        if self._telemetry is None:
+            return
+        try:
+            apply(self._telemetry)
+        except Exception:
+            self._telemetry = None
+            with suppress(Exception):
+                self._send({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
+
+    def _record(
+        self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]], *, tool_call_id: str | None = None,
+    ) -> None:
+        if self._observe is not None:
+            if callable(data):
+                data = data()
+            self._observe(kind, data)
+        self._trace(lambda telemetry: telemetry.observe(
+            kind, data() if callable(data) else data, tool_call_id=tool_call_id,
+        ))
+
+    def _emit(self, event: dict[str, Any]) -> None:
+        self._record("output", {"event": event})
+        self._send(event)
+
+    async def _perform_tool(self, call: ToolCallPart) -> ToolReturnPart:
         if self._steering:
             return self._result(call, _STEERED, "interrupted")
 
         name = call.tool_name
+        call_id = call.tool_call_id
         self._status("tool")
         try:
-            prepared = await self._tools.prepare(name, self._arguments(call))
+            arguments = self._arguments(call)
+            self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
+            try:
+                prepared = await self._tools.prepare(name, arguments)
+                approval = prepared.approval
+            except (Exception, asyncio.CancelledError) as error:
+                self._record("tool_prepare_error", {
+                    "type": type(error).__name__, "message": str(error),
+                }, tool_call_id=call_id)
+                raise
+            self._record("tool_prepared", {"approval": approval}, tool_call_id=call_id)
             if self._steering:
                 return self._result(call, _STEERED, "interrupted")
-            if prepared.approval is not None:
-                decision = await self._request_approval(name, prepared.approval)
+            if approval is not None:
+                decision = await self._request_approval(name, approval, tool_call_id=call_id)
                 if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
                 if decision == "denied":
@@ -233,12 +338,20 @@ class AgentSession:
 
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
-                result = await prepared.execute()
+                self._record("tool_execute", {"name": name}, tool_call_id=call_id)
+                try:
+                    result = await prepared.execute()
+                except (Exception, asyncio.CancelledError) as error:
+                    self._record("tool_execute_error", {
+                        "type": type(error).__name__, "message": str(error),
+                    }, tool_call_id=call_id)
+                    raise
+                self._record("tool_executed", {"result": result}, tool_call_id=call_id)
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         return self._finish_tool(call, result)
 
-    async def _request_approval(self, name: str, details: str) -> ApprovalDecision:
+    async def _request_approval(self, name: str, details: str, *, tool_call_id: str) -> ApprovalDecision:
         approval_id = uuid4().hex
         decision = asyncio.get_running_loop().create_future()
         self._approval = approval_id, decision
@@ -250,6 +363,7 @@ class AgentSession:
                 )
                 resolved = await decision
                 stage.outcome = "interrupted" if resolved == "steered" else resolved
+                self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
                 return resolved
         finally:
             self._approval = None

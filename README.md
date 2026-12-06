@@ -30,6 +30,42 @@ Omit `--workspace` to use the current directory. To use another provider, set `C
 
 On macOS, `./start.sh --dev` opens a second Terminal window with diagnostics from the same Python worker. Add `--demo` to try it with the demo model. If Cipher can't open that window, it shows the log path so you can follow the file with `tail -f`.
 
+## Inspect a session
+
+Cipher records each terminal session locally in AgentTape. On normal exit, find the private cassette in `${XDG_STATE_HOME:-$HOME/.local/state}/cipher/recordings` or set `CIPHER_RECORDINGS_DIR` to choose a directory. An interrupted recording has a `.partial` suffix. Keep recordings private because they contain session inputs and outputs.
+
+Set `LOGFIRE_TOKEN` to a [project write token](https://pydantic.dev/docs/logfire/manage/create-write-tokens/) in the checkout's `.env` and start Cipher normally. In the Logfire project, find the session by the `cipher.run_id` attribute, which matches the cassette filename without its extension.
+
+In **Agents**, open **Cipher**, select **Runs**, and open a prompt. Turns from the same terminal share a conversation. **Messages** shows the prompt, reply, and tool responses. **Tools** shows model-requested calls with their arguments and any available results. **Trace** shows approval decisions, tool executions, and payload parts with the full masked model inputs. The run duration starts when Cipher begins processing the prompt.
+
+Expand a model or tool step in **Trace** to see its payload spans. Within a payload, sort by `cipher.payload.part` and read the `cipher.payload.text` fields in order. Cipher masks detected secrets before sending text to Logfire. The local cassette retains the original content for replay.
+
+## Replay a session offline
+
+After the project dependencies are installed, run:
+
+```sh
+uv run --offline --no-sync coding-agent-replay /path/to/session.json
+```
+
+Cipher feeds saved prompts, steering, and approval decisions through the current Python agent. Model and tool responses come from the tape. Replay leaves the workspace untouched and reports the first divergent step with a nonzero exit status.
+
+## Run fresh evals
+
+Use the same model settings as a live Cipher session. Each case starts in a temporary workspace and makes fresh model calls.
+
+```sh
+uv run --locked coding-agent-eval
+uv run --locked coding-agent-eval --case "Respect a denied edit"
+uv run --locked coding-agent-eval --case "Follow a long prompt"
+```
+
+The report lists each named check. Any failed check or case error makes the command exit nonzero.
+
+With `LOGFIRE_TOKEN` configured, each invocation publishes a distinct experiment under the **Cipher behavior** dataset. Open a case's trace to find its `invoke_agent Cipher` span and follow the model calls, approval decisions, and tool runs. Run the suite twice, open that dataset in Logfire, and choose **Compare runs** on the candidate experiment. Select the other run as the baseline and use the **Cases** tab to inspect named checks across both runs.
+
+For a run with several tool calls, confirm the result in **Messages** or **Trace**. In testing, Logfire's **Tools** tab sometimes showed another call's result even though the trace had the correct call IDs.
+
 ## Check the two flows
 
 The demo uses a fake model and needs no API key. Start it with a temporary workspace:

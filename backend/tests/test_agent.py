@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
@@ -18,7 +18,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
-from coding_agent.agent import AgentSession
+from coding_agent.agent import AgentSession, AgentTelemetry
 
 
 class FakeModel:
@@ -50,14 +50,17 @@ class FakeTools:
         self.definitions = [ToolDefinition(name=name) for name in ("read", "edit", "bash")]
         self.prepared: list[str] = []
         self.started: asyncio.Queue[str] = asyncio.Queue()
-        self.results: asyncio.Queue[str] = asyncio.Queue()
+        self.results: asyncio.Queue[str | Exception] = asyncio.Queue()
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> FakePreparedTool:
         self.prepared.append(name)
 
         async def run() -> str:
             self.started.put_nowait(name)
-            return await self.results.get()
+            result = await self.results.get()
+            if isinstance(result, Exception):
+                raise result
+            return result
 
         approval = None if name == "read" else f"Allow {name}?"
         return FakePreparedTool(approval, run)
@@ -89,7 +92,12 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.tools = FakeTools()
         self.events: list[dict[str, Any]] = []
         self.event_queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-        self.session = AgentSession(self.model, self.tools, self.capture_event)
+        self.telemetry = Mock(spec=AgentTelemetry)
+        self.recording: list[tuple[str, dict[str, Any]]] = []
+        self.session = AgentSession(
+            self.model, self.tools, self.capture_event,
+            observe=lambda kind, data: self.recording.append((kind, data)), telemetry=self.telemetry,
+        )
         self.addAsyncCleanup(self.session.close)
 
     def capture_event(self, event: dict[str, Any]) -> None:
@@ -138,6 +146,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             now += 250_000_000
             await self.session.close()
 
+        self.telemetry.finish_turn.assert_called_once_with("interrupted", None)
         events = [event for event in self.events if event["type"].startswith("stage_")]
         pairs = list(zip(events[::2], events[1::2], strict=True))
         self.assertEqual(
@@ -164,6 +173,7 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         await self.send("Second follow-up")
         await self.event("queued", kind="prompt", count=2)
         self.assertTrue(self.model.requests.empty())
+        self.telemetry.start_turn.assert_called_once_with("Read the source")
         self.tools.results.put_nowait("source.py contents")
         continuation = await self.request()
         self.assertEqual(user_prompts(continuation), ["Read the source"])
@@ -218,6 +228,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(user_prompts(await self.request())[-1], "Next task")
         self.respond(TextPart("Answer to next task."))
         await self.event("status", phase="idle")
+        self.assertEqual(self.telemetry.start_turn.call_args_list, [
+            call("Edit the file and run tests"), call("Next task"),
+        ])
+        self.assertEqual(self.telemetry.finish_turn.call_args_list, [call("completed", None)] * 2)
 
     async def test_steering_continues_after_a_potential_final_answer(self) -> None:
         await self.send("Explain the module")
@@ -261,6 +275,10 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.tools.started.empty())
         self.respond(TextPart("Finished."))
         await self.event("status", phase="idle")
+        decision = {"name": "edit", "decision": "denied"}
+        self.telemetry.observe.assert_any_call("approval_decision", decision, tool_call_id="edit-1")
+        self.assertIn(("approval_decision", decision), self.recording)
+        self.telemetry.finish_turn.assert_called_once_with("completed", None)
 
     async def test_steering_closes_pending_approval_before_mutation(self) -> None:
         await self.send("Edit the file")
@@ -339,3 +357,88 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any("private provider details" in str(event) for event in self.events))
         outcomes = [event["outcome"] for event in self.events if event["type"] == "stage_finished"]
         self.assertEqual(outcomes, ["failed", "completed"])
+        self.assertEqual(self.telemetry.finish_turn.call_args_list, [
+            call("failed", "RuntimeError"), call("completed", None),
+        ])
+
+    async def test_recovered_tool_failure_leaves_the_turn_completed(self) -> None:
+        await self.send("Read the file")
+        await self.request()
+        self.respond(ToolCallPart("read", {}, tool_call_id="read-1"))
+        self.assertEqual(await asyncio.wait_for(self.tools.started.get(), 2), "read")
+        self.tools.results.put_nowait(OSError("File disappeared"))
+        results = tool_results(await self.request())
+        self.assertEqual([result.outcome for result in results], ["failed"])
+        self.respond(TextPart("The file is unavailable."))
+        await self.event("message", role="assistant", text="The file is unavailable.")
+        await self.event("status", phase="idle")
+
+        self.telemetry.observe.assert_any_call(
+            "tool_outcome", {"name": "read", "outcome": "failed", "content": "Tool error: File disappeared"},
+            tool_call_id="read-1",
+        )
+        self.telemetry.finish_turn.assert_called_once_with("completed", None)
+
+    async def test_close_interrupts_the_running_tool_without_starting_a_queued_prompt(self) -> None:
+        await self.send("Read the file")
+        await self.request()
+        self.respond(ToolCallPart("read", {}, tool_call_id="read-1"))
+        self.assertEqual(await asyncio.wait_for(self.tools.started.get(), 2), "read")
+        await self.send("Run next")
+        await self.session.close()
+
+        self.telemetry.start_turn.assert_called_once_with("Read the file")
+        self.telemetry.observe.assert_any_call(
+            "tool_outcome", {"name": "read", "outcome": "interrupted", "content": "The session closed."},
+            tool_call_id="read-1",
+        )
+        self.telemetry.finish_turn.assert_called_once_with("interrupted", None)
+
+    async def test_close_interrupts_an_approval_without_a_decision(self) -> None:
+        await self.send("Edit the file")
+        await self.request()
+        self.respond(ToolCallPart("edit", {}, tool_call_id="edit-1"))
+        await self.event("approval_required", name="edit")
+        await self.session.close()
+
+        self.assertTrue(self.tools.started.empty())
+        self.assertNotIn("approval_decision", [kind for kind, _ in self.recording])
+        self.telemetry.observe.assert_any_call(
+            "tool_outcome", {"name": "edit", "outcome": "interrupted", "content": "The session closed."},
+            tool_call_id="edit-1",
+        )
+        self.telemetry.finish_turn.assert_called_once_with("interrupted", None)
+
+    async def test_empty_response_and_call_limit_end_their_turns_as_failures(self) -> None:
+        self.session = AgentSession(
+            self.model, self.tools, self.capture_event, max_model_calls=1, telemetry=self.telemetry,
+        )
+        self.addAsyncCleanup(self.session.close)
+        await self.send("Empty response")
+        await self.request()
+        self.respond()
+        await self.event("status", phase="idle")
+
+        await self.send("Call limit")
+        await self.request()
+        self.respond(ToolCallPart("edit", {}, tool_call_id="skipped-1"))
+        await self.event("status", phase="idle")
+        self.assertEqual(self.telemetry.finish_turn.call_args_list, [
+            call("failed", "EmptyModelResponse"), call("failed", "ModelCallLimitReached"),
+        ])
+        self.assertEqual(self.tools.prepared, [])
+
+    async def test_telemetry_failure_warns_once_without_changing_the_recording(self) -> None:
+        self.telemetry.start_turn.side_effect = RuntimeError("private telemetry details")
+        for prompt in ("First task", "Second task"):
+            await self.send(prompt)
+            await self.request()
+            self.respond(TextPart("Task done."))
+            await self.event("status", phase="idle")
+
+        self.telemetry.start_turn.assert_called_once_with("First task")
+        self.telemetry.finish_turn.assert_not_called()
+        self.assertEqual([event["type"] for event in self.events].count("warning"), 1)
+        self.assertNotIn("private telemetry details", str(self.events))
+        self.assertEqual([kind for kind, _ in self.recording].count("model_response"), 2)
+        self.assertFalse(any(data.get("event", {}).get("type") == "warning" for _, data in self.recording))
