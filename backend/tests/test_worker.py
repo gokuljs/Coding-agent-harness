@@ -7,8 +7,11 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock, patch
 
+from coding_agent import worker
 from coding_agent.recording import load_recording
 
 
@@ -271,3 +274,61 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.worker.stdin.write(b'\xa9"}\n')
         await self.worker.stdin.drain()
         await self.event("message", role="assistant", text="Demo: café")
+
+
+class WorkerTraceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.recordings = self.workspace / "recordings"
+        self.logfire = Mock()
+        self.enterContext(patch.object(worker, "load_settings", return_value={
+            "CIPHER_RECORDINGS_DIR": str(self.recordings),
+        }))
+        self.enterContext(patch.object(worker, "configure_logfire", return_value=self.logfire))
+        self.trace = self.enterContext(patch.object(worker, "SessionTrace")).return_value
+        self.emit = self.enterContext(patch.object(worker, "_emit"))
+        self.log = self.enterContext(patch.object(worker, "_log"))
+
+    def launch(self) -> int:
+        with tempfile.TemporaryFile() as stdin, patch.object(worker.sys, "stdin", SimpleNamespace(buffer=stdin)):
+            return worker.main(["--workspace", str(self.workspace), "--demo"])
+
+    def assert_tape_closed(self) -> None:
+        recording, = self.recordings.glob("*.json")
+        _, events = load_recording(recording)
+        self.assertEqual([event["kind"] for event in events], ["session_close"])
+
+    def test_trace_startup_failure_keeps_the_terminal_session_and_tape(self) -> None:
+        self.trace.__enter__.side_effect = RuntimeError("private exporter detail")
+        self.assertEqual(self.launch(), 0)
+
+        self.emit.assert_any_call({
+            "type": "warning", "message": "Logfire tracing failed. You can keep using Cipher.",
+        })
+        self.emit.assert_any_call({"type": "status", "phase": "idle"})
+        self.assert_tape_closed()
+
+    def test_trace_finalization_and_flush_failures_keep_the_tape(self) -> None:
+        self.trace.__exit__.side_effect = RuntimeError("private trace detail")
+        self.logfire.force_flush.side_effect = RuntimeError("private exporter detail")
+        self.assertEqual(self.launch(), 0)
+
+        self.logfire.force_flush.assert_called_once_with(timeout_millis=1500)
+        self.log.assert_any_call("Logfire could not finish tracing the session.", level="WARN")
+        self.log.assert_any_call("Logfire could not finish exporting the session.", level="WARN")
+        self.assert_tape_closed()
+
+    def test_session_failure_survives_trace_finalization_failure(self) -> None:
+        failure = RuntimeError("agent session failed")
+
+        async def fail_session(model, tools, recording, trace):
+            recording.close()
+            raise failure
+
+        self.trace.__exit__.side_effect = RuntimeError("private trace detail")
+        with patch.object(worker, "_serve", side_effect=fail_session):
+            with self.assertRaises(RuntimeError) as captured:
+                self.launch()
+
+        self.assertIs(captured.exception, failure)
+        self.assertEqual(self.trace.__exit__.call_args.args[:2], (RuntimeError, failure))

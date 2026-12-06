@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from time import time_ns
 from typing import TYPE_CHECKING, Any
 
 from opentelemetry import trace
+from opentelemetry.context import Context
+
+from coding_agent import trace_payloads
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -15,6 +21,11 @@ if TYPE_CHECKING:
 
 _RUN_ID = "cipher.run_id"
 _PAYLOAD_TEXT = "cipher.payload.text"
+_CONVERSATION_ID = "gen_ai.conversation.id"
+_REQUEST_MODEL = "gen_ai.request.model"
+_INPUT_MESSAGES = "gen_ai.input.messages"
+_OUTPUT_MESSAGES = "gen_ai.output.messages"
+_TOOL_CALL_ID = "gen_ai.tool.call.id"
 _TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash"})
 _OUTCOMES = frozenset({"approved", "completed", "denied", "failed", "interrupted", "steered", "success"})
 
@@ -78,22 +89,40 @@ def _preserve_payload(match: ScrubMatch) -> str | None:
     return None
 
 
+@dataclass
+class _Turn:
+    span: trace.Span
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    history_start: int | None = None
+    last_response_index: int | None = None
+    answer: str | None = None
+
+
 class SessionTrace:
     def __init__(
         self,
         session_id: str,
         *,
         payload_chunks: Callable[[dict[str, Any]], Sequence[str]] | None = None,
+        session_envelope: bool = True,
+        requested_model: str | None = None,
     ) -> None:
         self._tracer = trace.get_tracer("cipher")
         self._session_id = session_id
         self._payload_chunks = payload_chunks
+        self._session_envelope = session_envelope
+        self._requested_model = requested_model
+        self._root: trace.Span | None = None
+        self._turn: _Turn | None = None
+        self._turn_number = 0
         self._active: dict[str, trace.Span] = {}
+        self._tool_arguments: str | None = None
         self._end_sequence = 0
         self._outcome = "completed"
 
     def __enter__(self) -> SessionTrace:
-        self._root = self._tracer.start_span("Cipher session", attributes={_RUN_ID: self._session_id})
+        if self._session_envelope:
+            self._root = self._tracer.start_span("Cipher session", attributes={_RUN_ID: self._session_id})
         return self
 
     def __exit__(
@@ -102,53 +131,188 @@ class SessionTrace:
         exc_value: BaseException | None,
         traceback: TracebackType | None,
     ) -> None:
-        for span in reversed(self._active.values()):
-            self._set_outcome(span, "interrupted")
-            span.end()
         if exc_type is not None and issubclass(exc_type, Exception):
             self._outcome = "failed"
-        elif exc_type is not None or self._active:
+        elif exc_type is not None or self._active or self._turn is not None:
             self._outcome = "interrupted"
-        self._active.clear()
-        self._root.set_attribute("cipher.end_sequence", self._end_sequence)
-        self._set_outcome(self._root, self._outcome)
-        self._root.end()
+        if self._turn is not None:
+            outcome = "failed" if self._outcome == "failed" else "interrupted"
+            self.finish_turn(outcome, exc_type.__name__ if exc_type is not None else None)
+        self._interrupt_steps()
+        if self._root is not None:
+            self._root.set_attribute("cipher.end_sequence", self._end_sequence)
+            self._set_outcome(self._root, self._outcome)
+            self._root.end()
+
+    def start_turn(self, prompt: str) -> None:
+        self._turn_number += 1
+        attributes = {
+            _RUN_ID: self._session_id,
+            _CONVERSATION_ID: self._session_id,
+            "gen_ai.operation.name": "invoke_agent",
+            "gen_ai.agent.name": "Cipher",
+            "gen_ai.agent.call.id": f"{self._session_id}:{self._turn_number}",
+        }
+        if self._requested_model:
+            attributes[_REQUEST_MODEL] = self._requested_model
+        # Give terminal turns their own trace so Logfire's Tools tab cannot
+        # associate a tool call with an execution from a different turn.
+        context = Context() if self._root is not None else None
+        links = [trace.Link(self._root.get_span_context())] if self._root is not None else None
+        span = self._tracer.start_span("invoke_agent Cipher", context=context, attributes=attributes, links=links)
+        self._turn = _Turn(span, [self._text_message("user", prompt)])
+
+    def finish_turn(self, outcome: str, error_type: str | None = None) -> None:
+        turn = self._turn
+        if turn is None:
+            return
+        self._interrupt_steps()
+        self._turn = None
+        try:
+            self._finish_turn_span(turn, outcome, error_type)
+        finally:
+            turn.span.end()
+
+    def _finish_turn_span(self, turn: _Turn, outcome: str, error_type: str | None) -> None:
+        messages = turn.messages
+        if turn.answer is not None and turn.last_response_index is not None:
+            messages = messages[:turn.last_response_index]
+        turn.span.set_attribute(_INPUT_MESSAGES, trace_payloads.native_messages(messages))
+        if turn.answer is not None:
+            turn.span.set_attribute(
+                _OUTPUT_MESSAGES,
+                trace_payloads.native_messages([self._text_message("assistant", turn.answer)]),
+            )
+        turn.span.set_attribute("cipher.end_sequence", self._end_sequence)
+        self._set_outcome(turn.span, outcome)
+        if outcome == "failed":
+            self._outcome = "failed"
+            self._set_error_type(turn.span, error_type)
+        elif outcome == "interrupted" and self._outcome != "failed":
+            self._outcome = "interrupted"
+
+    def observe(self, kind: str, data: dict[str, Any], *, tool_call_id: str | None = None) -> None:
+        event = {"sequence": self._end_sequence + 1, "kind": kind, "time_ns": time_ns(), "data": data}
+        self._record(event, tool_call_id)
 
     def record(self, event: dict[str, Any]) -> None:
+        self._record(event, None)
+
+    def _record(self, event: dict[str, Any], tool_call_id: str | None) -> None:
         kind = event["kind"]
         data = event["data"]
         self._end_sequence = event["sequence"]
         if kind in _START:
-            parent = self._active.get("tool_action", self._root)
-            span = self._span(_START[kind], event, parent)
-            self._active[kind] = span
-            tool = data.get("name") or data.get("tool_name")
-            if isinstance(tool, str) and tool in _TOOL_NAMES:
-                span.set_attribute("cipher.tool", tool)
-            self._record_payload(span, event)
+            self._start_step(event, tool_call_id)
         elif kind in _END:
-            start, default = _END[kind]
-            span = self._active.pop(start, None)
-            if span is None:
-                span = self._span(_START[start], event, self._root)
-            self._record_payload(span, event)
-            span.set_attribute("cipher.end_sequence", event["sequence"])
-            outcome = self._outcome_from(data, default)
-            if data.get("type") == "CancelledError":
-                outcome = "interrupted"
-            self._set_outcome(span, outcome)
-            span.end(end_time=event["time_ns"])
+            self._end_step(event, tool_call_id)
         elif kind == "approval_decision":
-            span = self._span("Cipher approval decision", event, self._root)
+            span = self._span("Cipher approval decision", event, self._tool_parent())
             decision = data.get("decision")
             if decision in ("approved", "denied", "steered"):
                 span.set_attribute("cipher.outcome", decision)
+            if tool_call_id:
+                span.set_attribute("cipher.tool.call_id", tool_call_id)
             self._record_payload(span, event)
             span.end(end_time=event["time_ns"])
         elif kind == "session_close":
             self._outcome = self._outcome_from(data, self._outcome)
         elif kind in ("input", "output"):
             self._record_protocol_event(event)
+
+    def _start_step(self, event: dict[str, Any], tool_call_id: str | None) -> None:
+        kind = event["kind"]
+        data = event["data"]
+        span_name = _START[kind]
+        span_kind = trace.SpanKind.INTERNAL
+        attributes: dict[str, str | int] = {}
+        parent = self._tool_parent()
+        tool = data.get("name") or data.get("tool_name")
+        safe_tool = tool if isinstance(tool, str) and tool in _TOOL_NAMES else None
+        if safe_tool is not None:
+            attributes["cipher.tool"] = safe_tool
+        if tool_call_id:
+            attributes["cipher.tool.call_id"] = tool_call_id
+
+        if self._turn is not None:
+            if kind == "model_request":
+                span_name = f"chat {self._requested_model}" if self._requested_model else "chat"
+                span_kind = trace.SpanKind.CLIENT
+                parent = self._turn.span
+                if self._turn.history_start is None:
+                    self._turn.history_start = max(0, len(data["messages"]) - 1)
+                attributes.update(trace_payloads.native_request_attributes(data, history_start=self._turn.history_start))
+                attributes["gen_ai.operation.name"] = "chat"
+                attributes[_CONVERSATION_ID] = self._session_id
+                if self._requested_model:
+                    attributes[_REQUEST_MODEL] = self._requested_model
+                for key in ("gen_ai.system_instructions", "gen_ai.tool.definitions"):
+                    if key in attributes:
+                        parent.set_attribute(key, attributes[key])
+            elif kind == "tool_action":
+                self._tool_arguments = trace_payloads.native_arguments(data["arguments"])
+            elif kind == "tool_execute":
+                span_name = f"execute_tool {safe_tool}" if safe_tool else "execute_tool"
+                parent = self._turn.span
+                attributes["gen_ai.operation.name"] = "execute_tool"
+                attributes[_CONVERSATION_ID] = self._session_id
+                if safe_tool:
+                    attributes["gen_ai.tool.name"] = safe_tool
+                    attributes["gen_ai.tool.type"] = "function"
+                if tool_call_id:
+                    attributes[_TOOL_CALL_ID] = tool_call_id
+                if self._tool_arguments is not None:
+                    attributes["gen_ai.tool.call.arguments"] = self._tool_arguments
+
+        span = self._span(span_name, event, parent, kind=span_kind, attributes=attributes)
+        self._active[kind] = span
+        self._record_payload(span, event)
+
+    def _end_step(self, event: dict[str, Any], tool_call_id: str | None) -> None:
+        kind = event["kind"]
+        data = event["data"]
+        start, default = _END[kind]
+        span = self._active.pop(start, None)
+        if span is None:
+            span = self._span(_START[start], event, self._parent())
+
+        if self._turn is not None:
+            if kind == "model_response":
+                attributes = trace_payloads.native_response_attributes(data)
+                span.set_attributes(attributes)
+                self._turn.last_response_index = len(self._turn.messages)
+                output = attributes.get(_OUTPUT_MESSAGES)
+                if isinstance(output, str):
+                    self._turn.messages.extend(
+                        {"role": message["role"], "parts": message["parts"]} for message in json.loads(output)
+                    )
+                for key in ("gen_ai.provider.name", "gen_ai.response.model"):
+                    if key in attributes:
+                        self._turn.span.set_attribute(key, attributes[key])
+            elif kind == "tool_executed":
+                span.set_attribute("gen_ai.tool.call.result", trace_payloads.native_arguments(data["result"]))
+            elif kind == "tool_outcome":
+                self._tool_arguments = None
+                if tool_call_id:
+                    self._turn.messages.append({
+                        "role": "tool",
+                        "parts": [{
+                            "type": "tool_call_response",
+                            "id": tool_call_id,
+                            "name": data["name"],
+                            "result": data["content"],
+                        }],
+                    })
+
+        self._record_payload(span, event)
+        span.set_attribute("cipher.end_sequence", event["sequence"])
+        outcome = self._outcome_from(data, default)
+        if data.get("type") == "CancelledError":
+            outcome = "interrupted"
+        self._set_outcome(span, outcome)
+        if outcome == "failed":
+            self._set_error_type(span, data.get("type"))
+        span.end(end_time=event["time_ns"])
 
     def _record_protocol_event(self, event: dict[str, Any]) -> None:
         data = event["data"]
@@ -165,7 +329,19 @@ class SessionTrace:
         if name == "Cipher answer" and message.get("role") != "assistant":
             return
 
-        span = self._span(name, event, self._root)
+        parent = self._parent()
+        if kind == "prompt" or (kind == "queued" and message.get("kind") == "prompt"):
+            parent = self._root
+        elif kind in ("approval", "approval_required", "approval_resolved"):
+            parent = self._tool_parent()
+
+        if self._turn is not None:
+            if name == "Cipher answer":
+                self._turn.answer = message["text"]
+            elif kind == "steering_applied":
+                self._turn.messages.append(self._text_message("user", message["text"]))
+
+        span = self._span(name, event, parent)
         if name == "Cipher error":
             span.set_status(trace.StatusCode.ERROR)
             self._outcome = "failed"
@@ -191,17 +367,53 @@ class SessionTrace:
             })
             span.end(end_time=event["time_ns"])
 
-    def _span(self, name: str, event: dict[str, Any], parent: trace.Span) -> trace.Span:
+    def _span(
+        self,
+        name: str,
+        event: dict[str, Any],
+        parent: trace.Span | None,
+        *,
+        kind: trace.SpanKind = trace.SpanKind.INTERNAL,
+        attributes: Mapping[str, str | int] | None = None,
+    ) -> trace.Span:
         return self._tracer.start_span(
             name,
-            context=trace.set_span_in_context(parent),
+            context=self._context(parent),
+            kind=kind,
             start_time=event["time_ns"],
             attributes={
+                **(attributes or {}),
                 _RUN_ID: self._session_id,
                 "cipher.sequence": event["sequence"],
                 "cipher.kind": event["kind"],
             },
         )
+
+    def _tool_parent(self) -> trace.Span | None:
+        return self._active.get("tool_action") or self._parent()
+
+    def _parent(self) -> trace.Span | None:
+        return self._turn.span if self._turn is not None else self._root
+
+    def _interrupt_steps(self) -> None:
+        for span in reversed(self._active.values()):
+            self._set_outcome(span, "interrupted")
+            span.end()
+        self._active.clear()
+        self._tool_arguments = None
+
+    @staticmethod
+    def _context(parent: trace.Span | None) -> Context | None:
+        return trace.set_span_in_context(parent) if parent is not None else None
+
+    @staticmethod
+    def _text_message(role: str, text: str) -> dict[str, Any]:
+        return {"role": role, "parts": [{"type": "text", "content": text}]}
+
+    @staticmethod
+    def _set_error_type(span: trace.Span, error_type: object) -> None:
+        if isinstance(error_type, str) and error_type.isidentifier():
+            span.set_attribute("error.type", error_type)
 
     @staticmethod
     def _outcome_from(data: dict[str, Any], default: str) -> str:

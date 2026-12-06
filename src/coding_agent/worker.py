@@ -8,11 +8,10 @@ import json
 import os
 import stat
 import sys
-from collections.abc import Sequence
-from contextlib import nullcontext, suppress
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
-from time import time_ns
 from typing import Any
 
 from pydantic_ai.messages import (
@@ -82,28 +81,43 @@ def _error(message: str) -> None:
     _emit({"type": "error", "message": message})
 
 
+@contextmanager
+def _open_session_trace(session_id: str, requested_model: str | None) -> Iterator[SessionTrace | None]:
+    try:
+        context = SessionTrace(session_id, payload_chunks=payload_chunks, requested_model=requested_model)
+        trace = context.__enter__()
+    except Exception:
+        _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
+        trace = None
+    if trace is None:
+        yield None
+        return
+
+    error = None
+    try:
+        yield trace
+    except BaseException as caught:
+        error = caught
+        raise
+    finally:
+        try:
+            if error is None:
+                context.__exit__(None, None, None)
+            else:
+                context.__exit__(type(error), error, error.__traceback__)
+        except Exception:
+            _log("Logfire could not finish tracing the session.", level="WARN")
+
+
 async def _serve(
     model: ModelClient,
     tools: ToolRegistry,
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
 ) -> int:
-    sequence = 0
-
-    def observe(kind: str, data: dict[str, Any]) -> None:
-        nonlocal sequence, trace
-        sequence += 1
-        event = {"sequence": sequence, "kind": kind, "time_ns": time_ns(), "data": data}
-        if recording is not None:
-            recording.record(event)
-        if trace is not None:
-            try:
-                trace.record(event)
-            except Exception:
-                trace = None
-                _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
-
-    session = AgentSession(model, tools, _emit, observe=observe if recording or trace else None)
+    session = AgentSession(
+        model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
+    )
     stdin = sys.stdin.buffer
     transport = None
     reader = None
@@ -227,7 +241,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
             try:
                 trace_context = (
-                    SessionTrace(recording.session_id, payload_chunks=payload_chunks)
+                    _open_session_trace(recording.session_id, None if args.demo else settings.get("CODING_AGENT_MODEL"))
                     if logfire else nullcontext()
                 )
                 with trace_context as trace:
