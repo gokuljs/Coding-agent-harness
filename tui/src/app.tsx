@@ -250,7 +250,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
       : transcriptFocused
         ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-        : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+        : executionMode === "microvm"
+          ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
+          : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
   function reviewButton(approved: boolean) {
     const selected = reviewFocused && approvalChoice === approved
@@ -271,7 +273,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved ? "Approve once" : "Deny  "}
+        {selected ? "▸ " : "  "}{approved ? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once") : "Deny  "}
       </text>
     )
   }
@@ -316,7 +318,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           border={["top"]}
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
-          <text fg={colors.attention}>{reviewFocused ? "▸ " : ""}Review {visibleText(approval.name)}</text>
+          <text fg={colors.attention}>{reviewFocused ? "▸ " : ""}Review {approval.name === "apply_patch" ? "sandbox patch" : visibleText(approval.name)}</text>
           <scrollbox
             key={approval.approval_id}
             ref={preview}

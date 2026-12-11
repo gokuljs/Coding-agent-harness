@@ -304,7 +304,7 @@ class WorkerExecutionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(json.loads(result.stdout.splitlines()[0]), {"type": "execution_mode", "mode": "local"})
 
-    def test_microvm_selection_stops_before_tools_or_recording(self) -> None:
+    def test_microvm_without_image_stops_before_tools_or_recording(self) -> None:
         for args, configured in [(("--execution", "microvm"), "local"), ((), "microvm")]:
             with self.subTest(args=args, configured=configured):
                 result = self.launch(*args, configured=configured)
@@ -312,7 +312,7 @@ class WorkerExecutionTests(unittest.TestCase):
                 mode, error = [json.loads(line) for line in result.stdout.splitlines()]
                 self.assertEqual(mode, {"type": "execution_mode", "mode": "microvm"})
                 self.assertEqual(error["type"], "error")
-                self.assertIn("MicroVM execution is not available yet", error["message"])
+                self.assertIn("CIPHER_MICROVM_IMAGE_ARN", error["message"])
                 self.assertFalse(self.recordings.exists())
 
     def test_microvm_can_be_selected_in_dotenv(self) -> None:

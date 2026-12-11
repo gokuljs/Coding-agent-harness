@@ -50,6 +50,13 @@ class ToolRegistry(Protocol):
     ) -> PreparedTool: ...
 
 
+class ReviewedPatch(Protocol):
+    @property
+    def preview(self) -> str: ...
+
+    async def apply(self) -> None: ...
+
+
 class AgentTelemetry(Protocol):
     def start_turn(self, prompt: str) -> None: ...
 
@@ -100,6 +107,7 @@ class AgentSession:
         approval_timeout: float | None = None,
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
         sandbox_activity: Callable[[str, str], None] | None = None,
+        review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
@@ -111,6 +119,8 @@ class AgentSession:
         self._on_approval_expired = on_approval_expired
         self._sandbox_activity = sandbox_activity
         self._turn_id = 0
+        self._review_patch = review_patch
+        self._reviewing_patch = False
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
         ]
@@ -129,6 +139,15 @@ class AgentSession:
         if kind == "approval":
             self._accept_approval(message)
             return
+        if kind == "apply_patch":
+            if self._review_patch is None:
+                self._error("Patch review is available in MicroVM mode.")
+            elif self._task is not None:
+                self._error("Wait for the current run to finish before reviewing a patch.")
+            else:
+                self._reviewing_patch = True
+                self._task = asyncio.create_task(self._drain(review_patch=True))
+            return
         if kind not in ("prompt", "steer"):
             self._error("Unknown input message.")
             return
@@ -139,6 +158,9 @@ class AgentSession:
             return
 
         if kind == "steer":
+            if self._reviewing_patch:
+                self._error("Approve or deny the patch review before steering.")
+                return
             if self._task is None:
                 self._error("Steering requires an active run.")
                 return
@@ -181,8 +203,13 @@ class AgentSession:
             return
         decision.set_result("approved" if approved else "denied")
 
-    async def _drain(self) -> None:
+    async def _drain(self, *, review_patch: bool = False) -> None:
         try:
+            if review_patch:
+                try:
+                    await self._run_patch_review()
+                finally:
+                    self._reviewing_patch = False
             while self._prompts:
                 prompt = self._prompts.popleft()
                 await self._run_turn(prompt)
@@ -190,6 +217,25 @@ class AgentSession:
             self._task = None
             if not self._closed:
                 self._status("idle")
+
+    async def _run_patch_review(self) -> None:
+        if self._review_patch is None:
+            return
+        self._status("tool")
+        try:
+            patch = await self._review_patch()
+            if patch is None:
+                self._message("assistant", "There are no sandbox changes to apply.")
+                return
+            decision = await self._request_approval("apply_patch", patch.preview, tool_call_id=uuid4().hex)
+            if decision != "approved":
+                return
+            self._status("tool")
+            await patch.apply()
+        except (ValueError, RuntimeError, OSError) as error:
+            self._error(f"Patch could not be applied: {error}")
+            return
+        self._message("assistant", "Sandbox patch applied locally.")
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1

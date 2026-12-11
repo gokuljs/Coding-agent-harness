@@ -9,7 +9,11 @@ Provide these values when you deploy from this directory.
 - `image_name` defaults to `cipher-microvm`.
 - `operator_role_name` optionally attaches the generated policy to an existing IAM role. If omitted, attach the policy identified by `operator_policy_arn` to the AWS identity used by Cipher.
 
+Build the runner ZIP from the repository root with `python3 sandbox/package.py /tmp/cipher-microvm.zip`. Pass that file to `artifact_zip` when you run Terraform.
+
 After deployment, configure Cipher with the `aws_region`, `microvm_image_arn`, and `microvm_image_version` outputs. The operator policy scopes MicroVM actions to the image. AWS authorizes passing network connectors without resource-level scoping, so that statement is scoped to the launch region.
+
+Set `CIPHER_MICROVM_REGION`, `CIPHER_MICROVM_IMAGE_ARN`, and `CIPHER_MICROVM_IMAGE_VERSION` from those outputs. Start Cipher with `./start.sh --execution microvm --workspace /path/to/project`. Type `/apply` to review the patch before applying it locally.
 
 ## Local verification
 

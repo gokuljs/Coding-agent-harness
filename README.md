@@ -16,7 +16,7 @@ For a live model, fill in `OPENAI_API_KEY` in `.env` and set `CODING_AGENT_MODEL
 
 Omit `--workspace` to use the current directory. To use another provider, set `CODING_AGENT_PROVIDER` to `anthropic`, `openrouter`, or `self-hosted` and enter its model ID in `CODING_AGENT_MODEL`. OpenRouter uses an ID in `provider/model` form. Self-hosted servers need an OpenAI-compatible `CODING_AGENT_BASE_URL` that supports tool calls. Set the matching key shown in `.env.example` if required.
 
-Cipher runs tools locally by default. Set `CIPHER_EXECUTION` in `.env` or in your shell, or pass `--execution local|microvm` at launch to override it. Selecting MicroVM currently stops the worker with an unavailable message.
+Cipher runs tools locally by default. Set `CIPHER_EXECUTION` in `.env` or in your shell, or pass `--execution local|microvm` at launch to override it. To use MicroVM mode, build the runner and configure the deployed image as described in the [sandbox setup guide](infra/microvm/README.md). Type `/apply` in Cipher to review the whole sandbox patch and explicitly apply it locally.
 
 ## Use the terminal
 
@@ -26,7 +26,7 @@ Cipher runs tools locally by default. Set `CIPHER_EXECUTION` in `.env` or in you
 - The transcript shows a live timer for the active stage and the duration of each completed stage. Tool results feed the model as it works toward the final answer.
 - **PgUp/PgDn** scrolls the transcript or the focused approval preview. **Ctrl+C** copies a selection or exits.
 
-`read`, `grep`, and `glob` run inside the workspace automatically. `write` and `edit` show the proposed diff for approval. Each `bash` invocation shows its command and working directory. Approved commands run with your host account's permissions.
+`read`, `grep`, and `glob` run inside the workspace automatically. `write` and `edit` show the proposed diff for approval. Each `bash` invocation shows its command and working directory. In Local mode, approved commands run with your host account’s permissions. In MicroVM mode, they run as the guest workspace user.
 
 ## Follow backend logs
 
@@ -34,7 +34,7 @@ On macOS, `./start.sh --dev` opens a second Terminal window with diagnostics fro
 
 ## Inspect a session
 
-Cipher records each terminal session locally in AgentTape. On normal exit, find the private cassette in `${XDG_STATE_HOME:-$HOME/.local/state}/cipher/recordings` or set `CIPHER_RECORDINGS_DIR` to choose a directory. An interrupted recording has a `.partial` suffix. Keep recordings private because they contain session inputs and outputs.
+Cipher records Local sessions in AgentTape. MicroVM sessions keep the activity timeline in memory until the terminal closes. On normal exit, find the private cassette in `${XDG_STATE_HOME:-$HOME/.local/state}/cipher/recordings` or set `CIPHER_RECORDINGS_DIR` to choose a directory. An interrupted recording has a `.partial` suffix. Keep recordings private because they contain session inputs and outputs.
 
 Set `LOGFIRE_TOKEN` to a [project write token](https://pydantic.dev/docs/logfire/manage/create-write-tokens/) in the checkout's `.env` and start Cipher normally. In the Logfire project, find the session by the `cipher.run_id` attribute, which matches the cassette filename without its extension.
 

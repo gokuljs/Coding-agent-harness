@@ -129,6 +129,7 @@ async def _serve(
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
         sandbox_activity=_sandbox_activity if remote is not None else None,
+        review_patch=remote.review_patch if remote is not None else None,
     )
     stdin = sys.stdin.buffer
     transport = None
@@ -243,14 +244,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             _error("CIPHER_EXECUTION must be local or microvm.")
             return 1
         _emit({"type": "execution_mode", "mode": execution})
-        if execution == "microvm":
-            _error("MicroVM execution is not available yet. Choose Local execution to continue.")
-            return 1
-
         try:
-            tools = WorkspaceTools(args.workspace)
-        except (OSError, ValueError):
+            tools: ToolRegistry
+            if execution == "microvm":
+                tools = MicroVMTools.configured(args.workspace, settings, activity=_sandbox_activity)
+            else:
+                tools = WorkspaceTools(args.workspace)
+        except OSError:
             _error("Choose an existing workspace directory.")
+            return 1
+        except ValueError as error:
+            _error(str(error) if execution == "microvm" else "Choose an existing workspace directory.")
             return 1
 
         try:
@@ -261,6 +265,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Exception as error:
             _error(f"The model could not be configured ({type(error).__name__}).")
             return 1
+
+        if execution == "microvm":
+            return asyncio.run(_serve(model, tools))
 
         try:
             recording = Recording(

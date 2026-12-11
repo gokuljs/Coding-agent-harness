@@ -129,6 +129,34 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             {"type": "approval", "approval_id": approval_id, "approved": approved}
         )
 
+    async def test_patch_only_applies_after_explicit_approval(self) -> None:
+        applied = asyncio.Event()
+
+        class Patch:
+            preview = "--- a/note.txt\n+++ b/note.txt\n-Old\n+New"
+
+            async def apply(self):
+                applied.set()
+
+        async def review():
+            return Patch()
+
+        self.session = AgentSession(self.model, self.tools, self.capture_event, review_patch=review)
+        self.addAsyncCleanup(self.session.close)
+        await self.session.handle({"type": "apply_patch"})
+        first = await self.event("approval_required", name="apply_patch")
+        self.assertIn("+New", first["details"])
+        self.assertFalse(applied.is_set())
+        await self.approve(first["approval_id"], False)
+        await self.event("status", phase="idle")
+        self.assertFalse(applied.is_set())
+        await self.session.handle({"type": "apply_patch"})
+        second = await self.event("approval_required", name="apply_patch")
+        await self.approve(second["approval_id"], True)
+        await asyncio.wait_for(applied.wait(), 1)
+        await self.event("message", role="assistant", text="Sandbox patch applied locally.")
+        self.assertTrue(self.model.requests.empty())
+
     async def test_expired_remote_approval_cannot_run_the_tool(self) -> None:
         expired = asyncio.Event()
 

@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
+from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.tools import workspace_tool_definitions
 
 
@@ -61,7 +62,8 @@ def _request(
     )
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     try:
-        with opener.open(request, timeout=10) as response:
+        timeout = 150 if path in ("/initialize", "/workspace") else 10
+        with opener.open(request, timeout=timeout) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
         with error:
@@ -95,6 +97,27 @@ class RemoteTool:
 
     async def execute(self) -> str:
         return await self.registry.execute(self.call_id, self.label)
+
+
+@dataclass
+class RemotePatch:
+    registry: MicroVMTools
+    patch: WorkspacePatch
+    snapshot: list[dict[str, Any]]
+
+    @property
+    def preview(self) -> str:
+        return self.patch.preview
+
+    async def apply(self) -> None:
+        await self.registry.active_workspace()
+        job = asyncio.create_task(asyncio.to_thread(self.patch.apply, self.registry.root))
+        try:
+            await asyncio.shield(job)
+        except asyncio.CancelledError:
+            await job
+            raise
+        self.registry.baseline = self.snapshot
 
 
 class MicroVMTools:
@@ -311,6 +334,21 @@ class MicroVMTools:
                     if isinstance(change.get("diff"), str):
                         lines.append(change["diff"][:2000])
         self.report("Runner failed" if status["state"] == "failed" else "Runner finished", "\n".join(lines))
+
+    async def active_workspace(self) -> None:
+        if self._closed or self._launch is None or self.vm_id is None:
+            raise RemoteError("There is no active MicroVM workspace.")
+        await asyncio.shield(self._launch)
+        if (await self._send("/health")).get("ready") is not True:
+            raise RemoteError("The MicroVM workspace is unavailable.")
+
+    async def review_patch(self) -> RemotePatch | None:
+        await self.active_workspace()
+        files = (await self._send("/workspace")).get("files")
+        if not isinstance(files, list):
+            raise RemoteError("The MicroVM runner returned an invalid workspace snapshot.")
+        patch = await asyncio.to_thread(build_patch, self.baseline, files)
+        return None if patch.empty else RemotePatch(self, patch, files)
 
     async def close(self) -> None:
         if self._closed:

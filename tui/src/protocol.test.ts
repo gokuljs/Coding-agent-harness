@@ -69,3 +69,8 @@ test("sandbox activity is parsed and bounded without discarding the event", () =
   expect(oversized.text).toEndWith("(truncated)")
   expect(() => parseWorkerEvent(JSON.stringify({ ...event, text: 123 }))).toThrow("Invalid worker event field: text.")
 })
+
+test("/apply opens patch review without sending a model prompt", () => {
+  expect(parseSubmission(" /apply ")).toEqual({ type: "apply_patch" })
+  expect(parseSubmission("/apply extra")).toEqual({ type: "prompt", text: "/apply extra" })
+})
