@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from coding_agent.microvm import MicroVMTools, RemoteError
+from coding_agent.microvm import MicroVMTools, RemoteConnectionError, RemoteError
 
 
 class FakeAWS:
@@ -67,3 +67,28 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(aws.terminated, ["mvm-123"])
             with self.assertRaisesRegex(RemoteError, "closed"):
                 await remote.prepare("read", {"path": "note.txt"})
+
+    async def test_lost_execution_response_checks_the_original_call(self):
+        with tempfile.TemporaryDirectory() as directory:
+            aws = FakeAWS()
+            dispatches = []
+
+            def request(endpoint, aws_token, control_token, route, data):
+                if route == "/health":
+                    return {"ready": True}
+                if route == "/execute":
+                    dispatches.append(data["call_id"])
+                    raise RemoteConnectionError("response lost")
+                if route.startswith("/calls/"):
+                    self.assertEqual(route, f"/calls/{dispatches[0]}")
+                    return {"state": "completed", "started": True, "result": "ran once"}
+                return {}
+
+            remote = MicroVMTools(
+                Path(directory), "us-east-1", "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher", "1",
+                aws=aws, request=request,
+            )
+            self.addAsyncCleanup(remote.close)
+            self.assertEqual(await (await remote.prepare("bash", {"command": "true"})).execute(), "ran once")
+            self.assertEqual(len(dispatches), 1)
+            self.assertEqual(aws.launches[0]["idlePolicy"]["maxIdleDurationSeconds"], 300)

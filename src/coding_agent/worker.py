@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
+from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
 from coding_agent.settings import load_settings
@@ -115,8 +116,11 @@ async def _serve(
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
 ) -> int:
+    remote = tools if isinstance(tools, MicroVMTools) else None
     session = AgentSession(
         model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
+        approval_timeout=900 if remote is not None else None,
+        on_approval_expired=remote.close if remote is not None else None,
     )
     stdin = sys.stdin.buffer
     transport = None
@@ -168,6 +172,11 @@ async def _serve(
         finally:
             if recording is not None:
                 recording.close()
+            if remote is not None:
+                try:
+                    await remote.close()
+                except RemoteError:
+                    _log("Could not confirm sandbox shutdown; AWS cleanup is configured.", level="WARN")
 
 
 class _DemoModel:

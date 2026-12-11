@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from time import monotonic_ns
@@ -76,7 +76,7 @@ SYSTEM_PROMPTS = {
 }
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
-ApprovalDecision = Literal["approved", "denied", "steered"]
+ApprovalDecision = Literal["approved", "denied", "steered", "expired"]
 StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
 TurnOutcome = Literal["completed", "failed", "interrupted"]
@@ -97,6 +97,8 @@ class AgentSession:
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
         telemetry: AgentTelemetry | None = None,
+        approval_timeout: float | None = None,
+        on_approval_expired: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
@@ -104,6 +106,8 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
+        self._approval_timeout = approval_timeout
+        self._on_approval_expired = on_approval_expired
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
         ]
@@ -332,6 +336,8 @@ class AgentSession:
                 decision = await self._request_approval(name, approval, tool_call_id=call_id)
                 if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
+                if decision == "expired":
+                    return self._finish_tool(call, "Approval expired. The command did not run.", "interrupted")
                 if decision == "denied":
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
@@ -361,8 +367,18 @@ class AgentSession:
                 self._emit(
                     {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
                 )
-                resolved = await decision
-                stage.outcome = "interrupted" if resolved == "steered" else resolved
+                try:
+                    async with asyncio.timeout(self._approval_timeout):
+                        resolved = await decision
+                except TimeoutError:
+                    resolved = "expired"
+                    self._error("Approval expired. The tool did not run.")
+                    if self._on_approval_expired is not None:
+                        try:
+                            await self._on_approval_expired()
+                        except Exception:
+                            self._error("Could not confirm sandbox shutdown. AWS cleanup is still configured.")
+                stage.outcome = "interrupted" if resolved in ("steered", "expired") else resolved
                 self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
                 return resolved
         finally:

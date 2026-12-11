@@ -129,6 +129,26 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             {"type": "approval", "approval_id": approval_id, "approved": approved}
         )
 
+    async def test_expired_remote_approval_cannot_run_the_tool(self) -> None:
+        expired = asyncio.Event()
+
+        async def on_expiry():
+            expired.set()
+
+        self.session = AgentSession(
+            self.model, self.tools, self.capture_event,
+            approval_timeout=0.01, on_approval_expired=on_expiry,
+        )
+        self.addAsyncCleanup(self.session.close)
+        await self.send("Edit a file")
+        await self.request()
+        self.respond(ToolCallPart("edit", {}, tool_call_id="edit-1"))
+        approval = await self.event("approval_required", name="edit")
+        await asyncio.wait_for(expired.wait(), 1)
+        await self.approve(approval["approval_id"], True)
+        self.assertTrue(self.tools.started.empty())
+        self.assertIn("Approval expired", tool_results(await self.request())[0].content)
+
     async def test_timing_pairs_model_approval_tool_and_interrupted_model_stages(self) -> None:
         now = 0
         with patch("coding_agent.agent.monotonic_ns", side_effect=lambda: now):

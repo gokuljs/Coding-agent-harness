@@ -21,6 +21,10 @@ from coding_agent.tools import workspace_tool_definitions
 
 _RUNNER_PORT = 8080
 _TOKEN_MINUTES = 5
+_HEARTBEAT_SECONDS = 30
+_VM_IDLE_SECONDS = 300
+_VM_LIFETIME_SECONDS = 4 * 60 * 60
+_COMMAND_STATUS_SECONDS = 180
 _MAX_RESPONSE_BYTES = 128 * 1024 * 1024
 _Request = Callable[[str, str, str, str, dict[str, Any] | None], dict[str, Any]]
 
@@ -113,6 +117,7 @@ class MicroVMTools:
         self._token_until = 0.0
         self._token_lock = asyncio.Lock()
         self._launch: asyncio.Task[None] | None = None
+        self._heartbeat_task: asyncio.Task[None] | None = None
         self._closed = False
         self._launch_token = uuid4().hex
 
@@ -181,6 +186,8 @@ class MicroVMTools:
             "run_microvm", imageIdentifier=self.image, imageVersion=self.version, clientToken=self._launch_token,
             ingressNetworkConnectors=[prefix + "HTTP_INGRESS"],
             egressNetworkConnectors=[prefix + "INTERNET_EGRESS"], logging={"disabled": {}},
+            idlePolicy={"maxIdleDurationSeconds": _VM_IDLE_SECONDS, "suspendedDurationSeconds": 0, "autoResumeEnabled": False},
+            maximumDurationInSeconds=_VM_LIFETIME_SECONDS,
         )
         self.vm_id = response["microvmId"]
         endpoint = response["endpoint"]
@@ -203,6 +210,14 @@ class MicroVMTools:
         else:
             raise RemoteError("The MicroVM runner did not become ready.")
         await self._send("/initialize", {"files": self.baseline})
+        if not self._closed:
+            self._heartbeat_task = asyncio.create_task(self._heartbeat())
+
+    async def _heartbeat(self) -> None:
+        while not self._closed:
+            await asyncio.sleep(_HEARTBEAT_SECONDS)
+            with suppress(RemoteError):
+                await self._send("/health")
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
         if self._closed:
@@ -224,23 +239,45 @@ class MicroVMTools:
     async def execute(self, call_id: str) -> str:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
-        await self._send("/execute", {"call_id": call_id})
-        while not self._closed:
-            status = await self._send(f"/calls/{call_id}")
-            if status.get("state") == "completed":
-                if not isinstance(status.get("result"), str):
-                    raise RemoteError("The MicroVM runner returned an invalid tool result.")
-                return status["result"]
-            if status.get("state") == "failed":
-                error = status.get("error")
-                raise RemoteError(error if isinstance(error, str) else "The MicroVM tool failed.")
-            await asyncio.sleep(0.2)
-        raise RemoteError("This MicroVM session is closed.")
+        try:
+            try:
+                await self._send("/execute", {"call_id": call_id})
+            except RemoteConnectionError:
+                pass
+            except RemoteHTTPError as error:
+                if error.status < 500:
+                    raise
+            deadline = monotonic() + _COMMAND_STATUS_SECONDS
+            while not self._closed and monotonic() < deadline:
+                try:
+                    status = await self._send(f"/calls/{call_id}")
+                except (RemoteHTTPError, RemoteConnectionError) as error:
+                    if isinstance(error, RemoteHTTPError) and error.status not in (401, 403, 404, 502, 503, 504):
+                        raise
+                    await asyncio.sleep(1)
+                    continue
+                if status.get("state") == "completed":
+                    if not isinstance(status.get("result"), str):
+                        raise RemoteError("The MicroVM runner returned an invalid tool result.")
+                    return status["result"]
+                if status.get("state") == "failed":
+                    error = status.get("error")
+                    raise RemoteError(error if isinstance(error, str) else "The MicroVM tool failed.")
+                await asyncio.sleep(0.2)
+            raise RemoteError("Outcome unknown. Cipher could not verify the original tool call.")
+        except asyncio.CancelledError:
+            with suppress(RemoteError, TimeoutError):
+                async with asyncio.timeout(3):
+                    await self._send("/cancel", {"call_id": call_id})
+            raise
 
     async def close(self) -> None:
         if self._closed:
             return
         self._closed = True
+        if self._heartbeat_task is not None:
+            self._heartbeat_task.cancel()
+            await asyncio.gather(self._heartbeat_task, return_exceptions=True)
         if self._launch is not None and not self._launch.done():
             with suppress(Exception):
                 await asyncio.shield(self._launch)
