@@ -5,6 +5,20 @@ import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
 
+test.each([
+  ["local", "Local"],
+  ["microvm", "MicroVM"],
+] as const)("the terminal displays the selected %s execution mode", async (mode, label) => {
+  const { terminal, emit } = await renderApp()
+  try {
+    act(() => emit({ type: "execution_mode", mode }))
+    await terminal.waitForFrame((frame) => frame.includes(label))
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("the composer submits while a model runs and displays steering acknowledgments", async () => {
   const { terminal, emit, sent } = await renderApp()
   try {

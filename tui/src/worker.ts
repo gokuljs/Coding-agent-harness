@@ -32,11 +32,14 @@ export async function readWorkerEvents(
   if (pending.trim()) throw new Error("Worker connection ended during an event.")
 }
 
-export function workerLauncher(projectRoot: string, workspace: string, demo: boolean, devLogPath?: string): StartWorker {
+export function workerLauncher(
+  projectRoot: string, workspace: string, demo: boolean, devLogPath?: string, execution?: string,
+): StartWorker {
   return (receive, disconnected) => {
     const cmd = [
       "uv", "run", "--project", projectRoot, "--locked", "coding-agent-worker", "--workspace", workspace,
     ]
+    if (execution !== undefined) cmd.push("--execution", execution)
     if (demo) cmd.push("--demo")
     const child = Bun.spawn({
       cmd,

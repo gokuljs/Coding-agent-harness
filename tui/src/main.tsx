@@ -10,12 +10,13 @@ async function main() {
   const { values } = parseArgs({
     options: {
       workspace: { type: "string", short: "w" },
+      execution: { type: "string" },
       demo: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   })
   if (values.help) {
-    console.log("Usage: ./start.sh [--workspace <directory>] [--demo] [--dev]")
+    console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--demo] [--dev]")
     return
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
@@ -30,7 +31,7 @@ async function main() {
   root.render(
     <App
       workspace={workspace}
-      startWorker={workerLauncher(projectRoot, workspace, values.demo ?? false, devLogPath)}
+      startWorker={workerLauncher(projectRoot, workspace, values.demo ?? false, devLogPath, values.execution)}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}
     />,

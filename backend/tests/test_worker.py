@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -37,7 +38,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "CIPHER_RECORDINGS_DIR": str(self.recordings)},
+            env={**os.environ, "CIPHER_EXECUTION": "local", "CIPHER_RECORDINGS_DIR": str(self.recordings)},
         )
         self.addAsyncCleanup(self.stop)
         await self.event("status", phase="idle")
@@ -274,6 +275,63 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.worker.stdin.write(b'\xa9"}\n')
         await self.worker.stdin.drain()
         await self.event("message", role="assistant", text="Demo: café")
+
+
+class WorkerExecutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.recordings = self.workspace / "recordings"
+
+    def launch(self, *options: str, configured: str | None = None) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": os.defpath, "CIPHER_RECORDINGS_DIR": str(self.recordings)}
+        if configured is not None:
+            env["CIPHER_EXECUTION"] = configured
+        return subprocess.run(
+            [sys.executable, "-m", "coding_agent.worker", "--demo", *options],
+            cwd=self.workspace, env=env, input="", capture_output=True, text=True, timeout=10,
+        )
+
+    def test_default_execution_is_local(self) -> None:
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [json.loads(line) for line in result.stdout.splitlines()],
+            [{"type": "execution_mode", "mode": "local"}, {"type": "status", "phase": "idle"}],
+        )
+
+    def test_local_flag_overrides_configured_microvm(self) -> None:
+        result = self.launch("--execution", "local", configured="microvm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.splitlines()[0]), {"type": "execution_mode", "mode": "local"})
+
+    def test_microvm_selection_stops_before_tools_or_recording(self) -> None:
+        for args, configured in [(("--execution", "microvm"), "local"), ((), "microvm")]:
+            with self.subTest(args=args, configured=configured):
+                result = self.launch(*args, configured=configured)
+                self.assertEqual(result.returncode, 1)
+                mode, error = [json.loads(line) for line in result.stdout.splitlines()]
+                self.assertEqual(mode, {"type": "execution_mode", "mode": "microvm"})
+                self.assertEqual(error["type"], "error")
+                self.assertIn("MicroVM execution is not available yet", error["message"])
+                self.assertFalse(self.recordings.exists())
+
+    def test_microvm_can_be_selected_in_dotenv(self) -> None:
+        (self.workspace / ".env").write_text("CIPHER_EXECUTION=microvm\n")
+        result = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout.splitlines()[0]), {"type": "execution_mode", "mode": "microvm"})
+
+    def test_invalid_execution_values_do_not_launch_worker(self) -> None:
+        result = self.launch(configured="invalid")
+        self.assertEqual(result.returncode, 1)
+        error, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(error["type"], "error")
+        self.assertIn("CIPHER_EXECUTION", error["message"])
+
+        result = self.launch("--execution", "invalid")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--execution", result.stderr)
+        self.assertEqual(result.stdout, "")
 
 
 class WorkerTraceTests(unittest.TestCase):

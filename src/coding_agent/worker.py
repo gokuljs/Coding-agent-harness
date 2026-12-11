@@ -205,8 +205,10 @@ class _DemoModel:
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    execution_modes = ("local", "microvm")
     parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Workspace directory")
+    parser.add_argument("--execution", choices=execution_modes, help="Override CIPHER_EXECUTION (default: local)")
     parser.add_argument("--demo", action="store_true", help="Use a deterministic demo model")
     args = parser.parse_args(argv)
 
@@ -214,13 +216,27 @@ def main(argv: Sequence[str] | None = None) -> int:
     _log(f"Worker starting ({mode} mode).")
     try:
         try:
+            settings = load_settings()
+        except Exception as error:
+            _error(f"The settings could not be loaded ({type(error).__name__}).")
+            return 1
+
+        execution = args.execution if args.execution is not None else settings.get("CIPHER_EXECUTION", "local")
+        if execution not in execution_modes:
+            _error("CIPHER_EXECUTION must be local or microvm.")
+            return 1
+        _emit({"type": "execution_mode", "mode": execution})
+        if execution == "microvm":
+            _error("MicroVM execution is not available yet. Choose Local execution to continue.")
+            return 1
+
+        try:
             tools = WorkspaceTools(args.workspace)
         except (OSError, ValueError):
             _error("Choose an existing workspace directory.")
             return 1
 
         try:
-            settings = load_settings()
             model = _DemoModel() if args.demo else configured_model(settings)
         except ProviderConfigurationError as error:
             _error(str(error))
@@ -253,10 +269,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                             _log("Logfire did not finish exporting the session.", level="WARN")
                     except Exception:
                         _log("Logfire could not finish exporting the session.", level="WARN")
-        except BrokenPipeError:
-            return 1
         except KeyboardInterrupt:
             return 130
+    except BrokenPipeError:
+        return 1
     finally:
         _log("Worker stopped.")
 

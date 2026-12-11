@@ -2,6 +2,8 @@ export type WorkerRequest =
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean }
 
+export type ExecutionMode = "local" | "microvm"
+
 export type Phase = "idle" | "model" | "tool" | "approval"
 
 export type StageStarted = {
@@ -28,6 +30,7 @@ export type Approval = {
 export type WorkerEvent =
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
+  | { type: "execution_mode"; mode: ExecutionMode }
   | StageStarted
   | StageFinished
   | { type: "queued"; kind: "prompt" | "steer"; count: number; text: string }
@@ -57,6 +60,11 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "status":
       if (data.phase === "idle" || data.phase === "model" || data.phase === "tool" || data.phase === "approval") {
         return { type: data.type, phase: data.phase }
+      }
+      break
+    case "execution_mode":
+      if (data.mode === "local" || data.mode === "microvm") {
+        return { type: data.type, mode: data.mode }
       }
       break
     case "stage_started":

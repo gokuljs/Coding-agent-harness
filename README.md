@@ -16,6 +16,8 @@ For a live model, fill in `OPENAI_API_KEY` in `.env` and set `CODING_AGENT_MODEL
 
 Omit `--workspace` to use the current directory. To use another provider, set `CODING_AGENT_PROVIDER` to `anthropic`, `openrouter`, or `self-hosted` and enter its model ID in `CODING_AGENT_MODEL`. OpenRouter uses an ID in `provider/model` form. Self-hosted servers need an OpenAI-compatible `CODING_AGENT_BASE_URL` that supports tool calls. Set the matching key shown in `.env.example` if required.
 
+Cipher runs tools locally by default. Set `CIPHER_EXECUTION` in `.env` or in your shell, or pass `--execution local|microvm` at launch to override it. Selecting MicroVM currently stops the worker with an unavailable message.
+
 ## Use the terminal
 
 - **Enter** sends a message. Messages sent during a run wait in order until it ends. **Shift+Enter** inserts a newline.
