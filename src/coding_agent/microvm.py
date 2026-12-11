@@ -1,0 +1,248 @@
+"""Run Cipher's workspace tools through one AWS Lambda MicroVM."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import secrets
+from collections.abc import Callable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
+from pathlib import Path
+from time import monotonic
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from uuid import uuid4
+
+from coding_agent.tools import workspace_tool_definitions
+
+
+_RUNNER_PORT = 8080
+_TOKEN_MINUTES = 5
+_MAX_RESPONSE_BYTES = 128 * 1024 * 1024
+_Request = Callable[[str, str, str, str, dict[str, Any] | None], dict[str, Any]]
+
+
+class RemoteError(RuntimeError):
+    """The MicroVM could not complete an operation."""
+
+
+class RemoteHTTPError(RemoteError):
+    def __init__(self, status: int, message: str) -> None:
+        self.status = status
+        super().__init__(message)
+
+
+class RemoteConnectionError(RemoteError):
+    """A runner response could not be read."""
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _request(
+    endpoint: str, aws_token: str, control_token: str, path: str, data: dict[str, Any] | None,
+) -> dict[str, Any]:
+    request = Request(
+        endpoint + path, None if data is None else json.dumps(data).encode(),
+        headers={
+            "Authorization": f"Bearer {control_token}",
+            "X-aws-proxy-auth": aws_token,
+            "Content-Type": "application/json",
+        },
+    )
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
+    try:
+        with opener.open(request, timeout=10) as response:
+            body = response.read(_MAX_RESPONSE_BYTES + 1)
+    except HTTPError as error:
+        with error:
+            body = error.read(4096)
+        message = f"Runner returned HTTP {error.code}."
+        if error.code in (400, 409, 413):
+            with suppress(ValueError, AttributeError):
+                detail = json.loads(body).get("error")
+                if isinstance(detail, str):
+                    message = detail[:1000]
+        raise RemoteHTTPError(error.code, message) from None
+    except (URLError, OSError):
+        raise RemoteConnectionError("Could not reach the MicroVM runner.") from None
+    if len(body) > _MAX_RESPONSE_BYTES:
+        raise RemoteError("Runner response exceeds the size limit.")
+    try:
+        result = json.loads(body)
+    except (ValueError, RecursionError):
+        raise RemoteConnectionError("The MicroVM runner returned invalid JSON.") from None
+    if not isinstance(result, dict):
+        raise RemoteError("The MicroVM runner returned an invalid response.")
+    return result
+
+
+@dataclass
+class RemoteTool:
+    registry: MicroVMTools
+    call_id: str
+    approval: str | None
+
+    async def execute(self) -> str:
+        return await self.registry.execute(self.call_id)
+
+
+class MicroVMTools:
+    def __init__(
+        self, root: Path, region: str, image: str, version: str, *,
+        aws: Any = None, request: _Request = _request,
+    ) -> None:
+        self.root = root.resolve(strict=True)
+        if not self.root.is_dir():
+            raise ValueError("Choose an existing workspace directory.")
+        self.region = region
+        self.image = image
+        self.version = version
+        self.vm_id: str | None = None
+        self.baseline: list[dict[str, Any]] = []
+        self._aws = aws
+        self._request = request
+        self._endpoint = ""
+        self._control_token = secrets.token_urlsafe(32)
+        self._token: str | None = None
+        self._token_until = 0.0
+        self._token_lock = asyncio.Lock()
+        self._launch: asyncio.Task[None] | None = None
+        self._closed = False
+        self._launch_token = uuid4().hex
+
+    @classmethod
+    def configured(cls, root: Path, settings: Mapping[str, str]) -> MicroVMTools:
+        image = settings.get("CIPHER_MICROVM_IMAGE_ARN", "")
+        version = settings.get("CIPHER_MICROVM_IMAGE_VERSION", "")
+        parts = image.split(":", 5)
+        if len(parts) != 6 or parts[0] != "arn" or parts[2] != "lambda" or not parts[5].startswith("microvm-image:"):
+            raise ValueError("Set CIPHER_MICROVM_IMAGE_ARN to the deployed Lambda MicroVM image ARN.")
+        region = settings.get("CIPHER_MICROVM_REGION") or parts[3]
+        if not region or region != parts[3] or not version:
+            raise ValueError("Set CIPHER_MICROVM_IMAGE_VERSION and use the image's AWS region.")
+        return cls(root, region, image, version)
+
+    @property
+    def definitions(self):
+        return workspace_tool_definitions()
+
+    def _client(self):
+        if self._aws is None:
+            import boto3
+            from botocore.config import Config
+
+            self._aws = boto3.client(
+                "lambda-microvms", region_name=self.region,
+                config=Config(connect_timeout=5, read_timeout=8, retries={"total_max_attempts": 2}),
+            )
+        return self._aws
+
+    async def _aws_call(self, operation: str, **params):
+        def call():
+            return getattr(self._client(), operation)(**params)
+
+        try:
+            return await asyncio.to_thread(call)
+        except Exception as error:
+            response = getattr(error, "response", {})
+            code = response.get("Error", {}).get("Code") if isinstance(response, dict) else None
+            raise RemoteError(f"AWS {operation} failed ({code or type(error).__name__}).") from None
+
+    async def _endpoint_token(self) -> str:
+        async with self._token_lock:
+            if self._token is None or monotonic() >= self._token_until:
+                response = await self._aws_call(
+                    "create_microvm_auth_token", microvmIdentifier=self.vm_id,
+                    expirationInMinutes=_TOKEN_MINUTES, allowedPorts=[{"port": _RUNNER_PORT}],
+                )
+                self._token = response["authToken"]["X-aws-proxy-auth"]
+                self._token_until = monotonic() + (_TOKEN_MINUTES - 1) * 60
+            return self._token
+
+    async def _send(self, path: str, data: dict[str, Any] | None = None):
+        return await asyncio.to_thread(
+            self._request, self._endpoint, await self._endpoint_token(), self._control_token, path, data,
+        )
+
+    async def _start(self) -> None:
+        from coding_agent.microvm_workspace import collect_workspace
+
+        self.baseline = await asyncio.to_thread(collect_workspace, self.root)
+        if self._closed:
+            raise RemoteError("This MicroVM session is closed.")
+        prefix = f"arn:{self.image.split(':')[1]}:lambda:{self.region}:aws:network-connector:aws-network-connector:"
+        response = await self._aws_call(
+            "run_microvm", imageIdentifier=self.image, imageVersion=self.version, clientToken=self._launch_token,
+            ingressNetworkConnectors=[prefix + "HTTP_INGRESS"],
+            egressNetworkConnectors=[prefix + "INTERNET_EGRESS"], logging={"disabled": {}},
+        )
+        self.vm_id = response["microvmId"]
+        endpoint = response["endpoint"]
+        self._endpoint = endpoint if endpoint.startswith("https://") else f"https://{endpoint}"
+        value = urlsplit(self._endpoint)
+        if (
+            not value.hostname or not value.hostname.endswith((".on.aws", ".amazonaws.com", ".amazonaws.com.cn"))
+            or value.netloc != value.hostname or value.path not in ("", "/") or value.query or value.fragment
+        ):
+            raise RemoteError("AWS returned an invalid MicroVM endpoint.")
+        self._endpoint = self._endpoint.rstrip("/")
+        deadline = monotonic() + 45
+        while not self._closed and monotonic() < deadline:
+            try:
+                if (await self._send("/health")).get("ready") is True:
+                    break
+            except RemoteError:
+                pass
+            await asyncio.sleep(0.5)
+        else:
+            raise RemoteError("The MicroVM runner did not become ready.")
+        await self._send("/initialize", {"files": self.baseline})
+
+    async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
+        if self._closed:
+            raise RemoteError("This MicroVM session is closed.")
+        if self._launch is None:
+            self._launch = asyncio.create_task(self._start())
+        try:
+            await asyncio.shield(self._launch)
+        except Exception:
+            await self.close()
+            raise
+        call_id = uuid4().hex
+        response = await self._send("/prepare", {"call_id": call_id, "name": name, "arguments": arguments})
+        approval = response.get("approval")
+        if approval is not None and not isinstance(approval, str):
+            raise RemoteError("The MicroVM runner returned an invalid approval preview.")
+        return RemoteTool(self, call_id, approval)
+
+    async def execute(self, call_id: str) -> str:
+        if self._closed:
+            raise RemoteError("This MicroVM session is closed.")
+        await self._send("/execute", {"call_id": call_id})
+        while not self._closed:
+            status = await self._send(f"/calls/{call_id}")
+            if status.get("state") == "completed":
+                if not isinstance(status.get("result"), str):
+                    raise RemoteError("The MicroVM runner returned an invalid tool result.")
+                return status["result"]
+            if status.get("state") == "failed":
+                error = status.get("error")
+                raise RemoteError(error if isinstance(error, str) else "The MicroVM tool failed.")
+            await asyncio.sleep(0.2)
+        raise RemoteError("This MicroVM session is closed.")
+
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._launch is not None and not self._launch.done():
+            with suppress(Exception):
+                await asyncio.shield(self._launch)
+        if self.vm_id is not None:
+            await self._aws_call("terminate_microvm", microvmIdentifier=self.vm_id)
