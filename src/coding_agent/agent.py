@@ -99,6 +99,7 @@ class AgentSession:
         telemetry: AgentTelemetry | None = None,
         approval_timeout: float | None = None,
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
+        sandbox_activity: Callable[[str, str], None] | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
@@ -108,6 +109,8 @@ class AgentSession:
         self._telemetry = telemetry
         self._approval_timeout = approval_timeout
         self._on_approval_expired = on_approval_expired
+        self._sandbox_activity = sandbox_activity
+        self._turn_id = 0
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
         ]
@@ -189,6 +192,7 @@ class AgentSession:
                 self._status("idle")
 
     async def _run_turn(self, prompt: str) -> None:
+        self._turn_id += 1
         self._trace(lambda telemetry: telemetry.start_turn(prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
@@ -322,7 +326,15 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                prepared = await self._tools.prepare(name, arguments)
+                if self._sandbox_activity is None:
+                    prepared = await self._tools.prepare(name, arguments)
+                else:
+                    details = [f"Turn {self._turn_id} · {name} · {call_id}"]
+                    for key in ("path", "cwd", "command"):
+                        if isinstance(arguments.get(key), str):
+                            details.append(arguments[key])
+                    self._sandbox_activity("Tool requested", "\n".join(details))
+                    prepared = await self._tools.prepare_call(name, arguments, call_id)
                 approval = prepared.approval
             except (Exception, asyncio.CancelledError) as error:
                 self._record("tool_prepare_error", {
@@ -380,6 +392,8 @@ class AgentSession:
                             self._error("Could not confirm sandbox shutdown. AWS cleanup is still configured.")
                 stage.outcome = "interrupted" if resolved in ("steered", "expired") else resolved
                 self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
+                if self._sandbox_activity is not None:
+                    self._sandbox_activity(f"Approval {resolved}", f"Turn {self._turn_id} · {name} · {tool_call_id}")
                 return resolved
         finally:
             self._approval = None

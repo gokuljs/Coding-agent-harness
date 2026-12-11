@@ -104,6 +104,7 @@ class RunnerTests(unittest.TestCase):
         call = self.finish("bash-1")
         self.assertTrue(call["started"])
         self.assertEqual(call["exit_code"], 3)
+        self.assertGreaterEqual(call["duration_ms"], 0)
         self.assertLessEqual(len(call["stdout"]), 32768)
         self.assertEqual(call["stderr"], "danger")
         self.assertIn("truncated", call["result"])

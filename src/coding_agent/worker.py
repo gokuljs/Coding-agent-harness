@@ -32,7 +32,7 @@ from coding_agent.recording import Recording, recording_directory
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
-from coding_agent.trace_payloads import payload_chunks
+from coding_agent.trace_payloads import _mask_text, payload_chunks
 
 
 MAX_REQUEST_BYTES = 1_000_000
@@ -78,6 +78,13 @@ def _emit(event: dict[str, Any]) -> None:
     _log_event(event)
 
 
+def _sandbox_activity(label: str, text: str) -> None:
+    masked = _mask_text(text)
+    if len(masked) > 15000:
+        masked = masked[:15000] + "\n[Activity truncated]"
+    _emit({"type": "sandbox_activity", "label": label, "text": masked})
+
+
 def _error(message: str) -> None:
     _emit({"type": "error", "message": message})
 
@@ -121,6 +128,7 @@ async def _serve(
         model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
+        sandbox_activity=_sandbox_activity if remote is not None else None,
     )
     stdin = sys.stdin.buffer
     transport = None

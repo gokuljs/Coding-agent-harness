@@ -118,6 +118,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         case "approval_resolved":
           setApproval((current) => current?.approval_id === event.approval_id ? null : current)
           break
+        case "sandbox_activity":
+          addEntry(event.label, event.text)
+          break
         case "error":
           addEntry("Error", event.message, colors.error)
           break

@@ -91,15 +91,17 @@ class RemoteTool:
     registry: MicroVMTools
     call_id: str
     approval: str | None
+    label: str
 
     async def execute(self) -> str:
-        return await self.registry.execute(self.call_id)
+        return await self.registry.execute(self.call_id, self.label)
 
 
 class MicroVMTools:
     def __init__(
         self, root: Path, region: str, image: str, version: str, *,
         aws: Any = None, request: _Request = _request,
+        activity: Callable[[str, str], None] | None = None,
     ) -> None:
         self.root = root.resolve(strict=True)
         if not self.root.is_dir():
@@ -110,6 +112,7 @@ class MicroVMTools:
         self.vm_id: str | None = None
         self.baseline: list[dict[str, Any]] = []
         self._aws = aws
+        self.activity = activity
         self._request = request
         self._endpoint = ""
         self._control_token = secrets.token_urlsafe(32)
@@ -122,7 +125,9 @@ class MicroVMTools:
         self._launch_token = uuid4().hex
 
     @classmethod
-    def configured(cls, root: Path, settings: Mapping[str, str]) -> MicroVMTools:
+    def configured(
+        cls, root: Path, settings: Mapping[str, str], *, activity: Callable[[str, str], None] | None = None,
+    ) -> MicroVMTools:
         image = settings.get("CIPHER_MICROVM_IMAGE_ARN", "")
         version = settings.get("CIPHER_MICROVM_IMAGE_VERSION", "")
         parts = image.split(":", 5)
@@ -131,7 +136,11 @@ class MicroVMTools:
         region = settings.get("CIPHER_MICROVM_REGION") or parts[3]
         if not region or region != parts[3] or not version:
             raise ValueError("Set CIPHER_MICROVM_IMAGE_VERSION and use the image's AWS region.")
-        return cls(root, region, image, version)
+        return cls(root, region, image, version, activity=activity)
+
+    def report(self, label: str, text: str) -> None:
+        if self.activity is not None:
+            self.activity(label, text)
 
     @property
     def definitions(self):
@@ -190,6 +199,7 @@ class MicroVMTools:
             maximumDurationInSeconds=_VM_LIFETIME_SECONDS,
         )
         self.vm_id = response["microvmId"]
+        self.report("Sandbox launched", f"{self.vm_id} · image {self.version}")
         endpoint = response["endpoint"]
         self._endpoint = endpoint if endpoint.startswith("https://") else f"https://{endpoint}"
         value = urlsplit(self._endpoint)
@@ -210,6 +220,7 @@ class MicroVMTools:
         else:
             raise RemoteError("The MicroVM runner did not become ready.")
         await self._send("/initialize", {"files": self.baseline})
+        self.report("Workspace ready", f"{self.vm_id} · {len(self.baseline)} files")
         if not self._closed:
             self._heartbeat_task = asyncio.create_task(self._heartbeat())
 
@@ -220,6 +231,9 @@ class MicroVMTools:
                 await self._send("/health")
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
+        return await self.prepare_call(name, arguments, uuid4().hex)
+
+    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         if self._launch is None:
@@ -234,11 +248,12 @@ class MicroVMTools:
         approval = response.get("approval")
         if approval is not None and not isinstance(approval, str):
             raise RemoteError("The MicroVM runner returned an invalid approval preview.")
-        return RemoteTool(self, call_id, approval)
+        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}")
 
-    async def execute(self, call_id: str) -> str:
+    async def execute(self, call_id: str, label: str) -> str:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
+        seen_start = False
         try:
             try:
                 await self._send("/execute", {"call_id": call_id})
@@ -256,6 +271,11 @@ class MicroVMTools:
                         raise
                     await asyncio.sleep(1)
                     continue
+                if not seen_start and status.get("started") is True:
+                    self.report("Runner started", label)
+                    seen_start = True
+                if status.get("state") in ("completed", "failed"):
+                    self._report_result(label, status)
                 if status.get("state") == "completed":
                     if not isinstance(status.get("result"), str):
                         raise RemoteError("The MicroVM runner returned an invalid tool result.")
@@ -264,12 +284,33 @@ class MicroVMTools:
                     error = status.get("error")
                     raise RemoteError(error if isinstance(error, str) else "The MicroVM tool failed.")
                 await asyncio.sleep(0.2)
+            self.report("Outcome unknown", label)
             raise RemoteError("Outcome unknown. Cipher could not verify the original tool call.")
         except asyncio.CancelledError:
             with suppress(RemoteError, TimeoutError):
                 async with asyncio.timeout(3):
                     await self._send("/cancel", {"call_id": call_id})
             raise
+
+    def _report_result(self, label: str, status: dict[str, Any]) -> None:
+        lines = [label]
+        if isinstance(status.get("exit_code"), int):
+            lines.append(f'Exit code {status["exit_code"]}')
+        if isinstance(status.get("duration_ms"), int):
+            lines.append(f'Duration {status["duration_ms"]} ms')
+        for field in ("stdout", "stderr", "error"):
+            if isinstance(status.get(field), str) and status[field]:
+                lines.append(f"{field}\n{status[field][:16000]}")
+        if not any(status.get(field) for field in ("stdout", "stderr", "error")) and isinstance(status.get("result"), str):
+            lines.append(status["result"][:16000])
+        changes = status.get("changes")
+        if isinstance(changes, list):
+            for change in changes[:40]:
+                if isinstance(change, dict):
+                    lines.append(f'{change.get("status", "changed")} {change.get("path", "")}')
+                    if isinstance(change.get("diff"), str):
+                        lines.append(change["diff"][:2000])
+        self.report("Runner failed" if status["state"] == "failed" else "Runner finished", "\n".join(lines))
 
     async def close(self) -> None:
         if self._closed:
@@ -282,4 +323,15 @@ class MicroVMTools:
             with suppress(Exception):
                 await asyncio.shield(self._launch)
         if self.vm_id is not None:
+            self.report("Sandbox termination requested", self.vm_id)
             await self._aws_call("terminate_microvm", microvmIdentifier=self.vm_id)
+            if self.activity is not None:
+                for _ in range(4):
+                    try:
+                        state = (await self._aws_call("get_microvm", microvmIdentifier=self.vm_id)).get("state")
+                    except RemoteError:
+                        break
+                    if state == "TERMINATED":
+                        self.report("Sandbox terminated", self.vm_id)
+                        return
+                    await asyncio.sleep(0.5)

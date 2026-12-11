@@ -38,6 +38,7 @@ export type WorkerEvent =
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
   | Approval
   | { type: "approval_resolved"; approval_id: string }
+  | { type: "sandbox_activity"; label: string; text: string }
   | { type: "error" | "warning"; message: string }
 
 export function parseWorkerEvent(line: string): WorkerEvent {
@@ -99,11 +100,22 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       return { type: data.type, approval_id: string("approval_id"), name: string("name"), details: string("details") }
     case "approval_resolved":
       return { type: data.type, approval_id: string("approval_id") }
+    case "sandbox_activity":
+      return {
+        type: data.type,
+        label: boundText(string("label").replace(/[\t\r\n]/g, " "), 128, "…"),
+        text: boundText(string("text"), 16_384, "\n… (truncated)"),
+      }
     case "error":
     case "warning":
       return { type: data.type, message: string("message") }
   }
   throw new Error("Unrecognized or invalid worker event.")
+}
+
+function boundText(text: string, limit: number, suffix: string): string {
+  if (text.length <= limit) return text
+  return text.slice(0, limit - suffix.length).replace(/[\uD800-\uDBFF]$/u, "") + suffix
 }
 
 export function parseSubmission(text: string): WorkerRequest | undefined {

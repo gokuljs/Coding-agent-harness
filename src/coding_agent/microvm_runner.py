@@ -21,6 +21,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path, PurePosixPath
+from time import monotonic_ns
 from typing import Any
 
 from coding_agent.tools import MAX_OUTPUT_BYTES, MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
@@ -339,6 +340,7 @@ class Runner:
             return dict(call.status)
 
     def _execute(self, call: Call) -> None:
+        started_at = monotonic_ns()
         mutates = call.name in {"bash", "edit", "write"}
         before = None
         outcome: dict[str, Any]
@@ -358,6 +360,7 @@ class Runner:
             except (OSError, ValueError):
                 outcome["changes_error"] = "The runner could not capture workspace changes."
         with self.lock:
+            outcome['duration_ms'] = (monotonic_ns() - started_at) // 1_000_000
             call.status.update(outcome)
             self.active = None
 

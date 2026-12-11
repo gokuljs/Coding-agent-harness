@@ -57,3 +57,15 @@ test("the worker protocol reports only supported execution modes", () => {
   }
   expect(() => parseWorkerEvent('{"type":"execution_mode","mode":"invalid"}')).toThrow("invalid worker event")
 })
+
+test("sandbox activity is parsed and bounded without discarding the event", () => {
+  const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
+
+  const oversized = parseWorkerEvent(JSON.stringify({ ...event, label: "x".repeat(200), text: "x".repeat(20_000) }))
+  if (oversized.type !== "sandbox_activity") throw new Error("Expected sandbox activity.")
+  expect(oversized.label.length).toBeLessThan(200)
+  expect(oversized.text.length).toBeLessThan(20_000)
+  expect(oversized.text).toEndWith("(truncated)")
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, text: 123 }))).toThrow("Invalid worker event field: text.")
+})
