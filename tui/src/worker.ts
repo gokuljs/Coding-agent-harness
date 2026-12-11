@@ -93,8 +93,9 @@ export function workerLauncher(projectRoot: string, workspace: string, demo: boo
           } catch {
             child.kill()
           }
-          for (const signal of ["SIGTERM", "SIGKILL"] as const) {
-            if (await Promise.race([child.exited.then(() => true), Bun.sleep(500).then(() => false)])) return
+          // Let the worker finalize the tape and flush pending traces before terminating it.
+          for (const [timeout, signal] of [[3000, "SIGTERM"], [500, "SIGKILL"]] as const) {
+            if (await Promise.race([child.exited.then(() => true), Bun.sleep(timeout).then(() => false)])) return
             child.kill(signal)
           }
           await child.exited

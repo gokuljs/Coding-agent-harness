@@ -4,11 +4,16 @@ version = "0.1.0"
 description = "A local terminal coding agent"
 requires-python = ">=3.12"
 dependencies = [
+    "agenttape==0.1.8",
+    "logfire>=6.1,<7",
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3",
+    "pydantic-evals>=2.79,<3",
     "python-dotenv>=1.2,<2",
 ]
 
 [project.scripts]
+coding-agent-eval = "coding_agent.evals:main"
+coding-agent-replay = "coding_agent.replay:main"
 coding-agent-worker = "coding_agent.worker:main"
 
 [build-system]

@@ -2,11 +2,17 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock, patch
+
+from coding_agent import worker
+from coding_agent.recording import load_recording
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -16,6 +22,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.workspace = Path(directory.name)
         self.note = self.workspace / "note.txt"
         self.note.write_text("Original\n")
+        self.recordings = self.workspace / "test-recordings"
         self.events: list[dict[str, Any]] = []
 
     async def start(self, *, demo: bool = False) -> None:
@@ -30,6 +37,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
+            env={**os.environ, "CIPHER_RECORDINGS_DIR": str(self.recordings)},
         )
         self.addAsyncCleanup(self.stop)
         await self.event("status", phase="idle")
@@ -123,6 +131,63 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Original\n")
         self.assertFalse(any(event.get("phase") == "started" for event in self.events))
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        _, events = load_recording(path)
+        tool_events = [event for event in events if event["kind"].startswith(("tool_", "approval_"))]
+        self.assertEqual([event["kind"] for event in tool_events], [
+            "tool_action", "tool_prepare", "tool_prepared", "approval_decision", "tool_outcome",
+        ])
+        self.assertEqual(tool_events[1]["data"]["arguments"]["path"], "note.txt")
+        self.assertEqual(tool_events[3]["data"]["decision"], "denied")
+        self.assertEqual(tool_events[-1]["data"]["outcome"], "denied")
+
+    async def test_records_model_calls_in_one_private_cassette(self) -> None:
+        await self.start(demo=True)
+        for prompt in ("First turn", "Second turn"):
+            await self.send({"type": "prompt", "text": prompt})
+            await self.event("message", role="assistant", text=f"Demo: {prompt}")
+            await self.event("status", phase="idle")
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        session_id, events = load_recording(path)
+        self.assertEqual(path.stem, session_id)
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        model_events = [event for event in events if event["kind"].startswith("model_")]
+        self.assertEqual(
+            [event["kind"] for event in model_events], ["model_request", "model_response"] * 2
+        )
+        self.assertEqual(model_events[-2]["data"]["messages"][-1]["parts"][0]["content"], "Second turn")
+        self.assertEqual(model_events[-1]["data"]["response"]["parts"][0]["content"], "Demo: Second turn")
+        self.assertEqual(
+            [event["data"]["message"]["text"] for event in events if event["kind"] == "input"],
+            ["First turn", "Second turn"],
+        )
+        self.assertEqual(events[-1]["kind"], "session_close")
+
+    async def test_records_steering_during_a_model_call(self) -> None:
+        await self.start(demo=True)
+        await self.send({"type": "prompt", "text": "wait"})
+        await self.event("stage_started", kind="model")
+        await self.send({"type": "steer", "text": "Change direction"})
+        await self.event("steering_applied", text="Change direction")
+        await self.event("status", phase="idle")
+        await self.stop()
+        [path] = self.recordings.glob("*.json")
+        _, events = load_recording(path)
+        request = next(event for event in events if event["kind"] == "model_request")
+        steering = next(event for event in events if event["kind"] == "input"
+                        and event["data"]["message"]["type"] == "steer")
+        reply = next(event for event in events if event["kind"] == "model_response")
+        self.assertLess(request["sequence"], steering["sequence"])
+        self.assertLess(steering["sequence"], reply["sequence"])
+
+    async def test_unwritable_recording_warns_and_the_session_continues(self) -> None:
+        self.recordings.touch()
+        await self.start(demo=True)
+        self.assertTrue(any(event["type"] == "warning" for event in self.events))
+        await self.send({"type": "prompt", "text": "Continue"})
+        await self.event("message", role="assistant", text="Demo: Continue")
 
     async def test_steer_first_invalidates_the_pending_approval(self) -> None:
         await self.start(demo=True)
@@ -209,3 +274,61 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.worker.stdin.write(b'\xa9"}\n')
         await self.worker.stdin.drain()
         await self.event("message", role="assistant", text="Demo: café")
+
+
+class WorkerTraceTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.recordings = self.workspace / "recordings"
+        self.logfire = Mock()
+        self.enterContext(patch.object(worker, "load_settings", return_value={
+            "CIPHER_RECORDINGS_DIR": str(self.recordings),
+        }))
+        self.enterContext(patch.object(worker, "configure_logfire", return_value=self.logfire))
+        self.trace = self.enterContext(patch.object(worker, "SessionTrace")).return_value
+        self.emit = self.enterContext(patch.object(worker, "_emit"))
+        self.log = self.enterContext(patch.object(worker, "_log"))
+
+    def launch(self) -> int:
+        with tempfile.TemporaryFile() as stdin, patch.object(worker.sys, "stdin", SimpleNamespace(buffer=stdin)):
+            return worker.main(["--workspace", str(self.workspace), "--demo"])
+
+    def assert_tape_closed(self) -> None:
+        recording, = self.recordings.glob("*.json")
+        _, events = load_recording(recording)
+        self.assertEqual([event["kind"] for event in events], ["session_close"])
+
+    def test_trace_startup_failure_keeps_the_terminal_session_and_tape(self) -> None:
+        self.trace.__enter__.side_effect = RuntimeError("private exporter detail")
+        self.assertEqual(self.launch(), 0)
+
+        self.emit.assert_any_call({
+            "type": "warning", "message": "Logfire tracing failed. You can keep using Cipher.",
+        })
+        self.emit.assert_any_call({"type": "status", "phase": "idle"})
+        self.assert_tape_closed()
+
+    def test_trace_finalization_and_flush_failures_keep_the_tape(self) -> None:
+        self.trace.__exit__.side_effect = RuntimeError("private trace detail")
+        self.logfire.force_flush.side_effect = RuntimeError("private exporter detail")
+        self.assertEqual(self.launch(), 0)
+
+        self.logfire.force_flush.assert_called_once_with(timeout_millis=1500)
+        self.log.assert_any_call("Logfire could not finish tracing the session.", level="WARN")
+        self.log.assert_any_call("Logfire could not finish exporting the session.", level="WARN")
+        self.assert_tape_closed()
+
+    def test_session_failure_survives_trace_finalization_failure(self) -> None:
+        failure = RuntimeError("agent session failed")
+
+        async def fail_session(model, tools, recording, trace):
+            recording.close()
+            raise failure
+
+        self.trace.__exit__.side_effect = RuntimeError("private trace detail")
+        with patch.object(worker, "_serve", side_effect=fail_session):
+            with self.assertRaises(RuntimeError) as captured:
+                self.launch()
+
+        self.assertIs(captured.exception, failure)
+        self.assertEqual(self.trace.__exit__.call_args.args[:2], (RuntimeError, failure))
