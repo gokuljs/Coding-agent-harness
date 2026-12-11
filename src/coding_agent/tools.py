@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -125,8 +125,19 @@ class _ProcessOutput:
     timed_out: bool
 
 
+class _ProcessRunner(Protocol):
+    async def __call__(
+        self, argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False,
+    ) -> _ProcessOutput: ...
+
+
 class WorkspaceTools:
-    def __init__(self, root: Path):
+    def __init__(
+        self, root: Path, *, process_runner: _ProcessRunner | None = None,
+        file_owner: tuple[int, int] | None = None,
+    ):
+        self._run_process = process_runner or _run
+        self._file_owner = file_owner
         self.root = root.resolve(strict=True)
         info = self.root.stat()
         if not stat.S_ISDIR(info.st_mode):
@@ -194,7 +205,7 @@ class WorkspaceTools:
                 ])
             options.extend(["--iglob", "!.env"])
             search_path = "./-" if path == Path("-") else str(path)
-            result = await _run([_host_executable("rg"), *options, "--", search_path], self.root, 10, stop_on_limit=True)
+            result = await self._run_process([_host_executable("rg"), *options, "--", search_path], self.root, 10, stop_on_limit=True)
             if result.timed_out:
                 raise WorkspaceToolError("Search timed out. Narrow the search path or pattern.")
             if not result.truncated and result.exit_code not in (0, 1):
@@ -254,6 +265,8 @@ class WorkspaceTools:
                 try:
                     with os.fdopen(descriptor, "wb") as stream:
                         stream.write(data)
+                        if self._file_owner is not None:
+                            os.fchown(stream.fileno(), *self._file_owner)
                         if before is not None:
                             os.fchmod(stream.fileno(), before.info.st_mode & 0o777)
                     self._check_version(parent, path.name, before)
@@ -285,7 +298,7 @@ class WorkspaceTools:
             with self._directory(cwd) as directory:
                 if not os.path.samestat(approved_directory, os.fstat(directory)):
                     raise WorkspaceToolError("The working directory changed while awaiting approval.")
-            output = await _run(
+            output = await self._run_process(
                 [executable, "--noprofile", "--norc", "-c", args.command],
                 absolute_cwd,
                 args.timeout_seconds,
@@ -330,9 +343,19 @@ class WorkspaceTools:
                 except FileNotFoundError:
                     if not create:
                         raise
-                    with suppress(FileExistsError):
+                    created = False
+                    try:
                         os.mkdir(component, dir_fd=descriptor)
+                        created = True
+                    except FileExistsError:
+                        pass
                     child = os.open(component, flags, dir_fd=descriptor)
+                    if created and self._file_owner is not None:
+                        try:
+                            os.fchown(child, *self._file_owner)
+                        except OSError:
+                            os.close(child)
+                            raise
                 os.close(descriptor)
                 descriptor = child
             yield descriptor
