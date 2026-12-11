@@ -11,3 +11,5 @@ For substantial design work with open decisions about scope, behavior, or archit
 ## Superpowers
 
 Load `superpowers:<name>` references from `.agents/skills/<name>/SKILL.md`. Use `using-superpowers` only when explicitly requested. The bundled skills come from [Superpowers v7.0.2](https://github.com/obra/superpowers/releases/tag/v7.0.2) under the [MIT license](.agents/skills/superpowers.LICENSE).
+
+For a handoff to `executing-plans` or `subagent-driven-development`, use a local Markdown plan with headings like `### Task 1: Build the sandbox image`. If the plan lives in a Page, save a local Markdown copy for the execution helpers.
