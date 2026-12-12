@@ -1,7 +1,7 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { parseSubmission, type Approval, type Phase, type WorkerEvent } from "./protocol"
+import { parseSubmission, type Approval, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
 const colors = {
@@ -53,6 +53,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
   const [status, setStatus] = useState("Starting worker")
+  const [executionMode, setExecutionMode] = useState<ExecutionMode | null>(null)
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
   const [approvalChoice, setApprovalChoice] = useState(false)
@@ -81,6 +82,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         case "status":
           setStatus(phaseLabels[event.phase])
           setConnected(true)
+          break
+        case "execution_mode":
+          setExecutionMode(event.mode)
           break
         case "queued":
           addEntry(event.kind === "steer" ? "Steering queued" : `Message queued · ${event.count}`, event.text)
@@ -113,6 +117,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "approval_resolved":
           setApproval((current) => current?.approval_id === event.approval_id ? null : current)
+          break
+        case "sandbox_activity":
+          addEntry(event.label, event.text)
           break
         case "error":
           addEntry("Error", event.message, colors.error)
@@ -243,7 +250,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
       : transcriptFocused
         ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-        : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+        : executionMode === "microvm"
+          ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
+          : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
   function reviewButton(approved: boolean) {
     const selected = reviewFocused && approvalChoice === approved
@@ -264,7 +273,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved ? "Approve once" : "Deny  "}
+        {selected ? "▸ " : "  "}{approved ? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once") : "Deny  "}
       </text>
     )
   }
@@ -272,7 +281,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
       <box flexDirection="row" justifyContent="space-between" flexShrink={0} paddingX={1}>
-        <text fg={colors.accent} truncate>cipher</text>
+        <text fg={colors.accent} truncate>
+          cipher{executionMode && (executionMode === "local" ? " · Local" : " · MicroVM")}
+        </text>
         <text fg={approval ? colors.attention : colors.muted} truncate>{status}</text>
       </box>
       <text paddingX={1} fg={colors.muted} truncate>
@@ -307,7 +318,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           border={["top"]}
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
-          <text fg={colors.attention}>{reviewFocused ? "▸ " : ""}Review {visibleText(approval.name)}</text>
+          <text fg={colors.attention}>{reviewFocused ? "▸ " : ""}Review {approval.name === "apply_patch" ? "sandbox patch" : visibleText(approval.name)}</text>
           <scrollbox
             key={approval.approval_id}
             ref={preview}

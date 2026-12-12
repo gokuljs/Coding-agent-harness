@@ -1,0 +1,37 @@
+"""Package the local runner as a deterministic AWS MicroVM build artifact."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+from pathlib import Path
+from zipfile import ZIP_STORED, ZipFile, ZipInfo
+
+
+def package(output: Path) -> None:
+    repo = Path(__file__).resolve().parent.parent
+    files = {
+        "Dockerfile": repo / "sandbox" / "Dockerfile",
+        "coding_agent/__init__.py": repo / "src" / "coding_agent" / "__init__.py",
+        "coding_agent/microvm_runner.py": repo / "src" / "coding_agent" / "microvm_runner.py",
+        "coding_agent/tools.py": repo / "src" / "coding_agent" / "tools.py",
+    }
+    contents = {name: path.read_bytes() for name, path in files.items()}
+    with ZipFile(output, mode="w", compression=ZIP_STORED) as archive:
+        for name, content in sorted(contents.items()):
+            entry = ZipInfo(name)
+            entry.create_system = 3
+            entry.external_attr = 0o100644 << 16
+            archive.writestr(entry, content)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path, help="Path for the local ZIP file")
+    args = parser.parse_args()
+    package(args.output)
+    print(f"{args.output}: sha256 {hashlib.sha256(args.output.read_bytes()).hexdigest()}")
+
+
+if __name__ == "__main__":
+    main()

@@ -32,12 +32,14 @@ export async function readWorkerEvents(
   if (pending.trim()) throw new Error("Worker connection ended during an event.")
 }
 
-export function workerLauncher(projectRoot: string, workspace: string, demo: boolean, devLogPath?: string): StartWorker {
+export function workerLauncher(
+  projectRoot: string, workspace: string, devLogPath?: string, execution?: string,
+): StartWorker {
   return (receive, disconnected) => {
     const cmd = [
       "uv", "run", "--project", projectRoot, "--locked", "coding-agent-worker", "--workspace", workspace,
     ]
-    if (demo) cmd.push("--demo")
+    if (execution !== undefined) cmd.push("--execution", execution)
     const child = Bun.spawn({
       cmd,
       cwd: projectRoot,
@@ -48,9 +50,11 @@ export function workerLauncher(projectRoot: string, workspace: string, demo: boo
     let closing: Promise<void> | undefined
     let pendingSend = Promise.resolve()
     let protocolError = ""
+    let remoteExecution = execution === "microvm"
     let receivedStatus = false
     let receivedError = false
     const stdoutDone = readWorkerEvents(child.stdout, (event) => {
+      if (event.type === "execution_mode") remoteExecution = event.mode === "microvm"
       if (event.type === "status") receivedStatus = true
       if (event.type === "error") receivedError = true
       receive(event)
@@ -94,7 +98,8 @@ export function workerLauncher(projectRoot: string, workspace: string, demo: boo
             child.kill()
           }
           // Let the worker finalize the tape and flush pending traces before terminating it.
-          for (const [timeout, signal] of [[3000, "SIGTERM"], [500, "SIGKILL"]] as const) {
+          const gracePeriod = remoteExecution ? 20000 : 3000
+          for (const [timeout, signal] of [[gracePeriod, "SIGTERM"], [500, "SIGKILL"]] as const) {
             if (await Promise.race([child.exited.then(() => true), Bun.sleep(timeout).then(() => false)])) return
             child.kill(signal)
           }

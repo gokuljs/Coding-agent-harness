@@ -5,6 +5,20 @@ import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
 
+test.each([
+  ["local", "Local"],
+  ["microvm", "MicroVM"],
+] as const)("the terminal displays the selected %s execution mode", async (mode, label) => {
+  const { terminal, emit } = await renderApp()
+  try {
+    act(() => emit({ type: "execution_mode", mode }))
+    await terminal.waitForFrame((frame) => frame.includes(label))
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("the composer submits while a model runs and displays steering acknowledgments", async () => {
   const { terminal, emit, sent } = await renderApp()
   try {
@@ -68,6 +82,26 @@ test("timed stages update the same transcript rows and preserve summaries and ap
     expect(summary).toContain("Thinking · 900ms")
     expect(summary.match(/Thinking ·/gu)).toHaveLength(2)
     expect(summary).not.toContain("Raw tool output")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("sandbox activity stays in the transcript without taking approval focus", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => emit({ type: "approval_required", approval_id: "a1", name: "bash", details: "Run tests" }))
+    await terminal.waitForFrame((frame) => frame.includes("Review bash"))
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => emit({ type: "sandbox_activity", label: "Sandbox activity", text: "Running \x1b[31mtests" }))
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Sandbox activity"))
+    expect(frame).toContain("Running \\u001b[31mtests")
+    expect(frame).toContain("▸ Deny")
+
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "a1", approved: false }])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

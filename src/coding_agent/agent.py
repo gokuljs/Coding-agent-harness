@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from time import monotonic_ns
@@ -50,6 +50,13 @@ class ToolRegistry(Protocol):
     ) -> PreparedTool: ...
 
 
+class ReviewedPatch(Protocol):
+    @property
+    def preview(self) -> str: ...
+
+    async def apply(self) -> None: ...
+
+
 class AgentTelemetry(Protocol):
     def start_turn(self, prompt: str) -> None: ...
 
@@ -76,7 +83,7 @@ SYSTEM_PROMPTS = {
 }
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
-ApprovalDecision = Literal["approved", "denied", "steered"]
+ApprovalDecision = Literal["approved", "denied", "steered", "expired"]
 StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
 TurnOutcome = Literal["completed", "failed", "interrupted"]
@@ -97,6 +104,10 @@ class AgentSession:
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
         telemetry: AgentTelemetry | None = None,
+        approval_timeout: float | None = None,
+        on_approval_expired: Callable[[], Awaitable[None]] | None = None,
+        sandbox_activity: Callable[[str, str], None] | None = None,
+        review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
         self._model = model
         self._tools = tools
@@ -104,6 +115,12 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
+        self._approval_timeout = approval_timeout
+        self._on_approval_expired = on_approval_expired
+        self._sandbox_activity = sandbox_activity
+        self._turn_id = 0
+        self._review_patch = review_patch
+        self._reviewing_patch = False
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
         ]
@@ -122,6 +139,15 @@ class AgentSession:
         if kind == "approval":
             self._accept_approval(message)
             return
+        if kind == "apply_patch":
+            if self._review_patch is None:
+                self._error("Patch review is available in MicroVM mode.")
+            elif self._task is not None:
+                self._error("Wait for the current run to finish before reviewing a patch.")
+            else:
+                self._reviewing_patch = True
+                self._task = asyncio.create_task(self._drain(review_patch=True))
+            return
         if kind not in ("prompt", "steer"):
             self._error("Unknown input message.")
             return
@@ -132,6 +158,9 @@ class AgentSession:
             return
 
         if kind == "steer":
+            if self._reviewing_patch:
+                self._error("Approve or deny the patch review before steering.")
+                return
             if self._task is None:
                 self._error("Steering requires an active run.")
                 return
@@ -174,8 +203,13 @@ class AgentSession:
             return
         decision.set_result("approved" if approved else "denied")
 
-    async def _drain(self) -> None:
+    async def _drain(self, *, review_patch: bool = False) -> None:
         try:
+            if review_patch:
+                try:
+                    await self._run_patch_review()
+                finally:
+                    self._reviewing_patch = False
             while self._prompts:
                 prompt = self._prompts.popleft()
                 await self._run_turn(prompt)
@@ -184,7 +218,27 @@ class AgentSession:
             if not self._closed:
                 self._status("idle")
 
+    async def _run_patch_review(self) -> None:
+        if self._review_patch is None:
+            return
+        self._status("tool")
+        try:
+            patch = await self._review_patch()
+            if patch is None:
+                self._message("assistant", "There are no sandbox changes to apply.")
+                return
+            decision = await self._request_approval("apply_patch", patch.preview, tool_call_id=uuid4().hex)
+            if decision != "approved":
+                return
+            self._status("tool")
+            await patch.apply()
+        except (ValueError, RuntimeError, OSError) as error:
+            self._error(f"Patch could not be applied: {error}")
+            return
+        self._message("assistant", "Sandbox patch applied locally.")
+
     async def _run_turn(self, prompt: str) -> None:
+        self._turn_id += 1
         self._trace(lambda telemetry: telemetry.start_turn(prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
@@ -318,7 +372,15 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                prepared = await self._tools.prepare(name, arguments)
+                if self._sandbox_activity is None:
+                    prepared = await self._tools.prepare(name, arguments)
+                else:
+                    details = [f"Turn {self._turn_id} · {name} · {call_id}"]
+                    for key in ("path", "cwd", "command"):
+                        if isinstance(arguments.get(key), str):
+                            details.append(arguments[key])
+                    self._sandbox_activity("Tool requested", "\n".join(details))
+                    prepared = await self._tools.prepare_call(name, arguments, call_id)
                 approval = prepared.approval
             except (Exception, asyncio.CancelledError) as error:
                 self._record("tool_prepare_error", {
@@ -332,6 +394,8 @@ class AgentSession:
                 decision = await self._request_approval(name, approval, tool_call_id=call_id)
                 if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
+                if decision == "expired":
+                    return self._finish_tool(call, "Approval expired. The command did not run.", "interrupted")
                 if decision == "denied":
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
@@ -361,9 +425,21 @@ class AgentSession:
                 self._emit(
                     {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
                 )
-                resolved = await decision
-                stage.outcome = "interrupted" if resolved == "steered" else resolved
+                try:
+                    async with asyncio.timeout(self._approval_timeout):
+                        resolved = await decision
+                except TimeoutError:
+                    resolved = "expired"
+                    self._error("Approval expired. The tool did not run.")
+                    if self._on_approval_expired is not None:
+                        try:
+                            await self._on_approval_expired()
+                        except Exception:
+                            self._error("Could not confirm sandbox shutdown. AWS cleanup is still configured.")
+                stage.outcome = "interrupted" if resolved in ("steered", "expired") else resolved
                 self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
+                if self._sandbox_activity is not None:
+                    self._sandbox_activity(f"Approval {resolved}", f"Turn {self._turn_id} · {name} · {tool_call_id}")
                 return resolved
         finally:
             self._approval = None

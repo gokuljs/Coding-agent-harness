@@ -49,3 +49,28 @@ test("the worker protocol accepts paired stage events and validates duration", (
   expect(parseWorkerEvent(JSON.stringify(finish))).toEqual(finish)
   expect(() => parseWorkerEvent(JSON.stringify({ ...finish, duration_ms: -1 }))).toThrow("invalid worker event")
 })
+
+test("the worker protocol reports only supported execution modes", () => {
+  for (const mode of ["local", "microvm"] as const) {
+    const event = { type: "execution_mode", mode } satisfies WorkerEvent
+    expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
+  }
+  expect(() => parseWorkerEvent('{"type":"execution_mode","mode":"invalid"}')).toThrow("invalid worker event")
+})
+
+test("sandbox activity is parsed and bounded without discarding the event", () => {
+  const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
+
+  const oversized = parseWorkerEvent(JSON.stringify({ ...event, label: "x".repeat(200), text: "x".repeat(20_000) }))
+  if (oversized.type !== "sandbox_activity") throw new Error("Expected sandbox activity.")
+  expect(oversized.label.length).toBeLessThan(200)
+  expect(oversized.text.length).toBeLessThan(20_000)
+  expect(oversized.text).toEndWith("(truncated)")
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, text: 123 }))).toThrow("Invalid worker event field: text.")
+})
+
+test("/apply opens patch review without sending a model prompt", () => {
+  expect(parseSubmission(" /apply ")).toEqual({ type: "apply_patch" })
+  expect(parseSubmission("/apply extra")).toEqual({ type: "prompt", text: "/apply extra" })
+})

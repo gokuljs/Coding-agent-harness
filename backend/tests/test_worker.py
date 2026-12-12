@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -13,6 +14,10 @@ from unittest.mock import Mock, patch
 
 from coding_agent import worker
 from coding_agent.recording import load_recording
+from fixtures.worker_model import ScriptedModel
+
+
+WORKER_FIXTURE = Path(__file__).with_name("fixtures") / "worker_model.py"
 
 
 class WorkerTests(unittest.IsolatedAsyncioTestCase):
@@ -25,19 +30,18 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.recordings = self.workspace / "test-recordings"
         self.events: list[dict[str, Any]] = []
 
-    async def start(self, *, demo: bool = False) -> None:
-        if demo:
-            command = ("-m", "coding_agent.worker", "--workspace", str(self.workspace), "--demo")
-        else:
-            fixture = Path(__file__).with_name("fixtures") / "worker_model.py"
-            command = (str(fixture), str(self.workspace))
+    async def start(self) -> None:
         self.worker = await asyncio.create_subprocess_exec(
-            sys.executable,
-            *command,
+            sys.executable, str(WORKER_FIXTURE), "--workspace", str(self.workspace),
+            cwd=self.workspace,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "CIPHER_RECORDINGS_DIR": str(self.recordings)},
+            env={
+                "PATH": os.defpath,
+                "CIPHER_EXECUTION": "local",
+                "CIPHER_RECORDINGS_DIR": str(self.recordings),
+            },
         )
         self.addAsyncCleanup(self.stop)
         await self.event("status", phase="idle")
@@ -96,11 +100,11 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.event("tool", name="edit", phase="started")
         result = await self.event("tool", name="edit", phase="finished")
         self.assertEqual(result["text"], "")
-        await self.event("message", role="assistant", text="Demo success: Updated note.txt (12 bytes).")
+        await self.event("message", role="assistant", text="Test success: Updated note.txt (12 bytes).")
         await self.event("message", role="user", text="First follow-up")
-        await self.event("message", role="assistant", text="Demo: First follow-up")
+        await self.event("message", role="assistant", text="Test: First follow-up")
         await self.event("message", role="user", text="Second follow-up")
-        await self.event("message", role="assistant", text="Demo: Second follow-up")
+        await self.event("message", role="assistant", text="Test: Second follow-up")
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Replacement\n")
         self.assertEqual(
@@ -117,17 +121,17 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         (self.workspace / "release-model").touch()
 
         await self.event("steering_applied", text="Explain instead")
-        await self.event("message", role="assistant", text="Demo: Explain instead")
+        await self.event("message", role="assistant", text="Test: Explain instead")
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Original\n")
         self.assertFalse(any(event["type"] in ("approval_required", "tool") for event in self.events))
 
     async def test_denial_leaves_the_file_untouched(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         approval = await self.approved_edit_request()
         await self.send({"type": "approval", "approval_id": approval["approval_id"], "approved": False})
         await self.event("approval_resolved", approval_id=approval["approval_id"])
-        await self.event("message", role="assistant", text="Demo denied: The user denied this action.")
+        await self.event("message", role="assistant", text="Test denied: The user denied this action.")
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Original\n")
         self.assertFalse(any(event.get("phase") == "started" for event in self.events))
@@ -143,10 +147,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tool_events[-1]["data"]["outcome"], "denied")
 
     async def test_records_model_calls_in_one_private_cassette(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         for prompt in ("First turn", "Second turn"):
             await self.send({"type": "prompt", "text": prompt})
-            await self.event("message", role="assistant", text=f"Demo: {prompt}")
+            await self.event("message", role="assistant", text=f"Test: {prompt}")
             await self.event("status", phase="idle")
         await self.stop()
         [path] = self.recordings.glob("*.json")
@@ -158,7 +162,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             [event["kind"] for event in model_events], ["model_request", "model_response"] * 2
         )
         self.assertEqual(model_events[-2]["data"]["messages"][-1]["parts"][0]["content"], "Second turn")
-        self.assertEqual(model_events[-1]["data"]["response"]["parts"][0]["content"], "Demo: Second turn")
+        self.assertEqual(model_events[-1]["data"]["response"]["parts"][0]["content"], "Test: Second turn")
         self.assertEqual(
             [event["data"]["message"]["text"] for event in events if event["kind"] == "input"],
             ["First turn", "Second turn"],
@@ -166,7 +170,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["kind"], "session_close")
 
     async def test_records_steering_during_a_model_call(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         await self.send({"type": "prompt", "text": "wait"})
         await self.event("stage_started", kind="model")
         await self.send({"type": "steer", "text": "Change direction"})
@@ -184,33 +188,33 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_unwritable_recording_warns_and_the_session_continues(self) -> None:
         self.recordings.touch()
-        await self.start(demo=True)
+        await self.start()
         self.assertTrue(any(event["type"] == "warning" for event in self.events))
         await self.send({"type": "prompt", "text": "Continue"})
-        await self.event("message", role="assistant", text="Demo: Continue")
+        await self.event("message", role="assistant", text="Test: Continue")
 
     async def test_steer_first_invalidates_the_pending_approval(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         approval = await self.approved_edit_request()
         await self.send(
             {"type": "steer", "text": "Explain instead"},
             {"type": "approval", "approval_id": approval["approval_id"], "approved": True},
         )
         await self.event("steering_applied", text="Explain instead")
-        await self.event("message", role="assistant", text="Demo: Explain instead")
+        await self.event("message", role="assistant", text="Test: Explain instead")
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Original\n")
         self.assertFalse(any(event.get("phase") == "started" for event in self.events))
         self.assertTrue(any(event.get("message") == "This approval is no longer pending." for event in self.events))
 
     async def test_approval_first_runs_the_edit_before_steering(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         approval = await self.approved_edit_request()
         await self.send(
             {"type": "approval", "approval_id": approval["approval_id"], "approved": True},
             {"type": "steer", "text": "Explain the edit"},
         )
-        await self.event("message", role="assistant", text="Demo: Explain the edit")
+        await self.event("message", role="assistant", text="Test: Explain the edit")
         await self.event("status", phase="idle")
         self.assertEqual(self.note.read_text(), "Replacement\n")
         self.assertEqual(
@@ -220,7 +224,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_eof_abandons_the_pending_approval(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         await self.approved_edit_request()
         await self.stop()
         self.assertEqual(self.worker.returncode, 0)
@@ -229,7 +233,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.note.read_text(), "Original\n")
 
     async def test_backend_logs_stream_on_stderr_without_prompt_or_preview_content(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         private_content = "workspace-content-for-transcript-only"
         await self.send({"type": "prompt", "text": f"write note.txt {private_content}"})
         approval = await self.event("approval_required", name="write")
@@ -249,7 +253,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         await self.stop()
 
         logs = "".join(log_lines) + (await self.worker.stderr.read()).decode()
-        self.assertRegex(logs, r"\d{2}:\d{2}:\d{2} INFO Worker starting \(demo mode\)\.")
+        self.assertRegex(logs, r"\d{2}:\d{2}:\d{2} INFO Worker starting\.")
         self.assertIn("Model call started.", logs)
         self.assertIn("Approval request resolved.", logs)
         self.assertIn("Worker stopped.", logs)
@@ -257,23 +261,86 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("note.txt", logs)
 
     async def test_tool_failures_remain_visible_without_tool_output(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         await self.send({"type": "prompt", "text": "read missing.txt"})
         await self.event("error", message="Tool error: File missing.txt does not exist.")
         result = await self.event("tool", name="read", phase="finished")
         self.assertEqual(result["text"], "")
-        await self.event("message", role="assistant", text="Demo failed: Tool error: File missing.txt does not exist.")
+        await self.event("message", role="assistant", text="Test failed: Tool error: File missing.txt does not exist.")
         await self.event("status", phase="idle")
 
     async def test_bad_frames_do_not_break_the_next_utf8_message(self) -> None:
-        await self.start(demo=True)
+        await self.start()
         self.worker.stdin.write(b"bad-json\n[]\n" + '{"type":"prompt","text":"café'.encode()[:-1])
         await self.worker.stdin.drain()
         await self.event("error", message="Expected one UTF-8 JSON object per line.")
         await self.event("error", message="Expected one UTF-8 JSON object per line.")
         self.worker.stdin.write(b'\xa9"}\n')
         await self.worker.stdin.drain()
-        await self.event("message", role="assistant", text="Demo: café")
+        await self.event("message", role="assistant", text="Test: café")
+
+
+class WorkerExecutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.recordings = self.workspace / "recordings"
+
+    def launch(self, *options: str, configured: str | None = None) -> subprocess.CompletedProcess[str]:
+        env = {"PATH": os.defpath, "CIPHER_RECORDINGS_DIR": str(self.recordings)}
+        if configured is not None:
+            env["CIPHER_EXECUTION"] = configured
+        return subprocess.run(
+            [sys.executable, str(WORKER_FIXTURE), *options],
+            cwd=self.workspace, env=env, input="", capture_output=True, text=True, timeout=10,
+        )
+
+    def test_cli_rejects_removed_demo_flag(self) -> None:
+        result = self.launch("--demo")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--demo", result.stderr)
+        self.assertEqual(result.stdout, "")
+
+    def test_default_execution_is_local(self) -> None:
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            [json.loads(line) for line in result.stdout.splitlines()],
+            [{"type": "execution_mode", "mode": "local"}, {"type": "status", "phase": "idle"}],
+        )
+
+    def test_local_flag_overrides_configured_microvm(self) -> None:
+        result = self.launch("--execution", "local", configured="microvm")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout.splitlines()[0]), {"type": "execution_mode", "mode": "local"})
+
+    def test_microvm_without_image_stops_before_tools_or_recording(self) -> None:
+        for args, configured in [(("--execution", "microvm"), "local"), ((), "microvm")]:
+            with self.subTest(args=args, configured=configured):
+                result = self.launch(*args, configured=configured)
+                self.assertEqual(result.returncode, 1)
+                mode, error = [json.loads(line) for line in result.stdout.splitlines()]
+                self.assertEqual(mode, {"type": "execution_mode", "mode": "microvm"})
+                self.assertEqual(error["type"], "error")
+                self.assertIn("CIPHER_MICROVM_IMAGE_ARN", error["message"])
+                self.assertFalse(self.recordings.exists())
+
+    def test_microvm_can_be_selected_in_dotenv(self) -> None:
+        (self.workspace / ".env").write_text("CIPHER_EXECUTION=microvm\n")
+        result = self.launch()
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(json.loads(result.stdout.splitlines()[0]), {"type": "execution_mode", "mode": "microvm"})
+
+    def test_invalid_execution_values_do_not_launch_worker(self) -> None:
+        result = self.launch(configured="invalid")
+        self.assertEqual(result.returncode, 1)
+        error, = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(error["type"], "error")
+        self.assertIn("CIPHER_EXECUTION", error["message"])
+
+        result = self.launch("--execution", "invalid")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("--execution", result.stderr)
+        self.assertEqual(result.stdout, "")
 
 
 class WorkerTraceTests(unittest.TestCase):
@@ -284,6 +351,7 @@ class WorkerTraceTests(unittest.TestCase):
         self.enterContext(patch.object(worker, "load_settings", return_value={
             "CIPHER_RECORDINGS_DIR": str(self.recordings),
         }))
+        self.enterContext(patch.object(worker, "configured_model", return_value=ScriptedModel(self.workspace)))
         self.enterContext(patch.object(worker, "configure_logfire", return_value=self.logfire))
         self.trace = self.enterContext(patch.object(worker, "SessionTrace")).return_value
         self.emit = self.enterContext(patch.object(worker, "_emit"))
@@ -291,7 +359,7 @@ class WorkerTraceTests(unittest.TestCase):
 
     def launch(self) -> int:
         with tempfile.TemporaryFile() as stdin, patch.object(worker.sys, "stdin", SimpleNamespace(buffer=stdin)):
-            return worker.main(["--workspace", str(self.workspace), "--demo"])
+            return worker.main(["--workspace", str(self.workspace)])
 
     def assert_tape_closed(self) -> None:
         recording, = self.recordings.glob("*.json")

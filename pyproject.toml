@@ -5,6 +5,7 @@ description = "A local terminal coding agent"
 requires-python = ">=3.12"
 dependencies = [
     "agenttape==0.1.8",
+    "boto3>=1.43.117,<2",
     "logfire>=6.1,<7",
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3",
     "pydantic-evals>=2.79,<3",

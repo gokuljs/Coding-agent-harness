@@ -1,6 +1,9 @@
 export type WorkerRequest =
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean }
+  | { type: "apply_patch" }
+
+export type ExecutionMode = "local" | "microvm"
 
 export type Phase = "idle" | "model" | "tool" | "approval"
 
@@ -28,6 +31,7 @@ export type Approval = {
 export type WorkerEvent =
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
+  | { type: "execution_mode"; mode: ExecutionMode }
   | StageStarted
   | StageFinished
   | { type: "queued"; kind: "prompt" | "steer"; count: number; text: string }
@@ -35,6 +39,7 @@ export type WorkerEvent =
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
   | Approval
   | { type: "approval_resolved"; approval_id: string }
+  | { type: "sandbox_activity"; label: string; text: string }
   | { type: "error" | "warning"; message: string }
 
 export function parseWorkerEvent(line: string): WorkerEvent {
@@ -57,6 +62,11 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "status":
       if (data.phase === "idle" || data.phase === "model" || data.phase === "tool" || data.phase === "approval") {
         return { type: data.type, phase: data.phase }
+      }
+      break
+    case "execution_mode":
+      if (data.mode === "local" || data.mode === "microvm") {
+        return { type: data.type, mode: data.mode }
       }
       break
     case "stage_started":
@@ -91,6 +101,12 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       return { type: data.type, approval_id: string("approval_id"), name: string("name"), details: string("details") }
     case "approval_resolved":
       return { type: data.type, approval_id: string("approval_id") }
+    case "sandbox_activity":
+      return {
+        type: data.type,
+        label: boundText(string("label").replace(/[\t\r\n]/g, " "), 128, "…"),
+        text: boundText(string("text"), 16_384, "\n… (truncated)"),
+      }
     case "error":
     case "warning":
       return { type: data.type, message: string("message") }
@@ -98,9 +114,15 @@ export function parseWorkerEvent(line: string): WorkerEvent {
   throw new Error("Unrecognized or invalid worker event.")
 }
 
+function boundText(text: string, limit: number, suffix: string): string {
+  if (text.length <= limit) return text
+  return text.slice(0, limit - suffix.length).replace(/[\uD800-\uDBFF]$/u, "") + suffix
+}
+
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
+  if (draft === "/apply") return { type: "apply_patch" }
   const steering = /^\/steer(?:\s+|$)/u.exec(draft)
   if (!steering) return { type: "prompt", text: draft }
   const instruction = draft.slice(steering[0].length)
