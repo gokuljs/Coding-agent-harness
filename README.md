@@ -6,13 +6,11 @@ Cipher is a terminal coding agent.
 
 Install Python 3.12+, [uv](https://docs.astral.sh/uv/), Bash, and ripgrep. Use Bun 1.3.14+ or let the launcher install Bun through npm.
 
-Try the demo without an API key.
+Create `.env` from [`.env.example`](.env.example) and set `OPENAI_API_KEY` for the default OpenAI model. The example also lists settings for other providers.
 
 ```sh
-./start.sh --demo --workspace /path/to/project
+./start.sh --workspace /path/to/project
 ```
-
-For a live session, set `OPENAI_API_KEY` in the `.env` created by the launcher and run `./start.sh --workspace /path/to/project`. See [`.env.example`](.env.example) for other provider settings.
 
 ## Controls
 

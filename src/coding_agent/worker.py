@@ -14,17 +14,6 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    TextPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
-from pydantic_ai.tools import ToolDefinition
-
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
@@ -188,50 +177,14 @@ async def _serve(
                     _log("Could not confirm sandbox shutdown; AWS cleanup is configured.", level="WARN")
 
 
-class _DemoModel:
-    """Make a few reproducible tool proposals without a provider connection."""
-
-    async def request(
-        self, messages: list[ModelMessage], tools: list[ToolDefinition]
-    ) -> ModelResponse:
-        request = messages[-1]
-        assert isinstance(request, ModelRequest)
-        part = request.parts[-1]
-
-        if isinstance(part, ToolReturnPart):
-            return ModelResponse([TextPart(f"Demo {part.outcome}: {part.content}")])
-
-        assert isinstance(part, UserPromptPart) and isinstance(part.content, str)
-        text = part.content
-        if text == "wait":
-            await asyncio.sleep(1)
-            return ModelResponse([TextPart("Demo wait finished.")])
-
-        command, _, rest = text.partition(" ")
-        path, _, content = rest.partition(" ")
-        if command == "read" and rest:
-            return ModelResponse([ToolCallPart("read", {"path": rest})])
-        if command == "write" and path and content:
-            return ModelResponse([ToolCallPart("write", {"path": path, "content": content + "\n"})])
-        if command == "edit" and path:
-            old_text, separator, new_text = content.partition(" => ")
-            if old_text and separator:
-                return ModelResponse([ToolCallPart(
-                    "edit", {"path": path, "old_text": old_text, "new_text": new_text}
-                )])
-        return ModelResponse([TextPart(f"Demo: {text}")])
-
-
 def main(argv: Sequence[str] | None = None) -> int:
     execution_modes = ("local", "microvm")
     parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
     parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Workspace directory")
     parser.add_argument("--execution", choices=execution_modes, help="Override CIPHER_EXECUTION (default: local)")
-    parser.add_argument("--demo", action="store_true", help="Use a deterministic demo model")
     args = parser.parse_args(argv)
 
-    mode = "demo" if args.demo else "live"
-    _log(f"Worker starting ({mode} mode).")
+    _log("Worker starting.")
     try:
         try:
             settings = load_settings()
@@ -258,7 +211,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            model = _DemoModel() if args.demo else configured_model(settings)
+            model = configured_model(settings)
         except ProviderConfigurationError as error:
             _error(str(error))
             return 1
@@ -281,7 +234,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
             try:
                 trace_context = (
-                    _open_session_trace(recording.session_id, None if args.demo else settings.get("CODING_AGENT_MODEL"))
+                    _open_session_trace(recording.session_id, settings.get("CODING_AGENT_MODEL"))
                     if logfire else nullcontext()
                 )
                 with trace_context as trace:
