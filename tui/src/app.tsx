@@ -3,7 +3,7 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
 import { contextDetails, contextMeter } from "./context"
 import { colors, visibleText } from "./display"
-import { parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
 const phaseLabels: Record<Phase, string> = {
@@ -12,6 +12,8 @@ const phaseLabels: Record<Phase, string> = {
   tool: "Running tool",
   approval: "Approval needed",
 }
+
+const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ")
 
 type StageFinish = Pick<Extract<WorkerEvent, { type: "stage_finished" }>, "duration_ms" | "outcome">
 type StageEntry = {
@@ -354,7 +356,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           height={height >= 14 && !approval ? 3 : 1}
           textColor={colors.text}
           placeholderColor={colors.muted}
-          placeholder={connected ? "Message cipher" : "Waiting for the worker"}
+          placeholder={connected
+            ? width >= composerHint.length + 2 ? composerHint : "Message cipher · /context /memory /skills"
+            : "Waiting for the worker"}
           onSubmit={submit}
           keyBindings={[
             { name: "return", action: "submit" },

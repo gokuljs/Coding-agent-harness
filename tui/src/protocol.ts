@@ -1,5 +1,7 @@
+export const commands = ["context", "memory", "skills", "microcompact", "compact", "clear"] as const
+
 export type WorkerRequest =
-  | { type: "command"; name: "context" }
+  | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean }
   | { type: "apply_patch" }
@@ -156,8 +158,19 @@ function boundText(text: string, limit: number, suffix: string): string {
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
-  if (draft === "/context") return { type: "command", name: "context" }
   if (draft === "/apply") return { type: "apply_patch" }
+  if (draft.startsWith("/")) {
+    const [verb, argument, extra] = draft.slice(1).split(/\s+/u, 3)
+    const name = commands.find((command) => command === verb)
+    if (name) {
+      if (!argument) return { type: "command", name }
+      if (name === "skills" && !extra) return { type: "command", name, argument }
+      if (name === "memory" && argument === "review" && !extra) return { type: "command", name, argument }
+      if (name === "skills") throw new Error("Use /skills or /skills followed by one skill name.")
+      if (name === "memory") throw new Error("Use /memory or /memory review.")
+      throw new Error(`Use /${name} without arguments.`)
+    }
+  }
   const steering = /^\/steer(?:\s+|$)/u.exec(draft)
   if (!steering) return { type: "prompt", text: draft }
   const instruction = draft.slice(steering[0].length)

@@ -90,3 +90,16 @@ test("/apply opens patch review without sending a model prompt", () => {
   expect(parseSubmission(" /apply ")).toEqual({ type: "apply_patch" })
   expect(parseSubmission("/apply extra")).toEqual({ type: "prompt", text: "/apply extra" })
 })
+
+test("context, memory, skills and compaction commands stay out of model prompts", () => {
+  for (const name of ["context", "memory", "skills", "clear", "microcompact", "compact"] as const) {
+    expect(parseSubmission(` /${name} `)).toEqual({ type: "command", name })
+  }
+  expect(parseSubmission("/memory review")).toEqual({ type: "command", name: "memory", argument: "review" })
+  expect(parseSubmission("/skills code-review")).toEqual({ type: "command", name: "skills", argument: "code-review" })
+  expect(parseSubmission("$code-review this patch")).toEqual({ type: "prompt", text: "$code-review this patch" })
+  expect(parseSubmission("/skills.txt")).toEqual({ type: "prompt", text: "/skills.txt" })
+  expect(() => parseSubmission("/skills one two")).toThrow("/skills")
+  expect(() => parseSubmission("/clear\nplease wait")).toThrow("/clear")
+  expect(() => parseSubmission("/memory delete")).toThrow("/memory")
+})
