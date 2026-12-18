@@ -33,6 +33,7 @@ from coding_agent.context.limits import ModelLimits
 from coding_agent.context.maintenance import ModelClient, generate, transcript
 from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
+from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
@@ -460,13 +461,67 @@ class AgentSession:
             except Exception as error:
                 # Provider exception bodies can contain credentials or request data.
                 error_type = type(error).__name__
-                self._error(f"The run failed ({error_type}).")
+                if error_type == "InputLimitExceeded":
+                    self._error("Model input limit reached. Kept the conversation. Try /compact or /clear.")
+                else:
+                    self._error(f"The run failed ({error_type}).")
             finally:
                 if self._steering:
                     self._steering.clear()
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
             self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
+
+    async def _request_model(self) -> tuple[PreparedRequest, ModelResponse]:
+        request = self._prepare()
+        reduced = None
+        for attempt in range(2):
+            snapshot = self._meter.snapshot(request) if self._meter else None
+            if snapshot:
+                self._send(snapshot)
+            self._record_request(request.tools)
+            try:
+                if snapshot and snapshot["input_limit"] is not None and snapshot["used"] > snapshot["input_limit"]:
+                    self._send({"type": "warning", "message": "Input exceeds the model limit. "
+                                "Use /microcompact, /compact or /clear to free space."})
+                    raise InputLimitExceeded
+                response = await self._model.request(request.messages, request.tools)
+            except (Exception, asyncio.CancelledError) as error:
+                if not overflow(error):
+                    self._record("model_error", {"type": type(error).__name__})
+                    if attempt:
+                        self.show_context()
+                    raise
+                retry = False
+                if attempt == 0:
+                    if isinstance(error, RecordedOverflow):
+                        retry = error.retry
+                    else:
+                        reduced = shorten(self._history)
+                        # Descriptions can be fetched again. Preserve active skill instructions.
+                        sections = tuple((key, text) for key, text in request.sections
+                                         if not (key == "skills" and text.startswith("Select relevant skills")))
+                        smaller = prepare_request(reduced, request.tools, sections=sections)
+                        fresh = TokenMeter(self._meter.limits if self._meter else ModelLimits())
+                        retry = fresh.snapshot(smaller)["used"] < fresh.snapshot(request)["used"]
+                        request = smaller
+                self._record("model_error", {"type": "ContextOverflow", "retry": retry})
+                if not retry:
+                    self.show_context()
+                    raise InputLimitExceeded from None
+                self._send({"type": "warning", "message": "The model rejected the input size. "
+                            "Retrying once with shorter context."})
+                continue
+            if reduced is not None and reduced != self._history:
+                self._replace_history(reduced, "recovery")
+            if self._project and any(
+                isinstance(part, ToolCallPart) and part.tool_name in {tool.name for tool in PROJECT_TOOLS}
+                for part in response.parts
+            ):
+                self._private = True
+            self._record("model_response", lambda: {"response": serialize_model_response(response)})
+            return request, response
+        raise InputLimitExceeded
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
@@ -483,27 +538,7 @@ class AgentSession:
                 elif action == "microcompact" and self._fresh_results:
                     self._trim()
             with self._stage("model"):
-                request = self._prepare()
-                snapshot = self._meter.snapshot(request) if self._meter else None
-                if snapshot:
-                    self._send(snapshot)
-                messages, tools = request.messages, request.tools
-                self._record_request(tools)
-                try:
-                    if snapshot and snapshot["input_limit"] is not None and snapshot["used"] > snapshot["input_limit"]:
-                        self._send({"type": "warning", "message": "Input exceeds the model limit. "
-                                    "Use /microcompact, /compact or /clear to free space."})
-                        raise InputLimitExceeded
-                    response = await self._model.request(messages, tools)
-                except (Exception, asyncio.CancelledError) as error:
-                    self._record("model_error", {"type": type(error).__name__})
-                    raise
-                if self._project and any(
-                    isinstance(part, ToolCallPart) and part.tool_name in {tool.name for tool in PROJECT_TOOLS}
-                    for part in response.parts
-                ):
-                    self._private = True
-                self._record("model_response", lambda: {"response": serialize_model_response(response)})
+                request, response = await self._request_model()
             self._history.append(response)
             if self._meter:
                 self._meter.observe(request, response)

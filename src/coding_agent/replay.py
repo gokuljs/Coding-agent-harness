@@ -16,6 +16,7 @@ from pydantic_ai.tools import ToolDefinition
 from coding_agent.agent import AgentSession
 from coding_agent.context.privacy import private_event
 from coding_agent.context.project import PROJECT_TOOLS
+from coding_agent.context.recovery import RecordedOverflow
 from coding_agent.recording import load_recording
 from coding_agent.tools import workspace_tool_definitions
 
@@ -205,6 +206,8 @@ class _Cursor:
             elif kind == failure:
                 error = event["data"].get("type")
                 message = event["data"].get("message", "")
+                if error == "ContextOverflow" and isinstance(event["data"].get("retry"), bool):
+                    raise RecordedOverflow(event["data"]["retry"])
                 if error == "CancelledError":
                     raise asyncio.CancelledError
                 if isinstance(error, str) and error.isidentifier() and isinstance(message, str):
