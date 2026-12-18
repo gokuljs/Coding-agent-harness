@@ -25,7 +25,7 @@ from time import monotonic_ns
 from typing import Any
 
 from coding_agent.tools import MAX_OUTPUT_BYTES, MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
-from coding_agent.tools import _ProcessOutput, _kill_group
+from coding_agent.tools import _ProcessOutput, _capture, _kill_group
 
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
 MAX_WORKSPACE_BYTES = 48 * 1024 * 1024
@@ -414,9 +414,7 @@ class Runner:
         async def read(stream: asyncio.StreamReader, buffer: bytearray) -> None:
             nonlocal truncated
             while chunk := await stream.read(8192):
-                remaining = MAX_OUTPUT_BYTES - len(buffer)
-                buffer.extend(chunk[:remaining])
-                if len(chunk) > remaining:
+                if _capture(buffer, chunk, prefix_only=stop_on_limit):
                     truncated = True
                     if stop_on_limit:
                         _kill_group(process.pid)

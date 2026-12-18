@@ -97,7 +97,10 @@ class RunnerTests(unittest.TestCase):
         self.initialize()
         status, _ = self.request("POST", "/prepare", {
             "call_id": "bash-1", "name": "bash",
-            "arguments": {"command": "printf '%040000d' 0; printf danger >&2; exit 3"},
+            "arguments": {"command": (
+                "printf 'start%040000dAssertionError' 0; "
+                "printf 'error%040000ddanger' 0 >&2; exit 3"
+            )},
         })
         self.assertEqual(status, 200)
         self.request("POST", "/execute", {"call_id": "bash-1"})
@@ -106,7 +109,11 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(call["exit_code"], 3)
         self.assertGreaterEqual(call["duration_ms"], 0)
         self.assertLessEqual(len(call["stdout"]), 32768)
-        self.assertEqual(call["stderr"], "danger")
+        self.assertLessEqual(len(call["stderr"]), 32768)
+        self.assertTrue(call["stdout"].startswith("start"))
+        self.assertTrue(call["stdout"].endswith("AssertionError"))
+        self.assertTrue(call["stderr"].startswith("error"))
+        self.assertTrue(call["stderr"].endswith("danger"))
         self.assertIn("truncated", call["result"])
 
     @unittest.skipUnless(shutil.which("bash"), "Bash is required")
