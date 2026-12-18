@@ -128,3 +128,27 @@ class ContextSessionTests(SessionCase):
 MEMORIES = json.dumps({"memories": [
     {"topic": "commands", "key": "Tests", "text": "Run python -m unittest"},
 ]})
+
+
+class PrivateContextTests(SessionCase):
+    async def test_topic_only_project_is_private_even_with_ordinary_read(self):
+        directory = self.root / ".cipher/memory"
+        directory.mkdir(parents=True)
+        (directory / "facts.md").write_text("sensitive topic")
+        self.start(ModelResponse([ToolCallPart("read", {"path": ".cipher/memory/facts.md"})]),
+                   answer("sensitive topic"))
+        await self.send(type="prompt", text="read topic")
+        await self.session.close()
+        self.assertNotIn("sensitive topic", str(self.tape))
+        self.assertIn("sensitive topic", str(self.events))
+        await replay(self.tape)
+
+    async def test_local_skill_descriptions_are_private_before_activation(self):
+        directory = self.root / ".agents/skills/example"
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text("---\nname: example\ndescription: internal note\n---\nBody")
+        self.start(answer("internal note"))
+        await self.send(type="prompt", text="list skills")
+        await self.session.close()
+        self.assertNotIn("internal note", str(self.tape))
+        await replay(self.tape)

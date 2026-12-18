@@ -1,5 +1,6 @@
 """The selected workspace owns project knowledge and its read-only model tools."""
 
+import os
 import re
 from pathlib import Path
 from typing import Any
@@ -44,7 +45,10 @@ class ProjectContext:
 
     @property
     def private(self) -> bool:
-        return bool(self.instructions or self.index or self.skills.active_instructions())
+        # A project can have topics without an index. Ordinary reads and searches
+        # may surface these files, even if the agent never calls read_memory.
+        return bool(self.instructions or self.index or self.skills.has_local_skills
+                    or self.skills.active_instructions() or os.path.lexists(self.memory.root / ".cipher"))
 
     def invoke(self, text: str) -> None:
         for name in re.findall(r"(?<![\w$])\$((?:superpowers:)?[a-z][a-z0-9-]*)(?![\w-])", text):
