@@ -15,6 +15,15 @@ const phaseLabels: Record<Phase, string> = {
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ")
 
+function memoryReview(name?: string) {
+  switch (name) {
+    case "save_memory": return { title: "Save project memory", no: "Reject", yes: "Save locally" }
+    case "discard_memory": return { title: "Discard suggestions", no: "Keep pending", yes: "Discard" }
+    case "retry_extraction": return { title: "Memory extraction failed", no: "Skip", yes: "Retry" }
+    case "retry_save": return { title: "Memory save failed", no: "Discard unsaved", yes: "Retry" }
+  }
+}
+
 type StageFinish = Pick<Extract<WorkerEvent, { type: "stage_finished" }>, "duration_ms" | "outcome">
 type StageEntry = {
   type: "stage"
@@ -50,6 +59,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [executionMode, setExecutionMode] = useState<ExecutionMode | null>(null)
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
+  const memory = memoryReview(approval?.name)
   const [approvalChoice, setApprovalChoice] = useState(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
@@ -69,6 +79,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "cleared":
+          setEntries([])
+          setFocus("composer")
+          break
         case "context":
           setContext(event)
           break
@@ -108,7 +122,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           reviewActionSent.current = null
           pressedChoice.current = null
           setReviewFeedback(null)
-          setApprovalChoice(false)
+          setApprovalChoice(event.name === "retry_save")
           setApproval(event)
           setStatus("Approval needed")
           break
@@ -199,12 +213,12 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
   }
 
-  function decide(approved: boolean) {
+  function decide(approved: boolean, cancelled = false) {
     const worker = connection.current
     if (!approval || !worker || reviewActionSent.current === approval.approval_id) return
     const id = approval.approval_id
-    markReviewAction(id, approved ? "Sending approval…" : "Sending denial…")
-    void worker.send({ type: "approval", approval_id: id, approved }).catch((error: unknown) => {
+    markReviewAction(id, memory ? "Sending decision…" : approved ? "Sending approval…" : "Sending denial…")
+    void worker.send({ type: "approval", approval_id: id, approved, ...(cancelled && { cancelled }) }).catch((error: unknown) => {
       undoReviewAction(id)
       addEntry("Approval could not be sent", errorText(error), colors.error)
     })
@@ -232,7 +246,8 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
     if (activeFocus !== "review") return
     if (key.name === "escape") {
-      setFocus("composer")
+      if (memory && !reviewFeedback) decide(false, true)
+      else setFocus("composer")
       return
     }
     if (reviewFeedback) return
@@ -249,7 +264,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     : reviewFocused
       ? reviewFeedback
         ? "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
-        : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
+        : memory
+          ? "←→ select · Enter confirm · Esc cancel · Tab focus · PgUp/PgDn preview · Ctrl+C exit"
+          : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
       : transcriptFocused
         ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
         : executionMode === "microvm"
@@ -258,6 +275,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
 
   function reviewButton(approved: boolean) {
     const selected = reviewFocused && approvalChoice === approved
+    const yes = memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once")
     return (
       <text
         fg={selected ? colors.attention : colors.text}
@@ -275,7 +293,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved ? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once") : "Deny  "}
+        {selected ? "▸ " : "  "}{approved ? yes : memory?.no ?? "Deny"}
       </text>
     )
   }
@@ -320,7 +338,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           border={["top"]}
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
-          <text fg={colors.attention}>{reviewFocused ? "▸ " : ""}Review {approval.name === "apply_patch" ? "sandbox patch" : visibleText(approval.name)}</text>
+          <text fg={colors.attention} truncate>
+            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? "Review sandbox patch" : `Review ${visibleText(approval.name)}`)}
+          </text>
           <scrollbox
             key={approval.approval_id}
             ref={preview}
@@ -331,7 +351,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </scrollbox>
           {reviewFeedback
             ? <text fg={colors.muted}>{reviewFeedback}</text>
-            : <box flexDirection="row">
+            : <box flexDirection="row" gap={2}>
                 {reviewButton(false)}
                 {reviewButton(true)}
               </box>}

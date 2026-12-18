@@ -225,6 +225,72 @@ test("review defaults to deny and preserves the composer draft", async () => {
   }
 })
 
+test.each([
+  ["save_memory", "Reject", "Save locally"],
+  ["discard_memory", "Keep pending", "Discard"],
+  ["retry_extraction", "Skip", "Retry"],
+  ["retry_save", "Discard unsaved", "Retry"],
+] as const)("the %s review explains both choices and lets Escape cancel", async (name, no, yes) => {
+  const { terminal, emit, sent } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "approval" })
+      emit(context)
+      emit({ type: "approval_required", approval_id: "m", name, details: "Project memory diff" })
+    })
+    const prompt = await terminal.waitForFrame((frame) => frame.includes("Project memory diff"))
+    expect(prompt).toContain(no)
+    expect(prompt).toContain(yes)
+    act(() => terminal.mockInput.pressTab())
+    const focused = await terminal.waitForFrame((frame) => frame.includes("Esc cancel"))
+    expect(focused).toContain("60%")
+    // A lone Escape is delayed while the terminal waits for a possible key sequence.
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Sending decision"))
+    expect(sent).toEqual([{ type: "approval", approval_id: "m", approved: false, cancelled: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a failed save can be retried without clearing the conversation prematurely", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "user", text: "Keep until cleared" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Keep until cleared"))
+    await terminal.mockInput.typeText("/clear")
+    terminal.mockInput.pressEnter()
+    act(() => emit({ type: "approval_required", approval_id: "m", name: "retry_save", details: "MEMORY.md changed" }))
+    await terminal.waitForFrame((frame) => frame.includes("MEMORY.md changed"))
+    act(() => terminal.mockInput.pressTab())
+    const retry = await terminal.waitForFrame((frame) => frame.includes("▸ Retry"))
+    expect(retry).toContain("Keep until cleared")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([
+      { type: "command", name: "clear" },
+      { type: "approval", approval_id: "m", approved: true },
+    ])
+    act(() => {
+      emit({ type: "approval_resolved", approval_id: "m" })
+      emit({ type: "cleared" })
+      emit({ type: "status", phase: "idle" })
+    })
+    const cleared = await terminal.waitForFrame((frame) => !frame.includes("Keep until cleared"))
+    expect(cleared).toContain("Message cipher")
+    expect(cleared).not.toContain("MEMORY.md changed")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("steering and queued prompts can be sent directly from the composer during approval", async () => {
   const { terminal, emit, sent } = await renderApp(48, 12)
   try {

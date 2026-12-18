@@ -74,6 +74,11 @@ test("context snapshots allow unknown limits and reject malformed usage", () => 
   }
 })
 
+test("clearing history requires an explicit worker confirmation", () => {
+  expect(parseWorkerEvent('{"type":"cleared"}')).toEqual({ type: "cleared" })
+  expect(() => parseWorkerEvent('{"type":"clear"}')).toThrow()
+})
+
 test("sandbox activity is parsed and bounded without discarding the event", () => {
   const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
   expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)

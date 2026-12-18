@@ -3,7 +3,7 @@ export const commands = ["context", "memory", "skills", "microcompact", "compact
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt" | "steer"; text: string }
-  | { type: "approval"; approval_id: string; approved: boolean }
+  | { type: "approval"; approval_id: string; approved: boolean; cancelled?: boolean }
   | { type: "apply_patch" }
 
 export type ExecutionMode = "local" | "microvm"
@@ -44,6 +44,7 @@ export type ContextUsage = {
 
 export type WorkerEvent =
   | ContextUsage
+  | { type: "cleared" }
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
   | { type: "execution_mode"; mode: ExecutionMode }
@@ -81,6 +82,8 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "cleared":
+      return { type: data.type }
     case "context":
       if (count(data.used) && count(data.reserved) && limit(data.capacity) && limit(data.input_limit) &&
         typeof data.estimated === "boolean" && tokenBreakdown(data.breakdown)) {
