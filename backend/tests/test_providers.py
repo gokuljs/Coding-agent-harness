@@ -69,3 +69,40 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
                 "CODING_AGENT_BASE_URL": "https://user:private@example.com/v1",
             })
         self.assertNotIn("private", str(context.exception))
+
+    async def test_explicit_limits_apply_to_all_providers_and_to_the_reply(self):
+        for provider, key in (
+            ("openai", "OPENAI_API_KEY"), ("anthropic", "ANTHROPIC_API_KEY"),
+            ("openrouter", "OPENROUTER_API_KEY"), ("self-hosted", "CODING_AGENT_BASE_URL"),
+        ):
+            model = configured_model({
+                "CODING_AGENT_PROVIDER": provider, "CODING_AGENT_MODEL": "openai/test",
+                key: "http://localhost/v1", "CIPHER_CONTEXT_WINDOW": "16000",
+                "CIPHER_REPLY_TOKENS": "4000", "CIPHER_INPUT_LIMIT": "11000",
+            })
+            self.assertEqual(model.limits.input_limit, 11000)
+            self.assertEqual(model.limits.memory_budget, 160)
+            with patch("coding_agent.providers.model_request", new_callable=AsyncMock) as request:
+                await model.request([ModelRequest.user_text_prompt("test")], [])
+                self.assertEqual(request.await_args.kwargs["model_settings"]["max_tokens"], 4000)
+
+    def test_self_hosted_alias_never_assumes_the_public_model_window(self):
+        settings = {
+            "CODING_AGENT_PROVIDER": "self-hosted", "CODING_AGENT_MODEL": "gpt-4o",
+            "CODING_AGENT_BASE_URL": "http://localhost/v1",
+        }
+        limits = configured_model(settings).limits
+        self.assertIsNone(limits.input_limit)
+        self.assertEqual((limits.memory_budget, limits.skill_budget), (128, 128))
+        for invalid in ("0", "-1", "bad", "4000"):
+            with self.assertRaises(ProviderConfigurationError):
+                configured_model({**settings, "CIPHER_CONTEXT_WINDOW": "4000", "CIPHER_REPLY_TOKENS": invalid})
+
+    def test_deployment_wins_over_catalog_and_explicit_window_wins_over_both(self):
+        from coding_agent.context.limits import ModelLimits
+
+        self.assertEqual(ModelLimits.resolve("test", {}, deployment=4096, catalog=128000).capacity, 4096)
+        limits = ModelLimits.resolve("test", {"CIPHER_CONTEXT_WINDOW": "16000"}, deployment=4096)
+        self.assertEqual(limits.input_limit, 12000)
+        large = ModelLimits.resolve("test", {}, catalog=300000)
+        self.assertEqual((large.memory_budget, large.skill_budget), (2000, 3000))
