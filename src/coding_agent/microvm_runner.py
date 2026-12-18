@@ -24,7 +24,7 @@ from pathlib import Path, PurePosixPath
 from time import monotonic_ns
 from typing import Any
 
-from coding_agent.tools import MAX_OUTPUT_BYTES, MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
+from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
 from coding_agent.tools import _ProcessOutput, _capture, _kill_group
 
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
@@ -439,7 +439,7 @@ class Runner:
                         stdout=stdout, stderr=stderr, exit_code=process.returncode,
                         timed_out=timed_out, output_truncated=truncated,
                     )
-        return _ProcessOutput(stdout + stderr, process.returncode or 0, truncated, timed_out)
+        return _ProcessOutput(stdout, process.returncode, truncated, timed_out, stderr)
 
 
 def _path_chain(path: str) -> tuple[PurePosixPath, ...]:

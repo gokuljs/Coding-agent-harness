@@ -18,7 +18,7 @@ from uuid import uuid4
 
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, managed_memory, path_parts
-from coding_agent.tools import workspace_tool_definitions
+from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
 _RUNNER_PORT = 8080
@@ -303,7 +303,22 @@ class MicroVMTools:
                 if status.get("state") == "completed":
                     if not isinstance(status.get("result"), str):
                         raise RemoteError("The MicroVM runner returned an invalid tool result.")
-                    return status["result"]
+                    if "exit_code" not in status:
+                        return status["result"]
+                    code = status["exit_code"]
+                    if code is not None and type(code) is not int:
+                        raise RemoteError("The MicroVM runner returned an invalid exit status.")
+                    fields = {"stdout": str, "stderr": str, "timed_out": bool,
+                              "output_truncated": bool, "duration_ms": int}
+                    if any(type(status.get(key)) is not kind for key, kind in fields.items()):
+                        raise RemoteError("The MicroVM runner returned invalid command details.")
+                    changes = status.get("changes", [])
+                    if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+                        raise RemoteError("The MicroVM runner returned invalid file changes.")
+                    return CommandResult(status["result"], _ProcessOutput(
+                        status["stdout"], code, status["output_truncated"], status["timed_out"],
+                        status["stderr"], status["duration_ms"],
+                    ), changes)
                 if status.get("state") == "failed":
                     error = status.get("error")
                     raise RemoteError(error if isinstance(error, str) else "The MicroVM tool failed.")

@@ -81,7 +81,11 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                     raise RemoteConnectionError("response lost")
                 if route.startswith("/calls/"):
                     self.assertEqual(route, f"/calls/{dispatches[0]}")
-                    return {"state": "completed", "started": True, "result": "ran once"}
+                    return {
+                        "state": "completed", "started": True, "result": "ran once",
+                        "stdout": "out", "stderr": "failure", "exit_code": 3, "duration_ms": 22,
+                        "output_truncated": True, "timed_out": False, "changes": [{"path": "note"}],
+                    }
                 return {}
 
             remote = MicroVMTools(
@@ -89,6 +93,11 @@ class TransportTests(unittest.IsolatedAsyncioTestCase):
                 aws=aws, request=request,
             )
             self.addAsyncCleanup(remote.close)
-            self.assertEqual(await (await remote.prepare("bash", {"command": "true"})).execute(), "ran once")
+            result = await (await remote.prepare("bash", {"command": "exit 3"})).execute()
+            self.assertEqual(result, "ran once")
+            self.assertEqual((result.exit_code, result.duration_ms), (3, 22))
+            self.assertEqual((result.stdout, result.stderr), ("out", "failure"))
+            self.assertTrue(result.truncated)
+            self.assertEqual(result.changes, [{"path": "note"}])
             self.assertEqual(len(dispatches), 1)
             self.assertEqual(aws.launches[0]["idlePolicy"]["maxIdleDurationSeconds"], 300)
