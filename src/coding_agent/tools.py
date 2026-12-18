@@ -12,6 +12,7 @@ import stat
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Any, Protocol
 from uuid import uuid4
@@ -222,11 +223,11 @@ class WorkspaceTools:
         return PreparedTool(None, search)
 
     def _prepare_write(self, args: _Write) -> PreparedTool:
-        path = self._relative_path(args.path)
+        path = self._relative_path(args.path, for_write=True)
         return self._prepare_change(path, self._read_snapshot(path), args.content)
 
     def _prepare_edit(self, args: _Edit) -> PreparedTool:
-        path = self._relative_path(args.path)
+        path = self._relative_path(args.path, for_write=True)
         before = self._require_file(path)
         text = self._decode(before.data)
         old_text, new_text = args.old_text, args.new_text
@@ -310,7 +311,7 @@ class WorkspaceTools:
         return PreparedTool(preview, bash)
 
     @staticmethod
-    def _relative_path(value: str, *, allow_root: bool = False) -> Path:
+    def _relative_path(value: str, *, allow_root: bool = False, for_write: bool = False) -> Path:
         path = Path(value)
         if path.is_absolute() or ".." in path.parts or "\x00" in value:
             raise WorkspaceToolError("Use a relative path within the workspace without any '..' segments.")
@@ -318,6 +319,8 @@ class WorkspaceTools:
             raise WorkspaceToolError("A workspace-relative file path is required.")
         if any(component.lower() == ".env" for component in path.parts):
             raise WorkspaceToolError("The local .env credentials file is reserved for provider configuration.")
+        if for_write and (".cipher", "memory") in pairwise(map(str.lower, path.parts)):
+            raise WorkspaceToolError("Use /memory to review suggestions or edit the Markdown files manually.")
         return path
 
     def _check_path(self, path: Path, *, directory: bool) -> None:
