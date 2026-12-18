@@ -49,6 +49,15 @@ class SkillTests(unittest.TestCase):
         self.assertFalse(self.project.exists())
         self.assertFalse(self.personal.exists())
 
+    def test_identifies_nonpublic_skills_even_before_activation(self):
+        self.assertFalse(self.registry().has_local_skills)
+        self.install(self.bundled, "review")
+        self.assertFalse(self.registry().has_local_skills)
+        self.install(self.personal, "review", "Personal guidance")
+        self.assertTrue(self.registry(budget=0).has_local_skills)
+        self.install(self.project, "review", "Project guidance")
+        self.assertTrue(self.registry().has_local_skills)
+
     def test_discovery_reads_only_metadata_and_never_runs_code(self):
         sentinel = self.home / "sentinel"
         directory = self.install(self.project, "check", "A safe description")

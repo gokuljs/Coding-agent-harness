@@ -156,6 +156,11 @@ class SkillRegistry:
                         self._manual.add(skill.name)
         self._catalog = self._fit_catalog(token_budget, count_tokens)
 
+    @property
+    def has_local_skills(self) -> bool:
+        """Project and personal names and descriptions can appear before activation."""
+        return any(skill.source != "bundled" for skill in self._skills.values())
+
     def _fit_catalog(self, budget: int, count: Callable[[str], int]) -> str:
         names = [name for name in self._skills if name not in self._manual]
         lines = []
