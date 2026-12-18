@@ -225,6 +225,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           return
         }
         awaitingContext.current = true
+      } else if (memory || (request.type === "steer" && approval?.name === "apply_patch")) {
+        addEntry("Draft kept", "Finish the review first. Press Tab to select a decision.", colors.attention)
+        return
       }
       const superseding = request.type === "steer" && approval && reviewActionSent.current !== approval.approval_id
         ? approval.approval_id
@@ -318,9 +321,11 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
       : transcriptFocused
         ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-        : executionMode === "microvm"
-          ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
-          : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+        : memory || approval?.name === "apply_patch"
+          ? "Tab review · /context · Ctrl+C copy/exit"
+          : executionMode === "microvm"
+            ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
+            : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
   function reviewButton(approved: boolean) {
     const selected = reviewFocused && approvalChoice === approved

@@ -263,6 +263,32 @@ test.each([
   }
 })
 
+test.each([
+  ["save_memory", "/steer explain"],
+  ["save_memory", "continue"],
+  ["apply_patch", "/steer explain"],
+] as const)("%s keeps the review actionable and preserves the draft for %s", async (name, draft) => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "approval" })
+      emit({ type: "approval_required", approval_id: "r", name, details: "Proposed diff" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Proposed diff"))
+    await terminal.mockInput.typeText(draft)
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([])
+    const review = await terminal.waitForFrame((frame) => frame.includes("Finish the review"))
+    expect(review).toContain(draft)
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "r", approved: false }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("a failed save can be retried without clearing the conversation prematurely", async () => {
   const { terminal, emit, sent } = await renderApp()
   try {
