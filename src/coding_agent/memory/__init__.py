@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
 from ..microvm_workspace import FileEntry, open_parent, read_entry
 from ..trace_payloads import _mask_text
+from .extraction import Suggestion, prompt_and_exclusions, redact, suggestions
 
 
 _DIRECTORY = (".cipher", "memory")
@@ -25,6 +26,27 @@ class ProjectMemory:
         self._identity = self.root.stat()
         self.token_budget = min(2000, max(0, token_budget))
         self._count_tokens = count_tokens
+        self._pending: dict[tuple[str, str], Suggestion] = {}
+        self.last_review = ""
+
+    @property
+    def pending_count(self) -> int:
+        return len(self._pending)
+
+    def discard(self) -> None:
+        self._pending.clear()
+
+    async def extract(self, transcript: str, generate: Callable[[str], Awaitable[str]]) -> None:
+        try:
+            prompt, excluded = prompt_and_exclusions(transcript)
+            proposed = suggestions(await generate(prompt), excluded)
+        except Exception:
+            # Provider exceptions and malformed responses can contain private text.
+            raise ValueError("Could not extract project memories.") from None
+        for item in proposed:
+            self._pending.pop(item.identity, None)
+            if not any(previous.text == item.text for previous in self._pending.values()):
+                self._pending[item.identity] = item
 
     @contextmanager
     def _project(self) -> Iterator[int]:
@@ -51,7 +73,8 @@ class ProjectMemory:
         entry = self._read(*parts)
         if entry is None:
             raise ValueError("File not found.")
-        text = _mask_text(entry.data.decode("utf-8"))
+        text = entry.data.decode("utf-8")
+        text = _mask_text(text) if parts == ("AGENTS.md",) else redact(text)
         return "".join(c for c in text if c.isprintable() or c in "\n\r\t")
 
     def instructions(self) -> str:
