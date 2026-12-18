@@ -92,3 +92,37 @@ class ContextSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lookup_skills", [tool.name for tool in second.args[1]])
         await self.session.close()
         await replay(self.tape)
+
+    async def decision(self, name, approved=False, cancelled=False):
+        async with asyncio.timeout(2):
+            while not self.session._approval or self.session._approval[1].done():
+                await asyncio.sleep(0)
+        approval = next(event for event in reversed(self.events) if event["type"] == "approval_required")
+        self.assertEqual(approval["name"], name)
+        await self.session.handle({"type": "approval", "approval_id": approval["approval_id"],
+                                   "approved": approved, "cancelled": cancelled})
+
+    async def test_memory_review_is_separate_from_sandbox_changes_and_exit_is_cancellable(self):
+        patch = AsyncMock()
+        self.start(review_patch=patch, sandbox_activity=lambda *args: self.fail("guest activity"))
+        await self.project.memory.extract("durable", AsyncMock(return_value=MEMORIES))
+        await self.session.handle({"type": "command", "name": "exit"})
+        await self.decision("save_memory", cancelled=True)
+        await self.session._task
+        self.assertEqual(self.project.memory.pending_count, 1)
+        self.assertFalse(any(e["type"] == "exit_ready" for e in self.events))
+        self.assertFalse((self.root / ".cipher").exists())
+        await self.session.handle({"type": "command", "name": "memory", "argument": "review"})
+        await self.decision("save_memory", approved=True)
+        await self.session._task
+        self.assertIn("python -m unittest", self.project.index)
+        self.assertEqual(self.project.memory.pending_count, 0)
+        patch.assert_not_awaited()
+        await self.send(type="command", name="exit")
+        self.assertTrue(any(e["type"] == "exit_ready" for e in self.events))
+        self.assertNotIn("python -m unittest", str(self.tape))
+
+
+MEMORIES = json.dumps({"memories": [
+    {"topic": "commands", "key": "Tests", "text": "Run python -m unittest"},
+]})

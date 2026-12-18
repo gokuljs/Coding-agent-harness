@@ -88,7 +88,7 @@ SYSTEM_PROMPTS = {
 }
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
-ApprovalDecision = Literal["approved", "denied", "steered", "expired"]
+ApprovalDecision = Literal["approved", "denied", "steered", "expired", "cancelled"]
 StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
 TurnOutcome = Literal["completed", "failed", "interrupted"]
@@ -139,6 +139,7 @@ class AgentSession:
         self._task: asyncio.Task[None] | None = None
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._closed = False
+        self._command: str | None = None
 
     def _prepare(self) -> PreparedRequest:
         tools = self._tools.definitions
@@ -159,25 +160,11 @@ class AgentSession:
         if self._closed:
             return
 
-        if message.get("type") == "command" and message.get("name") == "skills" and self._project:
-            name = message.get("argument", "")
-            if not isinstance(name, str) or (name and self._task is not None):
-                self._send({"type": "error", "message": "Use /skills NAME while Cipher is idle."})
-                return
-            try:
-                skills = self._project.skills
-                result = skills.activate(name, explicit=True) if name else skills.inspect()
-                self._private |= self._project.private
-                self._send({"type": "message", "role": "assistant", "text": result})
-                self.show_context()
-            except ValueError as error:
-                self._send({"type": "error", "message": str(error)})
+        if message.get("type") == "command":
+            self._start_command(message.get("name"), message.get("argument", ""))
             return
-        if message.get("type") == "command" and message.get("name") == "memory" and self._project:
-            self._send({"type": "message", "role": "assistant", "text": self._project.memory.inspect()})
-            return
-        if message.get("type") == "command" and message.get("name") == "context":
-            self.show_context()
+        if self._command and message.get("type") != "approval":
+            self._send({"type": "error", "message": "Finish the current command before sending a message."})
             return
         self._record("input", {"message": message})
         kind = message.get("type")
@@ -225,6 +212,60 @@ class AgentSession:
                 {"type": "queued", "kind": "prompt", "count": len(self._prompts), "text": text}
             )
 
+    def _start_command(self, name: object, argument: object) -> None:
+        if name == "context":
+            self.show_context()
+            return
+        if not self._project or name not in ("skills", "memory", "exit") or not isinstance(argument, str):
+            self._send({"type": "error", "message": "Unknown command."})
+            return
+        if self._task is not None:
+            self._send({"type": "error", "message": "Wait for the current run to finish."})
+            return
+        self._command = name
+        self._task = asyncio.create_task(self._run_command(name, argument))
+
+    async def _run_command(self, name: str, argument: str) -> None:
+        project = self._project
+        assert project is not None
+        try:
+            if name == "skills":
+                result = project.skills.activate(argument, explicit=True) if argument else project.skills.inspect()
+                self._private |= project.private
+                self._message("assistant", result)
+                return
+            if name == "memory" and argument != "review":
+                self._message("assistant", project.memory.inspect())
+            if project.memory.pending_count:
+                ready = await project.memory.review(self._decide_memory)
+                self._message("assistant", project.memory.last_review)
+                self._update_pending()
+                project.reload()
+                self._private |= project.private
+                if not ready:
+                    return
+            elif name == "memory" and argument == "review":
+                self._message("assistant", "No pending memory suggestions.")
+            if name == "exit":
+                self._send({"type": "exit_ready"})
+        except ValueError as error:
+            self._error(str(error))
+        except Exception:
+            self._error("The command could not finish. Your conversation is still available.")
+        finally:
+            self._task = None
+            self._command = None
+            if not self._closed:
+                self.show_context()
+                self._send({"type": "status", "phase": "idle"})
+
+    async def _decide_memory(self, name: str, details: str) -> ApprovalDecision:
+        return await self._request_approval(name, details, tool_call_id=uuid4().hex)
+
+    def _update_pending(self) -> None:
+        if self._project:
+            self._send({"type": "memory_pending", "count": self._project.memory.pending_count})
+
     async def close(self) -> None:
         self._record("session_close", {})
         self._closed = True
@@ -246,7 +287,10 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
-        decision.set_result("approved" if approved else "denied")
+        if self._command and message.get("cancelled") is True:
+            decision.set_result("cancelled")
+        else:
+            decision.set_result("approved" if approved else "denied")
 
     async def _drain(self, *, review_patch: bool = False) -> None:
         try:
@@ -410,6 +454,10 @@ class AgentSession:
     def _record(
         self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]], *, tool_call_id: str | None = None,
     ) -> None:
+        # Project commands are local controls. Their previews, decisions and auxiliary
+        # requests never become prompts or tape inputs that replay could act on.
+        if self._command and kind != "session_close":
+            return
         if self._observe is None and self._telemetry is None:
             return
         payload = data() if callable(data) else data
@@ -500,9 +548,9 @@ class AgentSession:
                             await self._on_approval_expired()
                         except Exception:
                             self._error("Could not confirm sandbox shutdown. AWS cleanup is still configured.")
-                stage.outcome = "interrupted" if resolved in ("steered", "expired") else resolved
+                stage.outcome = "interrupted" if resolved in ("steered", "expired", "cancelled") else resolved
                 self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
-                if self._sandbox_activity is not None:
+                if self._sandbox_activity is not None and not self._command:
                     self._sandbox_activity(f"Approval {resolved}", f"Turn {self._turn_id} · {name} · {tool_call_id}")
                 return resolved
         finally:
