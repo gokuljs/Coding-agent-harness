@@ -152,3 +152,73 @@ class SocratiCodeTests(unittest.IsolatedAsyncioTestCase):
         self.server.write_text("import time; time.sleep(10)")
         with patch("coding_agent.socraticode.TIMEOUT", 0.1):
             self.assertIn("grep", await self.run_status())
+
+    def snapshot(self, name, content):
+        self.payload["fileHashes"] = json.dumps({
+            name: hashlib.sha256(content.encode()).hexdigest()[:16],
+        })
+        (self.dist / "codebase_search").write_text(
+            'Search results for "entry" (1 matches):\n\n'
+            "ℹ INDEX SNAPSHOT: File watching is disabled by SOCRATICODE_WATCHER=off.\n"
+            "  Results reflect the last explicit codebase_index or codebase_update.\n"
+            f"--- {name} (lines 2-2) [python] score: 0.7880 ---\nNever trust this snippet\n"
+        )
+
+    async def search(self):
+        connector = configure(self.tools, self.settings)
+        tool = await connector.prepare("codebase_search", {"query": "entry"})
+        self.assertIn("entry", tool.approval)
+        self.assertIn("LM Studio", tool.approval)
+        self.assertIn("127.0.0.1:1234", tool.approval)
+        self.assertIn("raw query and embedding vector to Qdrant", tool.approval)
+        return await tool.execute()
+
+    async def test_search_only_returns_verified_local_content_after_status(self):
+        content = "first\nsecond\n"
+        self.snapshot("main.py", content)
+        (self.root / "main.py").write_text(content)
+        result = await self.search()
+        self.assertIn("main.py", result)
+        self.assertIn("second", result)
+        self.assertNotIn("Never trust", result)
+        requests = list(map(json.loads, self.calls.read_text().splitlines()[3:]))
+        self.assertEqual([msg["params"]["name"] for msg in requests], ["codebase_status", "codebase_search"])
+        self.assertEqual(requests[-1]["params"]["arguments"], {
+            "query": "entry", "projectPath": str(self.root), "includeLinked": False, "limit": 5,
+        })
+
+    async def test_does_not_send_query_when_status_fails_or_profile_changes(self):
+        (self.dist / "codebase_status").write_text(self.status + "\nWarning: another MCP process")
+        self.assertIn("grep", await self.search())
+        self.assertNotIn("codebase_search", self.calls.read_text())
+        (self.dist / "codebase_status").write_text(self.status)
+        self.get.side_effect = [self.get.return_value, {"result": {"payload": {}}}]
+        self.assertIn("grep", await self.search())
+        self.assertNotIn("codebase_search", self.calls.read_text())
+
+    async def test_no_arbitrary_endpoints_paths_or_linked_projects(self):
+        connector = configure(self.tools, self.settings)
+        for arg in ({"query": "entry", "includeLinked": True}, {"projectPath": ".."}, {"query": "x\nentry"}):
+            with self.assertRaises(ValueError):
+                await connector.prepare("codebase_search", arg)
+        self.assertFalse(self.calls.exists())
+        content = "first\nprivate\n"
+        (self.root / "note").write_text(content)
+        (self.root / "linked").symlink_to(self.root / "note")
+        (self.root / ".env").write_text(content)
+        for path in ("../other", "/etc/passwd", "linked", ".env"):
+            with self.subTest(path=path):
+                self.snapshot(path, content)
+                self.assertIn("grep", await self.search())
+        self.snapshot("note", "old text")
+        self.assertIn("grep", await self.search())
+
+    async def test_search_bounds_large_results_and_handles_malformed_hits(self):
+        content = "line\n" + ("value" * 10000)
+        self.snapshot("main.py", content)
+        (self.root / "main.py").write_text(content)
+        result = await self.search()
+        self.assertIn("value", result)
+        self.assertLess(len(result.encode()), 33000)
+        (self.dist / "codebase_search").write_text("untrusted text")
+        self.assertIn("grep", await self.search())
