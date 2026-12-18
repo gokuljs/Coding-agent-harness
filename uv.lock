@@ -235,6 +235,7 @@ dependencies = [
     { name = "pydantic-ai-slim", extra = ["anthropic", "openai", "openrouter"] },
     { name = "pydantic-evals" },
     { name = "python-dotenv" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
@@ -245,6 +246,7 @@ requires-dist = [
     { name = "pydantic-ai-slim", extras = ["anthropic", "openai", "openrouter"], specifier = ">=2.79,<3" },
     { name = "pydantic-evals", specifier = ">=2.79,<3" },
     { name = "python-dotenv", specifier = ">=1.2,<2" },
+    { name = "pyyaml", specifier = ">=6,<7" },
 ]
 
 [[package]]
