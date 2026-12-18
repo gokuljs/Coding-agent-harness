@@ -145,3 +145,53 @@ class SkillTests(unittest.TestCase):
         (directory / "note").write_text("Different skill")
         with self.assertRaises(ValueError):
             registry.resource("docs", "note")
+
+    def test_catalog_fits_names_first_and_looks_up_missing_descriptions(self):
+        names = [f"skill-{i:02}" for i in range(17)]
+        for name in names:
+            self.install(self.project, name, f"Description of {name} with many words")
+        registry = SkillRegistry(self.root, 128, lambda text: (len(text) + 3) // 4)
+        catalog = registry.catalog()
+        self.assertLessEqual((len(catalog) + 3) // 4, 128)
+        self.assertEqual([line.split(":")[0] for line in catalog.splitlines()], names)
+        expected = "skill-16: Description of skill-16 with many words"
+        self.assertIn("skill-00: Description of skill-00 with many words", catalog)
+        self.assertNotIn(expected, catalog)
+        self.assertEqual(registry.lookup("skill-16"), expected)
+        self.assertIn(expected, registry.lookup(""))
+        self.assertEqual(registry.active_instructions(), "")
+        tiny = self.registry(budget=8)
+        self.assertEqual(tiny.catalog(), "skill-00")
+        self.assertEqual(tiny.lookup("skill-16"), expected)
+        tiny.activate("skill-16")
+        self.assertIn("Skill skill-16", tiny.active_instructions())
+
+    def test_automatic_activation_obeys_project_and_skill_rules(self):
+        self.install(self.project, "using-superpowers", "Use at startup")
+        self.install(self.personal, "private", extra="disable-model-invocation: true\n")
+        self.install(self.project, "manual", extra="metadata:\n  disable-model-invocation: 'true'\n")
+        self.install(self.bundled, "review", "Check a patch")
+        (self.root / "AGENTS.md").write_text("Use `using-superpowers` only when explicitly requested.")
+        registry = self.registry()
+        for name in ("using-superpowers", "private", "manual"):
+            self.assertNotIn(name, registry.catalog())
+            self.assertIn(name, registry.inspect())
+            self.assertIn("explicit", registry.lookup(name))
+            with self.assertRaisesRegex(ValueError, "explicit"):
+                registry.activate(name)
+        self.assertEqual(registry.active_instructions(), "")
+        self.assertIn("review: Check a patch", registry.lookup("PATCH"))
+        registry.activate("review")
+        registry.activate("superpowers:using-superpowers", explicit=True)
+        self.assertIn("Skill review", registry.active_instructions())
+        self.assertIn("Skill using-superpowers", registry.active_instructions())
+
+    def test_parent_project_rules_and_skills_are_not_inherited(self):
+        (self.root / "AGENTS.md").write_text("Use `review` only when explicitly requested.")
+        self.install(self.project, "other")
+        self.install(self.personal, "review")
+        folder = self.root / "src"
+        folder.mkdir()
+        registry = SkillRegistry(folder, 128, len)
+        self.assertNotIn("other", registry.inspect())
+        registry.activate("review")

@@ -17,6 +17,11 @@ BUNDLED = Path(__file__).with_name("bundled")
 _HEADER_BYTES = 16 * 1024
 _TEXT_BYTES = 2 * 1024 * 1024
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+_EXPLICIT_RULE = re.compile(
+    r"\b(?:use|activate|invoke|load)\s+`?(?:superpowers:)?([a-z0-9-]+)`?\s+"
+    r"only\s+(?:(?:when|if)\s+explicitly\s+requested|(?:on|upon)\s+explicit\s+request)\b",
+    re.IGNORECASE,
+)
 
 
 @contextmanager
@@ -59,6 +64,26 @@ def _header(stream: BinaryIO) -> dict:
     raise ValueError("Invalid skill frontmatter.")
 
 
+def _explicit_skills(root: Path) -> set[str]:
+    """Enforce the repository's 'Use NAME only when explicitly requested' convention."""
+    try:
+        with _directory(root, Path(".")) as folder, _file(folder, "AGENTS.md") as stream:
+            instructions = stream.read(_TEXT_BYTES).decode("utf-8")
+    except (OSError, ValueError):
+        return set()
+    return {name.lower() for name in _EXPLICIT_RULE.findall(instructions)}
+
+
+def _explicit_only(data: dict) -> bool:
+    for fields in (data, data.get("metadata", {})):
+        if isinstance(fields, dict):
+            if str(fields.get("disable-model-invocation")).lower() == "true":
+                return True
+            if str(fields.get("allow_implicit_invocation")).lower() == "false":
+                return True
+    return False
+
+
 @dataclass(frozen=True)
 class _Skill:
     name: str
@@ -67,6 +92,7 @@ class _Skill:
     root: Path
     directory: Path
     identity: os.stat_result
+    explicit_only: bool
 
     def read(self, path: str) -> str:
         relative = Path(path)
@@ -107,7 +133,7 @@ def _discover(root: Path, relative: Path, source: str) -> Iterator[_Skill]:
                 continue
             description = " ".join(description.split())
             if description.isprintable():
-                yield _Skill(name, description, source, root, relative / name, identity)
+                yield _Skill(name, description, source, root, relative / name, identity, _explicit_only(data))
         except (OSError, ValueError, yaml.YAMLError, RecursionError):
             # A broken or unreadable skill must not block a lower-priority copy.
             continue
@@ -117,20 +143,50 @@ class SkillRegistry:
     def __init__(self, root: Path, token_budget: int, count_tokens: Callable[[str], int]):
         self._skills: dict[str, _Skill] = {}
         self._active: dict[str, str] = {}
-        self._budget = token_budget
-        self._count = count_tokens
+        self._manual = _explicit_skills(root)
         for base, relative, source in (
             (root, Path(".agents/skills"), "project"),
             (Path.home(), Path(".cipher/skills"), "personal"),
             (BUNDLED, Path("."), "bundled"),
         ):
             for skill in _discover(base, relative, source):
-                self._skills.setdefault(skill.name, skill)
+                if skill.name not in self._skills:
+                    self._skills[skill.name] = skill
+                    if skill.explicit_only:
+                        self._manual.add(skill.name)
+        self._catalog = self._fit_catalog(token_budget, count_tokens)
+
+    def _fit_catalog(self, budget: int, count: Callable[[str], int]) -> str:
+        names = [name for name in self._skills if name not in self._manual]
+        lines = []
+        for name in names:
+            if count("\n".join([*lines, name])) <= budget:
+                lines.append(name)
+        if len(lines) == len(names):
+            for i, name in enumerate(names):
+                lines[i] = f"{name}: {self._skills[name].description}"
+                if count("\n".join(lines)) > budget:
+                    lines[i] = name
+        return "\n".join(lines)
+
+    def catalog(self) -> str:
+        return self._catalog
+
+    def lookup(self, query: str) -> str:
+        query = query.strip().casefold().removeprefix("superpowers:")
+        lines = []
+        for name, skill in self._skills.items():
+            if query in name or query in skill.description.casefold():
+                rule = " (explicit user request only)" if name in self._manual else ""
+                lines.append(f"{name}{rule}: {skill.description}")
+        return "\n".join(lines) or "No matching skills."
 
     def inspect(self) -> str:
         lines = []
         for name, skill in self._skills.items():
             state = ", active" if name in self._active else ""
+            if name in self._manual:
+                state += ", explicit only"
             lines.append(f"{name} [{skill.source}{state}] · {skill.description}")
         return "\n".join(lines) or "No skills found."
 
@@ -140,7 +196,7 @@ class SkillRegistry:
             raise ValueError("Unknown skill. Use /skills to see available names.")
         if name in self._active:
             return f"{name} is already active."
-        if not explicit:
+        if not explicit and name in self._manual:
             raise ValueError("This skill needs an explicit user request.")
         self._active[name] = self._skills[name].read("SKILL.md")
         return f"Activated {name}."
