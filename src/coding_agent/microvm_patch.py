@@ -49,7 +49,7 @@ class WorkspacePatch:
     def empty(self) -> bool:
         return not self._changes
 
-    def apply(self, root: Path) -> None:
+    def apply(self, root: Path, *, expected_root: os.stat_result | None = None) -> None:
         if self.empty:
             return
         try:
@@ -59,6 +59,8 @@ class WorkspacePatch:
         created: list[tuple[str, ...]] = []
         applied: list[tuple[_Change, int | None]] = []
         try:
+            if expected_root is not None and not os.path.samestat(expected_root, os.fstat(root_fd)):
+                raise PatchConflict("The selected project changed during review.")
             for change in self._changes:
                 _check_baseline(root_fd, change)
                 _check_symlink(root, change)
@@ -83,7 +85,21 @@ class WorkspacePatch:
 
 
 def build_patch(before: Sequence[object], after: Sequence[object]) -> WorkspacePatch:
-    baseline, result = decode_manifest(before), decode_manifest(after)
+    return _diff_entries(decode_manifest(before), decode_manifest(after), context=3)
+
+
+def build_memory_patch(before: dict[str, FileEntry], after: dict[str, FileEntry]) -> WorkspacePatch:
+    """Diff only local memory files. Never include unrelated private lines as context."""
+    for files in (before, after):
+        for path, entry in files.items():
+            parts = path_parts(path)
+            if (len(parts) != 3 or parts[:2] != (".cipher", "memory")
+                    or not parts[-1].endswith(".md") or entry.kind != "file"):
+                raise WorkspaceError("Memory changes must stay in the project memory folder.")
+    return _diff_entries(before, after, context=0)
+
+
+def _diff_entries(baseline: dict[str, FileEntry], result: dict[str, FileEntry], *, context: int) -> WorkspacePatch:
     changes: list[_Change] = []
     sections: list[str] = []
     size = 0
@@ -93,7 +109,7 @@ def build_patch(before: Sequence[object], after: Sequence[object]) -> WorkspaceP
             continue
         change = _Change(path, path_parts(path), old, new)
         changes.append(change)
-        section = _preview_change(change)
+        section = _preview_change(change, context)
         size += len(section.encode("utf-8"))
         if size > MAX_PATCH_PREVIEW:
             raise WorkspaceError("The patch is too large to review. Ask the agent for a smaller set of changes.")
@@ -199,7 +215,7 @@ def _safe_text(value: str) -> str:
     )
 
 
-def _preview_change(change: _Change) -> str:
+def _preview_change(change: _Change, context: int) -> str:
     path = _safe_text(change.path).replace("\n", r"\n").replace("\t", r"\t")
     before, after = change.before, change.after
     lines = [f"diff --git a/{path} b/{path}\n"]
@@ -233,6 +249,7 @@ def _preview_change(change: _Change) -> str:
         new_text.splitlines(keepends=True),
         fromfile=f"a/{path}" if before else "/dev/null",
         tofile=f"b/{path}" if after else "/dev/null",
+        n=context,
     )
     for line in diff:
         lines.append(line if line.endswith("\n") else f"{line}\n\\ No newline at end of file\n")

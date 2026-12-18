@@ -78,7 +78,7 @@ def suggestions(response: str, excluded: set[str]) -> list[Suggestion]:
         ):
             raise ValueError("Invalid memory fields.")
         topic, key, text = (item[field].strip() for field in ("topic", "key", "text"))
-        if topic not in _TOPICS or len(key) > 80 or len(text) > 1200:
+        if topic not in _TOPICS or len(key) > 80 or "**" in key or len(text) > 1200:
             raise ValueError("Invalid memory topic or length.")
         if any(
             not value.isprintable() or _TRANSIENT.search(value) or redact(value) != value
