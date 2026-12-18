@@ -27,6 +27,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.context import PreparedRequest, prepare_request
 from coding_agent.context.limits import ModelLimits
+from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
@@ -113,6 +114,7 @@ class AgentSession:
         sandbox_activity: Callable[[str, str], None] | None = None,
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
+        self._private = False
         self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
@@ -259,7 +261,7 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
-        self._trace(lambda telemetry: telemetry.start_turn(prompt))
+        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         try:
@@ -374,13 +376,14 @@ class AgentSession:
     def _record(
         self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]], *, tool_call_id: str | None = None,
     ) -> None:
+        if self._observe is None and self._telemetry is None:
+            return
+        payload = data() if callable(data) else data
+        if self._private and kind != "session_close":
+            payload = private_event(kind, payload)
         if self._observe is not None:
-            if callable(data):
-                data = data()
-            self._observe(kind, data)
-        self._trace(lambda telemetry: telemetry.observe(
-            kind, data() if callable(data) else data, tool_call_id=tool_call_id,
-        ))
+            self._observe(kind, payload)
+        self._trace(lambda telemetry: telemetry.observe(kind, payload, tool_call_id=tool_call_id))
 
     def _emit(self, event: dict[str, Any]) -> None:
         self._record("output", {"event": event})

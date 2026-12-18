@@ -14,6 +14,7 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession
+from coding_agent.context.privacy import private_event
 from coding_agent.recording import load_recording
 from coding_agent.tools import workspace_tool_definitions
 
@@ -148,6 +149,8 @@ class _Cursor:
             return
         expected = event["data"]
         try:
+            if expected.get("private"):
+                data = private_event(kind, data)
             if kind == "model_request":
                 expected, data = _request_data(expected), _request_data(data)
             elif kind == "output":

@@ -71,6 +71,29 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
             tool_call_id="edit-1",
         )]))
 
+
+    async def test_private_interactions_replay_without_preview_or_model_payloads(self):
+        from unittest.mock import Mock
+
+        trace = Mock()
+        self.session._telemetry = trace
+        self.session._private = True
+        sentinel = "unique-private-project-detail"
+        await self.session.handle({"type": "prompt", "text": sentinel})
+        self.model.responses.put_nowait(ModelResponse(parts=[ToolCallPart(
+            "edit", {"path": "note.txt", "old_text": "Original", "new_text": sentinel},
+            tool_call_id="edit-1",
+        )], provider_details={"text": sentinel}))
+        approval = await self._wait_for("approval_required")
+        self.assertIn(sentinel, approval["details"])
+        await self.session.handle({"type": "approval", "approval_id": approval["approval_id"], "approved": False})
+        self.model.responses.put_nowait(ModelResponse(parts=[TextPart(sentinel)]))
+        await self._wait_for("status", phase="idle")
+        events = await self._events()
+        self.assertNotIn(sentinel, self.recording.path.read_text())
+        self.assertNotIn(sentinel, str(trace.mock_calls))
+        await replay(events)
+
     async def test_denial_replays_without_workspace_and_model(self) -> None:
         await self.session.handle({"type": "prompt", "text": "Edit the fixture. " * 500})
         self._propose_edit()
