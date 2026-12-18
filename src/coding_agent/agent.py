@@ -27,16 +27,11 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.context import PreparedRequest, prepare_request
 from coding_agent.context.limits import ModelLimits
+from coding_agent.context.maintenance import ModelClient, generate, transcript
 from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
-
-
-class ModelClient(Protocol):
-    async def request(
-        self, messages: list[ModelMessage], tools: list[ToolDefinition]
-    ) -> ModelResponse: ...
 
 
 class PreparedTool(Protocol):
@@ -140,6 +135,7 @@ class AgentSession:
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._closed = False
         self._command: str | None = None
+        self._history_change: str | None = None
 
     def _prepare(self) -> PreparedRequest:
         tools = self._tools.definitions
@@ -216,7 +212,7 @@ class AgentSession:
         if name == "context":
             self.show_context()
             return
-        if not self._project or name not in ("skills", "memory", "exit") or not isinstance(argument, str):
+        if not self._project or name not in ("skills", "memory", "exit", "clear") or not isinstance(argument, str):
             self._send({"type": "error", "message": "Unknown command."})
             return
         if self._task is not None:
@@ -234,6 +230,10 @@ class AgentSession:
                 self._private |= project.private
                 self._message("assistant", result)
                 return
+            if name == "clear":
+                self._status("model")
+                if not await self._extract(clearing=True):
+                    return
             if name == "memory" and argument != "review":
                 self._message("assistant", project.memory.inspect())
             if project.memory.pending_count:
@@ -246,6 +246,12 @@ class AgentSession:
                     return
             elif name == "memory" and argument == "review":
                 self._message("assistant", "No pending memory suggestions.")
+            if name == "clear":
+                project.skills.clear()
+                project.reload()
+                self._private = project.private
+                self._replace_history(self._history[:1], "clear")
+                self._send({"type": "cleared"})
             if name == "exit":
                 self._send({"type": "exit_ready"})
         except ValueError as error:
@@ -258,6 +264,47 @@ class AgentSession:
             if not self._closed:
                 self.show_context()
                 self._send({"type": "status", "phase": "idle"})
+
+    def _replace_history(self, history: list[ModelMessage], reason: str) -> None:
+        self._history = history
+        self._history_change = reason
+        if self._meter:
+            self._meter.reset()
+
+    def _record_request(self, tools: list[ToolDefinition]) -> None:
+        # Workspace sections are reapplied at runtime and excluded from the tape.
+        def payload() -> dict[str, Any]:
+            data = serialize_model_request(self._history, tools)
+            if self._history_change:
+                data["history_change"] = self._history_change
+            return data
+
+        self._record("model_request", payload)
+        self._history_change = None
+
+    async def _extract(self, *, clearing: bool) -> bool:
+        if not self._project or not self._meter or len(self._history) < 2:
+            return True
+        source = transcript(self._history, self._meter, memory=True)
+        if not source:
+            return True
+        while True:
+            try:
+                await self._project.memory.extract(source, lambda prompt: generate(self._model, self._meter, prompt))
+                self._update_pending()
+                return True
+            except ValueError:
+                if not clearing:
+                    self._send({"type": "warning", "message": "No new memories could be extracted. "
+                                "Existing suggestions are still available."})
+                    return True
+                decision = await self._decide_memory(
+                    "retry_extraction", "Could not extract new project memories. Retry, skip extraction "
+                    "and review existing suggestions, or cancel to keep the conversation.",
+                )
+                if decision != "approved":
+                    return decision == "denied"
+                self._status("model")
 
     async def _decide_memory(self, name: str, details: str) -> ApprovalDecision:
         return await self._request_approval(name, details, tool_call_id=uuid4().hex)
@@ -362,7 +409,7 @@ class AgentSession:
                 if self._meter:
                     self._send(self._meter.snapshot(request))
                 messages, tools = request.messages, request.tools
-                self._record("model_request", lambda: serialize_model_request(self._history, tools))
+                self._record_request(tools)
                 try:
                     response = await self._model.request(messages, tools)
                 except (Exception, asyncio.CancelledError) as error:

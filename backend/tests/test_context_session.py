@@ -18,7 +18,7 @@ def answer(text):
     return ModelResponse([TextPart(text)])
 
 
-class ContextSessionTests(unittest.IsolatedAsyncioTestCase):
+class SessionCase(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.events = []
@@ -41,6 +41,17 @@ class ContextSessionTests(unittest.IsolatedAsyncioTestCase):
         if self.session._task:
             await asyncio.wait_for(self.session._task, 2)
 
+    async def decision(self, name, approved=False, cancelled=False):
+        async with asyncio.timeout(2):
+            while not self.session._approval or self.session._approval[1].done():
+                await asyncio.sleep(0)
+        approval = next(event for event in reversed(self.events) if event["type"] == "approval_required")
+        self.assertEqual(approval["name"], name)
+        await self.session.handle({"type": "approval", "approval_id": approval["approval_id"],
+                                   "approved": approved, "cancelled": cancelled})
+
+
+class ContextSessionTests(SessionCase):
     async def test_commands_and_index_are_scoped_to_selected_project(self):
         (self.root / "AGENTS.md").write_text("parent rule")
         self.root /= "child"
@@ -92,15 +103,6 @@ class ContextSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("lookup_skills", [tool.name for tool in second.args[1]])
         await self.session.close()
         await replay(self.tape)
-
-    async def decision(self, name, approved=False, cancelled=False):
-        async with asyncio.timeout(2):
-            while not self.session._approval or self.session._approval[1].done():
-                await asyncio.sleep(0)
-        approval = next(event for event in reversed(self.events) if event["type"] == "approval_required")
-        self.assertEqual(approval["name"], name)
-        await self.session.handle({"type": "approval", "approval_id": approval["approval_id"],
-                                   "approved": approved, "cancelled": cancelled})
 
     async def test_memory_review_is_separate_from_sandbox_changes_and_exit_is_cancellable(self):
         patch = AsyncMock()
