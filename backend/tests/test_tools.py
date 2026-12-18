@@ -168,13 +168,28 @@ class WorkspaceToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertLess(len(result), 33000)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash is required")
+    async def test_bash_exposes_bounded_streams_and_status(self) -> None:
+        cmd = "printf '%090000dout' 0; printf '%090000derr' 0 >&2; exit 7"
+        result = await (await self.tools.prepare("bash", {"command": cmd})).execute()
+        self.assertEqual(result.exit_code, 7)
+        self.assertFalse(result.timed_out)
+        self.assertTrue(result.truncated)
+        self.assertGreaterEqual(result.duration_ms, 0)
+        for stream, suffix in [(result.stdout, "out"), (result.stderr, "err")]:
+            self.assertLessEqual(len(stream), 32768)
+            self.assertTrue(stream.endswith(suffix))
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash is required")
     async def test_bash_output_limit_and_timeout(self) -> None:
         large = await self.tools.prepare("bash", {"command": "printf '%040000d' 0"})
         output = await large.execute()
         self.assertIn("[Output truncated]", output)
         self.assertLess(len(output), 33000)
         timed = await self.tools.prepare("bash", {"command": "sleep 5", "timeout_seconds": 1})
-        self.assertEqual(await timed.execute(), "Timed out after 1s")
+        result = await timed.execute()
+        self.assertEqual(result, "Timed out after 1s")
+        self.assertTrue(result.timed_out)
+        self.assertNotEqual(result.exit_code, 0)
 
     async def test_invalid_arguments_do_not_echo_raw_input(self) -> None:
         for name, args in (("unknown", {}), ("read", {"path": "sample", "line_count": "invalid"})):

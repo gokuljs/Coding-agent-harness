@@ -14,6 +14,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
+from time import monotonic_ns
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -120,10 +121,31 @@ class _FileSnapshot:
 
 @dataclass(frozen=True)
 class _ProcessOutput:
-    text: str
-    exit_code: int
+    stdout: str
+    exit_code: int | None
     truncated: bool
     timed_out: bool
+    stderr: str = ""
+    duration_ms: int = 0
+
+    @property
+    def text(self) -> str:
+        return self.stdout + self.stderr
+
+
+class CommandResult(str):
+    """Keep the tool's text contract while exposing process facts to the harness."""
+
+    def __new__(cls, text: str, output: _ProcessOutput, changes: list[dict] | None = None):
+        result = super().__new__(cls, text)
+        result.stdout = output.stdout
+        result.stderr = output.stderr
+        result.exit_code = output.exit_code
+        result.duration_ms = output.duration_ms
+        result.truncated = output.truncated
+        result.timed_out = output.timed_out
+        result.changes = changes or []
+        return result
 
 
 class _ProcessRunner(Protocol):
@@ -306,7 +328,7 @@ class WorkspaceTools:
             )
             status = f"Timed out after {args.timeout_seconds}s" if output.timed_out else f"Exit code {output.exit_code}"
             suffix = "\n[Output truncated]" if output.truncated else ""
-            return f"{status}\n{output.text}{suffix}".rstrip()
+            return CommandResult(f"{status}\n{output.text}{suffix}".rstrip(), output)
 
         return PreparedTool(preview, bash)
 
@@ -464,37 +486,46 @@ async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool 
         "VIRTUAL_ENV", "CARGO_HOME", "RUSTUP_HOME", "GOROOT", "GOPATH", "JAVA_HOME", "SDKROOT",
     )
     env = {name: os.environ[name] for name in allowed_environment if name in os.environ}
+    started = monotonic_ns()
     process = await asyncio.create_subprocess_exec(
         *argv,
         cwd=cwd,
         env=env,
         stdin=asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.STDOUT,
+        stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
     )
-    assert process.stdout is not None
-    data = bytearray()
+    assert process.stdout is not None and process.stderr is not None
     truncated = False
+
+    async def drain(stream: asyncio.StreamReader, data: bytearray) -> None:
+        nonlocal truncated
+        while chunk := await stream.read(8192):
+            if _capture(data, chunk, prefix_only=stop_on_limit) and not truncated:
+                truncated = True
+                if stop_on_limit:
+                    _kill_group(process.pid)
+
+    stdout, stderr = bytearray(), bytearray()
+    readers = [asyncio.create_task(drain(process.stdout, stdout)),
+               asyncio.create_task(drain(process.stderr, stderr))]
     timed_out = False
-    finished = False
     try:
         async with asyncio.timeout(timeout):
-            while chunk := await process.stdout.read(8192):
-                if _capture(data, chunk, prefix_only=stop_on_limit) and not truncated:
-                    truncated = True
-                    if stop_on_limit:
-                        _kill_group(process.pid)
             await process.wait()
-            finished = True
+            await asyncio.gather(*readers)
     except TimeoutError:
         timed_out = True
     finally:
-        if not finished:
+        if process.returncode is None or timed_out or any(not r.done() or r.cancelled() for r in readers):
             _kill_group(process.pid)
             with suppress(TimeoutError):
-                await asyncio.wait_for(process.communicate(), timeout=1)
-    return _ProcessOutput(data.decode("utf-8", errors="replace"), process.returncode or 0, truncated, timed_out)
+                await asyncio.wait_for(asyncio.gather(process.wait(), *readers, return_exceptions=True), 1)
+    return _ProcessOutput(
+        stdout.decode("utf-8", errors="replace"), process.returncode, truncated, timed_out,
+        stderr.decode("utf-8", errors="replace"), (monotonic_ns() - started) // 1_000_000,
+    )
 
 
 def _kill_group(pid: int) -> None:
