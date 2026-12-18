@@ -61,3 +61,34 @@ class TrimTests(SessionCase):
         self.assertIn("Trimmed older tool output", str(self.events))
         await self.session.close()
         await replay(self.tape)
+
+
+class SummaryTests(SessionCase):
+    def test_invalid_or_incomplete_summary_is_rejected(self):
+        from coding_agent.context.compaction import parse_summary
+
+        for result in ("", "{}", "[]", '{"objective":"continue"}', SUMMARY.replace('"fix bug"', '""')):
+            with self.assertRaises(ValueError):
+                parse_summary(result)
+
+    def test_large_result_is_shortened_without_losing_latest_user_or_call(self):
+        from coding_agent.context.compaction import parse_summary, summary_candidates
+
+        self.start()
+        user = ModelRequest.user_text_prompt("Skip the deploy")
+        call = ModelResponse([ToolCallPart("read", {}, "id")])
+        result = ModelRequest([ToolReturnPart("read", "x" * 10000, "id")])
+        history = [*self.session._history, user, call, result]
+        candidate = list(summary_candidates(history, parse_summary(SUMMARY)))[-1]
+        self.assertIs(candidate[-3], user)
+        self.assertIs(candidate[-2], call)
+        self.assertEqual(candidate[-1].parts[0].tool_call_id, "id")
+        self.assertLess(len(candidate[-1].parts[0].content), 1100)
+        self.assertEqual(len(result.parts[0].content), 10000)
+
+
+SUMMARY = (
+    '{"objective":"fix bug","user_corrections":[],"completed_work":["checked files"],'
+    '"changed_files":[],"decisions":[],"open_tasks":["test"],"failures":[],'
+    '"verification":["passed"],"next_steps":["finish"]}'
+)
