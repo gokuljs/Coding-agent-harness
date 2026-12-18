@@ -50,6 +50,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
   const connection = useRef<WorkerConnection>(null)
+  const awaitingContext = useRef(false)
   const reviewActionSent = useRef<string | null>(null)
   const pressedChoice = useRef<boolean | null>(null)
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
@@ -77,6 +78,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     setEntries((current) => [...current, { type: "message", label, text, color }])
   }
 
+  function showContext(snapshot: ContextUsage) {
+    addEntry(`Context usage · ${snapshot.model}`, contextDetails(snapshot), colors.accent)
+  }
+
   useEffect(() => {
     let active = true
 
@@ -98,6 +103,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "context":
           setContext(event)
+          if (awaitingContext.current) {
+            awaitingContext.current = false
+            showContext(event)
+          }
           break
         case "message":
           if (event.role === "user") addEntry("You", event.text, colors.accent)
@@ -208,10 +217,14 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     try {
       const request = parseSubmission(draft)
       if (!request) return
-      if (request.type === "command" && request.name === "context" && context) {
-        input.setText("")
-        addEntry("Context usage", contextDetails(context), colors.accent)
-        return
+      const requestsContext = request.type === "command" && request.name === "context"
+      if (requestsContext) {
+        if (context) {
+          input.setText("")
+          showContext(context)
+          return
+        }
+        awaitingContext.current = true
       }
       const superseding = request.type === "steer" && approval && reviewActionSent.current !== approval.approval_id
         ? approval.approval_id
@@ -219,6 +232,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       if (superseding) markReviewAction(superseding, "Sending steering…")
       input.setText("")
       void worker.send(request).catch((error: unknown) => {
+        if (requestsContext) awaitingContext.current = false
         if (superseding) undoReviewAction(superseding)
         if (!input.isDestroyed && !input.plainText) input.setText(draft)
         addEntry("Message could not be sent", errorText(error), colors.error)

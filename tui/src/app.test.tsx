@@ -10,25 +10,33 @@ const context = {
   estimated: true, breakdown: { system: 200, conversation: 7000 },
 } as const
 
-test("/context explains the current snapshot without sending a prompt or moving focus", async () => {
-  const { terminal, emit, sent } = await renderApp(88, 32)
+test("/context fits all six categories without sending a prompt or moving focus", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
   try {
     act(() => {
       emit({ type: "status", phase: "idle" })
-      emit(context)
+      emit({
+        ...context,
+        breakdown: { instructions: 200, memory: 50, skills: 100, tools: 150, conversation: 6200, tool_results: 500 },
+      })
     })
     await terminal.waitForFrame((frame) => frame.includes("60%"))
     await terminal.mockInput.typeText("/context")
     act(() => terminal.mockInput.pressEnter())
-    const frame = await terminal.waitForFrame((frame) => frame.includes("Context usage"))
+    const frame = await terminal.waitForFrame((frame) => frame.includes("9,600"))
+    expect(frame).toContain("Context usage")
     expect(frame).toContain("example")
     expect(frame).toContain("Estimated")
     expect(frame).toMatch(/Context window +16,000/u)
     expect(frame).toMatch(/Reply reserve +4,000/u)
     expect(frame).toMatch(/Input budget +12,000/u)
     expect(frame).toMatch(/Remaining +4,800/u)
-    expect(frame).toMatch(/System +200/u)
-    expect(frame).toMatch(/Conversation +7,000/u)
+    expect(frame).toMatch(/Instructions +200/u)
+    expect(frame).toMatch(/Memory +50/u)
+    expect(frame).toMatch(/Skills +100/u)
+    expect(frame).toMatch(/Tool definitions +150/u)
+    expect(frame).toMatch(/Conversation +6,200/u)
+    expect(frame).toMatch(/Tool results +500/u)
     expect(frame).toContain("60%")
     expect(frame).toContain("80%")
     expect(frame).toContain("9,600")
@@ -52,8 +60,6 @@ test("/context forwards to the worker before the first snapshot and avoids unkno
     expect(sent).toEqual([{ type: "command", name: "context" }])
     act(() => emit({ ...context, input_limit: null, capacity: null }))
     await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
-    await terminal.mockInput.typeText("/context")
-    act(() => terminal.mockInput.pressEnter())
     const frame = await terminal.waitForFrame((frame) => frame.includes("Context usage"))
     expect(frame).not.toContain("%")
     expect(frame).toContain("7,200")
