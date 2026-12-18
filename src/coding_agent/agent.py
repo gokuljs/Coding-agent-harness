@@ -120,7 +120,8 @@ class AgentSession:
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
         self._project = project
-        self._private = bool(project and project.private)
+        self._private_tools = any(t.name == "codebase_status" for t in tools.definitions)
+        self._private = self._private_tools or bool(project and project.private)
         self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
@@ -268,7 +269,7 @@ class AgentSession:
             if name == "clear":
                 project.skills.clear()
                 project.reload()
-                self._private = project.private
+                self._private = self._private_tools or project.private
                 self._replace_history(self._history[:1], "clear")
                 self._send({"type": "cleared"})
             if name == "exit":

@@ -208,6 +208,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 tools = MicroVMTools.configured(args.workspace, settings, activity=_sandbox_activity)
             else:
                 tools = WorkspaceTools(args.workspace)
+                if os.environ.get("CIPHER_SOCRATICODE_ROOT"):
+                    # A checkout's .env must never choose an executable.
+                    from coding_agent.socraticode import configure
+
+                    tools = configure(tools, os.environ)
         except OSError:
             _error("Choose an existing workspace directory.")
             return 1

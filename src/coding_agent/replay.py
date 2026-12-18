@@ -270,6 +270,10 @@ async def replay(events: list[dict[str, Any]]) -> None:
     definitions = workspace_tool_definitions()
     first = next((e["data"] for e in events if e["kind"] == "model_request"), {})
     names = {t.get("name") for t in first.get("tools", [])}
+    if "codebase_status" in names:
+        from coding_agent.socraticode import definitions as search_definitions
+
+        definitions.extend(tool for tool in search_definitions() if tool.name in names)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     session = AgentSession(
         _ReplayModel(cursor), _ReplayTools(cursor, definitions), lambda _: None, observe=cursor.observe
