@@ -1,7 +1,7 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { contextMeter } from "./context"
+import { contextDetails, contextMeter } from "./context"
 import { parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
@@ -187,6 +187,11 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     try {
       const request = parseSubmission(draft)
       if (!request) return
+      if (request.type === "command" && request.name === "context" && context) {
+        input.setText("")
+        addEntry("Context usage", contextDetails(context), colors.accent)
+        return
+      }
       const superseding = request.type === "steer" && approval && reviewActionSent.current !== approval.approval_id
         ? approval.approval_id
         : null

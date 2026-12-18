@@ -10,6 +10,60 @@ const context = {
   estimated: true, breakdown: { system: 200, conversation: 7000 },
 } as const
 
+test("/context explains the current snapshot without sending a prompt or moving focus", async () => {
+  const { terminal, emit, sent } = await renderApp(88, 32)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(context)
+    })
+    await terminal.waitForFrame((frame) => frame.includes("60%"))
+    await terminal.mockInput.typeText("/context")
+    act(() => terminal.mockInput.pressEnter())
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Context usage"))
+    expect(frame).toContain("example")
+    expect(frame).toContain("Estimated")
+    expect(frame).toMatch(/Context window +16,000/u)
+    expect(frame).toMatch(/Reply reserve +4,000/u)
+    expect(frame).toMatch(/Input budget +12,000/u)
+    expect(frame).toMatch(/Remaining +4,800/u)
+    expect(frame).toMatch(/System +200/u)
+    expect(frame).toMatch(/Conversation +7,000/u)
+    expect(frame).toContain("60%")
+    expect(frame).toContain("80%")
+    expect(frame).toContain("9,600")
+    expect(sent).toEqual([])
+    await terminal.mockInput.typeText("continue")
+    terminal.mockInput.pressEnter()
+    expect(sent).toEqual([{ type: "prompt", text: "continue" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("/context forwards to the worker before the first snapshot and avoids unknown percentages", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/context")
+    terminal.mockInput.pressEnter()
+    expect(sent).toEqual([{ type: "command", name: "context" }])
+    act(() => emit({ ...context, input_limit: null, capacity: null }))
+    await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
+    await terminal.mockInput.typeText("/context")
+    act(() => terminal.mockInput.pressEnter())
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Context usage"))
+    expect(frame).not.toContain("%")
+    expect(frame).toContain("7,200")
+    expect(sent).toHaveLength(1)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("the meter uses available input and stays visible during a narrow approval", async () => {
   const { terminal, emit } = await renderApp()
   try {

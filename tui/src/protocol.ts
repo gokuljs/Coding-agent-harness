@@ -1,4 +1,5 @@
 export type WorkerRequest =
+  | { type: "command"; name: "context" }
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean }
   | { type: "apply_patch" }
@@ -155,6 +156,7 @@ function boundText(text: string, limit: number, suffix: string): string {
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
+  if (draft === "/context") return { type: "command", name: "context" }
   if (draft === "/apply") return { type: "apply_patch" }
   const steering = /^\/steer(?:\s+|$)/u.exec(draft)
   if (!steering) return { type: "prompt", text: draft }
