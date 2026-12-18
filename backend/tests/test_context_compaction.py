@@ -33,3 +33,31 @@ class TrimTests(SessionCase):
         await self.send(type="prompt", text="continue")
         await self.session.close()
         await replay(self.tape)
+
+    def test_thresholds_use_available_input_exactly(self):
+        from coding_agent.context.compaction import threshold
+
+        self.assertIsNone(threshold(7199, 12000))
+        self.assertEqual(threshold(7200, 12000), "microcompact")
+        self.assertEqual(threshold(9599, 12000), "microcompact")
+        self.assertEqual(threshold(9600, 12000), "compact")
+        self.assertIsNone(threshold(100000, None))
+
+    async def test_trim_after_tools_without_an_extra_model_call(self):
+        from pydantic_ai.usage import RequestUsage
+        from coding_agent.context.limits import ModelLimits
+
+        self.limits = ModelLimits("test", 16000, 4000)
+        (self.root / "source").write_text("hello" * 300)
+        self.start(ModelResponse(
+            [ToolCallPart("read", {"path": "source"}) for _ in range(2)],
+            usage=RequestUsage(input_tokens=6600, output_tokens=50),
+        ), answer("done"))
+        await self.send(type="prompt", text="Read twice")
+        self.assertEqual(self.model.request.await_count, 2)
+        pair = self.model.request.await_args.args[0][-1].parts
+        self.assertIn("Identical", pair[0].content)
+        self.assertIn("hello", pair[1].content)
+        self.assertIn("Trimmed older tool output", str(self.events))
+        await self.session.close()
+        await replay(self.tape)

@@ -35,3 +35,12 @@ def trim_results(history: list[ModelMessage]) -> list[ModelMessage]:
         if any(a is not b for a, b in zip(parts, message.parts)):
             updated[index] = replace(message, parts=parts)
     return updated
+
+
+def threshold(used: int, limit: int | None) -> str | None:
+    if limit is not None:
+        if used * 100 >= limit * 80:
+            return "compact"
+        if used * 100 >= limit * 60:
+            return "microcompact"
+    return None

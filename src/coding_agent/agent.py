@@ -26,7 +26,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.context import PreparedRequest, prepare_request
-from coding_agent.context.compaction import trim_results
+from coding_agent.context.compaction import threshold, trim_results
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.maintenance import ModelClient, generate, transcript
 from coding_agent.context.privacy import PRIVATE, private_event
@@ -137,6 +137,7 @@ class AgentSession:
         self._closed = False
         self._command: str | None = None
         self._history_change: str | None = None
+        self._fresh_results = False
 
     def _prepare(self) -> PreparedRequest:
         tools = self._tools.definitions
@@ -271,6 +272,7 @@ class AgentSession:
                 self._send({"type": "status", "phase": "idle"})
 
     def _trim(self) -> bool:
+        self._fresh_results = False
         trimmed = trim_results(self._history)
         if all(a is b for a, b in zip(self._history, trimmed)):
             return False
@@ -281,6 +283,7 @@ class AgentSession:
     def _replace_history(self, history: list[ModelMessage], reason: str) -> None:
         self._history = history
         self._history_change = reason
+        self._fresh_results = False
         if self._meter:
             self._meter.reset()
 
@@ -416,6 +419,10 @@ class AgentSession:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
+            if self._meter and self._fresh_results:
+                usage = self._meter.snapshot(self._prepare())
+                if threshold(usage["used"], usage["input_limit"]) == "microcompact":
+                    self._trim()
             self._status("model")
             with self._stage("model"):
                 request = self._prepare()
@@ -665,6 +672,7 @@ class AgentSession:
 
     def _record_tool_results(self, results: list[ToolReturnPart]) -> None:
         if results:
+            self._fresh_results = True
             self._history.append(ModelRequest(parts=[*results]))
             self.show_context()
 
