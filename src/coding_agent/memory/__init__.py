@@ -60,8 +60,11 @@ class ProjectMemory:
     async def review(self, decide: Callable[[str, str], Awaitable[str]]) -> bool:
         """Review each item separately. Interruptions leave the unfinished queue intact."""
         saved = discarded = 0
+        outcomes: list[str] = []
         while self._pending:
             item = next(iter(self._pending.values()))
+            key = item.key if len(item.key) <= 40 else item.key[:39] + "…"
+            label = f"{item.topic} / {key}"
             patch = self._proposal(item)
             if patch is not None:
                 if patch.empty:
@@ -77,11 +80,15 @@ class ProjectMemory:
                         patch = None
                     else:
                         saved += 1
+                        outcomes.append(f"Saved {label}")
             if patch is None:
                 decision = await decide(
                     "retry_save",
-                    "Could not save the memory safely. Check .cipher/memory/ for changes. "
-                    "Retry to review a fresh diff, discard this suggestion or cancel to keep it pending.",
+                    "\n".join([
+                        f"Could not save {label} safely. Check .cipher/memory/ for changes.",
+                        *outcomes,
+                        "Retry to review a fresh diff, discard this suggestion or cancel to keep it pending.",
+                    ]),
                 )
                 if self._pending.get(item.identity) is not item:
                     break
@@ -91,6 +98,7 @@ class ProjectMemory:
                 break
             if decision == "denied":
                 discarded += 1
+                outcomes.append(f"Discarded {label}")
             del self._pending[item.identity]
         self.last_review = f"Saved {saved} · Discarded {discarded} · Pending {self.pending_count}"
         return not self._pending

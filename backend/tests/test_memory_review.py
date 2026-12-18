@@ -99,7 +99,7 @@ class MemoryReviewTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_topic_write_rolls_back_and_retry_only_reviews_unsaved_item(self) -> None:
         detail = "Run make verify with these arguments " + "--check " * 40
-        await self.queue(build="make build", verify=detail)
+        await self.queue(build="make build", outdated="old command", verify=detail)
         replace = os.replace
 
         def fail_topic(source, target, **kwargs):
@@ -107,11 +107,16 @@ class MemoryReviewTests(unittest.IsolatedAsyncioTestCase):
                 raise OSError("private-failure-details")
             return replace(source, target, **kwargs)
 
-        decide = AsyncMock(side_effect=["approved", "approved", "cancelled"])
+        decide = AsyncMock(side_effect=["approved", "denied", "approved", "cancelled"])
         with patch("coding_agent.microvm_patch.os.replace", side_effect=fail_topic):
             self.assertFalse(await self.memory.review(decide))
         self.assertEqual(decide.await_args.args[0], "retry_save")
-        self.assertNotIn("private-failure-details", decide.await_args.args[1])
+        details = decide.await_args.args[1]
+        self.assertIn("Saved commands / build", details)
+        self.assertIn("Discarded commands / outdated", details)
+        self.assertIn("Could not save commands / verify", details)
+        self.assertNotIn("private-failure-details", details)
+        self.assertNotIn(detail.strip(), details)
         self.assertEqual(self.memory.pending_count, 1)
         self.assertIn("make build", self.index.read_text())
         self.assertNotIn("commands.md", self.index.read_text())
