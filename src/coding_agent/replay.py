@@ -14,6 +14,9 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession
+from coding_agent.context.privacy import private_event
+from coding_agent.context.project import PROJECT_TOOLS
+from coding_agent.context.recovery import RecordedOverflow
 from coding_agent.recording import load_recording
 from coding_agent.tools import workspace_tool_definitions
 
@@ -78,6 +81,7 @@ class _Cursor:
     def __init__(self, events: list[dict[str, Any]]) -> None:
         self.events = events
         self.position = 0
+        self.session: AgentSession
         self.changed = asyncio.Event()
         self.failure: ReplayDivergence | None = None
         self.approval_ids: dict[str, str] = {}
@@ -148,7 +152,24 @@ class _Cursor:
             return
         expected = event["data"]
         try:
+            if expected.get("private"):
+                data = private_event(kind, data)
             if kind == "model_request":
+                if change := expected.get("history_change"):
+                    # Context commands never run offline. Resume from the recorded
+                    # conversation boundary, then compare every subsequent request.
+                    if change not in ("clear", "microcompact", "compact", "recovery"):
+                        raise ValueError("Invalid history change.")
+                    if change == "clear":
+                        data["messages"] = [data["messages"][0], data["messages"][-1]]
+                        self.session._history = [self.session._history[0], self.session._history[-1]]
+                    else:
+                        # A private checkpoint contains a placeholder for the system
+                        # prompt. It must never become the next conversation's system.
+                        restored = ModelMessagesTypeAdapter.validate_python(expected["messages"][1:])
+                        self.session._history = [self.session._history[0], *restored]
+                        data["messages"] = [data["messages"][0], *expected["messages"][1:]]
+                    data["history_change"] = change
                 expected, data = _request_data(expected), _request_data(data)
             elif kind == "output":
                 expected, data = self._output_data(expected, data)
@@ -188,6 +209,8 @@ class _Cursor:
             elif kind == failure:
                 error = event["data"].get("type")
                 message = event["data"].get("message", "")
+                if error == "ContextOverflow" and isinstance(event["data"].get("retry"), bool):
+                    raise RecordedOverflow(event["data"]["retry"])
                 if error == "CancelledError":
                     raise asyncio.CancelledError
                 if isinstance(error, str) and error.isidentifier() and isinstance(message, str):
@@ -247,9 +270,25 @@ class _ReplayTools:
 async def replay(events: list[dict[str, Any]]) -> None:
     """Verify all recorded steps by driving the current agent loop offline."""
     cursor = _Cursor(events)
-    session = AgentSession(
-        _ReplayModel(cursor), _ReplayTools(cursor, workspace_tool_definitions()), lambda _: None, observe=cursor.observe
+    definitions = workspace_tool_definitions()
+    first = next((e["data"] for e in events if e["kind"] == "model_request"), {})
+    names = {t.get("name") for t in first.get("tools", [])}
+    if "codebase_status" in names:
+        from coding_agent.socraticode import definitions as search_definitions
+
+        definitions.extend(tool for tool in search_definitions() if tool.name in names)
+    definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
+    class ReplaySession(AgentSession):
+        async def _before_request(self) -> None:
+            # A real summary can take time. Accept steering and queued prompts
+            # recorded during that pause before advancing to the next model call.
+            while not cursor.failure and cursor.next and cursor.next["kind"] in _REPLAY_INPUTS:
+                await cursor.changed.wait()
+
+    session = ReplaySession(
+        _ReplayModel(cursor), _ReplayTools(cursor, definitions), lambda _: None, observe=cursor.observe
     )
+    cursor.session = session
     closed = False
     try:
         while not cursor.failure:

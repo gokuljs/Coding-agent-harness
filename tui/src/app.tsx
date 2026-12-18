@@ -1,25 +1,28 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { parseSubmission, type Approval, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
+import { contextDetails, contextMeter } from "./context"
+import { colors, visibleText } from "./display"
+import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
-
-const colors = {
-  background: "#10151b",
-  panel: "#171f28",
-  edge: "#344251",
-  text: "#edf2f7",
-  muted: "#aab7c4",
-  accent: "#80d5cb",
-  attention: "#f4ce85",
-  error: "#ff9f99",
-}
 
 const phaseLabels: Record<Phase, string> = {
   idle: "Ready",
   model: "Model running",
   tool: "Running tool",
   approval: "Approval needed",
+}
+
+const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ")
+const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
+
+function memoryReview(name?: string) {
+  switch (name) {
+    case "save_memory": return { title: "Save project memory", no: "Reject", yes: "Save locally" }
+    case "discard_memory": return { title: "Discard suggestions", no: "Keep pending", yes: "Discard" }
+    case "retry_extraction": return { title: "Memory extraction failed", no: "Skip", yes: "Retry" }
+    case "retry_save": return { title: "Memory save failed", no: "Discard unsaved", yes: "Retry" }
+  }
 }
 
 type StageFinish = Pick<Extract<WorkerEvent, { type: "stage_finished" }>, "duration_ms" | "outcome">
@@ -47,20 +50,26 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
   const connection = useRef<WorkerConnection>(null)
+  const awaitingContext = useRef(false)
   const reviewActionSent = useRef<string | null>(null)
   const pressedChoice = useRef<boolean | null>(null)
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
   const [status, setStatus] = useState("Starting worker")
+  const [context, setContext] = useState<ContextUsage | null>(null)
+  const [pending, setPending] = useState(0)
+  const [exitChoice, setExitChoice] = useState<number | null>(null)
+  const choosingExit = exitChoice !== null
   const [executionMode, setExecutionMode] = useState<ExecutionMode | null>(null)
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
+  const memory = memoryReview(approval?.name)
   const [approvalChoice, setApprovalChoice] = useState(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
 
-  const reviewSpace = height - (width < 80 ? 10 : 9)
+  const reviewSpace = height - (width < 80 ? 10 : 9) - (context ? 1 : 0)
   const reviewRows = Math.max(1, Math.min(10, reviewSpace))
   const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
   const activeFocus = surfaces.includes(focus) ? focus : "composer"
@@ -69,12 +78,36 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     setEntries((current) => [...current, { type: "message", label, text, color }])
   }
 
+  function showContext(snapshot: ContextUsage) {
+    addEntry(`Context usage · ${snapshot.model}`, contextDetails(snapshot), colors.accent)
+  }
+
   useEffect(() => {
     let active = true
 
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "memory_pending":
+          setPending(event.count)
+          if (!event.count) setExitChoice(null)
+          break
+        case "exit_ready":
+          onExit()
+          break
+        case "cleared":
+          setEntries([])
+          setPending(0)
+          setExitChoice(null)
+          setFocus("composer")
+          break
+        case "context":
+          setContext(event)
+          if (awaitingContext.current) {
+            awaitingContext.current = false
+            showContext(event)
+          }
+          break
         case "message":
           if (event.role === "user") addEntry("You", event.text, colors.accent)
           else addEntry("Agent", event.text, colors.text)
@@ -111,7 +144,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           reviewActionSent.current = null
           pressedChoice.current = null
           setReviewFeedback(null)
-          setApprovalChoice(false)
+          setApprovalChoice(event.name === "retry_save")
           setApproval(event)
           setStatus("Approval needed")
           break
@@ -134,6 +167,8 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       if (!active) return
       connection.current = null
       setApproval(null)
+      setExitChoice(null)
+      setPending(0)
       setConnected(false)
       setStatus("Worker disconnected")
       const endedAt = performance.now()
@@ -177,17 +212,30 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   function submit() {
     const input = composer.current
     const worker = connection.current
-    if (!input || !worker || !connected) return
+    if (!input || !worker || !connected || choosingExit) return
     const draft = input.plainText
     try {
       const request = parseSubmission(draft)
       if (!request) return
+      const requestsContext = request.type === "command" && request.name === "context"
+      if (requestsContext) {
+        if (context) {
+          input.setText("")
+          showContext(context)
+          return
+        }
+        awaitingContext.current = true
+      } else if (memory || (request.type === "steer" && approval?.name === "apply_patch")) {
+        addEntry("Draft kept", "Finish the review first. Press Tab to select a decision.", colors.attention)
+        return
+      }
       const superseding = request.type === "steer" && approval && reviewActionSent.current !== approval.approval_id
         ? approval.approval_id
         : null
       if (superseding) markReviewAction(superseding, "Sending steering…")
       input.setText("")
       void worker.send(request).catch((error: unknown) => {
+        if (requestsContext) awaitingContext.current = false
         if (superseding) undoReviewAction(superseding)
         if (!input.isDestroyed && !input.plainText) input.setText(draft)
         addEntry("Message could not be sent", errorText(error), colors.error)
@@ -197,12 +245,12 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
   }
 
-  function decide(approved: boolean) {
+  function decide(approved: boolean, cancelled = false) {
     const worker = connection.current
     if (!approval || !worker || reviewActionSent.current === approval.approval_id) return
     const id = approval.approval_id
-    markReviewAction(id, approved ? "Sending approval…" : "Sending denial…")
-    void worker.send({ type: "approval", approval_id: id, approved }).catch((error: unknown) => {
+    markReviewAction(id, memory ? "Sending decision…" : approved ? "Sending approval…" : "Sending denial…")
+    void worker.send({ type: "approval", approval_id: id, approved, ...(cancelled && { cancelled }) }).catch((error: unknown) => {
       undoReviewAction(id)
       addEntry("Approval could not be sent", errorText(error), colors.error)
     })
@@ -213,7 +261,27 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()
       if (selection) renderer.copyToClipboardOSC52(selection)
+      else if (pending > 0 && connected) setExitChoice(0)
       else onExit()
+      return
+    }
+    if (choosingExit) {
+      key.preventDefault()
+      if (key.name === "escape") setExitChoice(null)
+      if (key.name === "up" || key.name === "down" || key.name === "tab") {
+        const step = key.name === "up" || key.shift ? -1 : 1
+        setExitChoice((exitChoice + step + exitChoices.length) % exitChoices.length)
+      }
+      if (key.name === "return" || key.name === "enter") {
+        setExitChoice(null)
+        if (exitChoice === 0) {
+          void connection.current?.send({ type: "command", name: "exit" }).catch((error: unknown) => {
+            addEntry("Could not start memory review", errorText(error), colors.error)
+          })
+        } else if (exitChoice === 1) {
+          onExit()
+        }
+      }
       return
     }
     if (key.name === "pageup" || key.name === "pagedown") {
@@ -230,7 +298,8 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
     if (activeFocus !== "review") return
     if (key.name === "escape") {
-      setFocus("composer")
+      if (memory && !reviewFeedback) decide(false, true)
+      else setFocus("composer")
       return
     }
     if (reviewFeedback) return
@@ -239,23 +308,28 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const composerFocused = connected && activeFocus === "composer"
-  const reviewFocused = activeFocus === "review"
-  const transcriptFocused = activeFocus === "transcript"
+  const composerFocused = !choosingExit && connected && activeFocus === "composer"
+  const reviewFocused = !choosingExit && activeFocus === "review"
+  const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const footer = !connected
     ? "Ctrl+C exit"
     : reviewFocused
       ? reviewFeedback
         ? "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
-        : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
+        : memory
+          ? "←→ select · Enter confirm · Esc cancel · Tab focus · PgUp/PgDn preview · Ctrl+C exit"
+          : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
       : transcriptFocused
         ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-        : executionMode === "microvm"
-          ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
-          : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+        : memory || approval?.name === "apply_patch"
+          ? "Tab review · /context · Ctrl+C copy/exit"
+          : executionMode === "microvm"
+            ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
+            : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
   function reviewButton(approved: boolean) {
     const selected = reviewFocused && approvalChoice === approved
+    const yes = memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once")
     return (
       <text
         fg={selected ? colors.attention : colors.text}
@@ -273,7 +347,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved ? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once") : "Deny  "}
+        {selected ? "▸ " : "  "}{approved ? yes : memory?.no ?? "Deny"}
       </text>
     )
   }
@@ -309,7 +383,17 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </box>
         ))}
       </scrollbox>
-      {approval && (
+      {choosingExit && (
+        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
+          <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
+          {exitChoices.map((label, index) => (
+            <text key={label} fg={index === exitChoice ? colors.accent : colors.text}>
+              {index === exitChoice ? "▸ " : "  "}{label}
+            </text>
+          ))}
+        </box>
+      )}
+      {approval && !choosingExit && (
         <box
           flexShrink={0}
           flexDirection="column"
@@ -318,7 +402,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           border={["top"]}
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
-          <text fg={colors.attention}>{reviewFocused ? "▸ " : ""}Review {approval.name === "apply_patch" ? "sandbox patch" : visibleText(approval.name)}</text>
+          <text fg={colors.attention} truncate>
+            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? "Review sandbox patch" : `Review ${visibleText(approval.name)}`)}
+          </text>
           <scrollbox
             key={approval.approval_id}
             ref={preview}
@@ -329,13 +415,19 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </scrollbox>
           {reviewFeedback
             ? <text fg={colors.muted}>{reviewFeedback}</text>
-            : <box flexDirection="row">
+            : <box flexDirection="row" gap={2}>
                 {reviewButton(false)}
                 {reviewButton(true)}
               </box>}
         </box>
       )}
+      {context && (
+        <text paddingX={1} fg={colors.accent} truncate flexShrink={0}>
+          {contextMeter(context, width - 2)}
+        </text>
+      )}
       <box
+        visible={!choosingExit}
         flexDirection="column"
         flexShrink={0}
         border={["top"]}
@@ -349,7 +441,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           height={height >= 14 && !approval ? 3 : 1}
           textColor={colors.text}
           placeholderColor={colors.muted}
-          placeholder={connected ? "Message cipher" : "Waiting for the worker"}
+          placeholder={connected
+            ? width >= composerHint.length + 2 ? composerHint : "Message cipher · /context /memory /skills"
+            : "Waiting for the worker"}
           onSubmit={submit}
           keyBindings={[
             { name: "return", action: "submit" },
@@ -359,7 +453,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           ]}
         />
       </box>
-      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>{footer}</text>
+      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
+        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : footer}
+      </text>
     </box>
   )
 }
@@ -385,11 +481,4 @@ function StageLine({ stage }: { stage: StageEntry }) {
   const suffix = stage.finished ? outcomeLabels[stage.finished.outcome] : " …"
   const color = stage.finished?.outcome === "failed" ? colors.error : stage.finished ? colors.muted : colors.accent
   return <text fg={color} truncate>{visibleText(stage.label)} · {duration}{suffix}</text>
-}
-
-// Show unprintable bytes from commands and model output as visible escapes.
-function visibleText(text: string): string {
-  return text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/gu, (char) =>
-    `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`,
-  )
 }

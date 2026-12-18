@@ -58,6 +58,33 @@ test("the worker protocol reports only supported execution modes", () => {
   expect(() => parseWorkerEvent('{"type":"execution_mode","mode":"invalid"}')).toThrow("invalid worker event")
 })
 
+test("context snapshots allow unknown limits and reject malformed usage", () => {
+  const snapshot = {
+    type: "context", model: "local", used: 7200, capacity: 16000, reserved: 4000, input_limit: 12000,
+    estimated: false, breakdown: { instructions: 200, conversation: 7000 },
+  } satisfies WorkerEvent
+  const unknown = { ...snapshot, capacity: null, input_limit: null, estimated: true }
+  expect(parseWorkerEvent(JSON.stringify(snapshot))).toEqual(snapshot)
+  expect(parseWorkerEvent(JSON.stringify(unknown))).toEqual(unknown)
+  for (const invalid of [
+    { used: -1 }, { capacity: 0 }, { input_limit: 0 }, { reserved: 1.5 },
+    { estimated: 1 }, { breakdown: [] }, { breakdown: { memory: -2 } },
+  ]) {
+    expect(() => parseWorkerEvent(JSON.stringify({ ...snapshot, ...invalid }))).toThrow()
+  }
+})
+
+test("clearing history requires an explicit worker confirmation", () => {
+  expect(parseWorkerEvent('{"type":"cleared"}')).toEqual({ type: "cleared" })
+  expect(() => parseWorkerEvent('{"type":"clear"}')).toThrow()
+})
+
+test("the worker reports pending memory counts and completed exit reviews", () => {
+  expect(parseWorkerEvent('{"type":"memory_pending","count":0}')).toEqual({ type: "memory_pending", count: 0 })
+  expect(parseWorkerEvent('{"type":"exit_ready"}')).toEqual({ type: "exit_ready" })
+  expect(() => parseWorkerEvent('{"type":"memory_pending","count":-1}')).toThrow()
+})
+
 test("sandbox activity is parsed and bounded without discarding the event", () => {
   const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
   expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
@@ -73,4 +100,17 @@ test("sandbox activity is parsed and bounded without discarding the event", () =
 test("/apply opens patch review without sending a model prompt", () => {
   expect(parseSubmission(" /apply ")).toEqual({ type: "apply_patch" })
   expect(parseSubmission("/apply extra")).toEqual({ type: "prompt", text: "/apply extra" })
+})
+
+test("context, memory, skills and compaction commands stay out of model prompts", () => {
+  for (const name of ["context", "memory", "skills", "clear", "microcompact", "compact"] as const) {
+    expect(parseSubmission(` /${name} `)).toEqual({ type: "command", name })
+  }
+  expect(parseSubmission("/memory review")).toEqual({ type: "command", name: "memory", argument: "review" })
+  expect(parseSubmission("/skills code-review")).toEqual({ type: "command", name: "skills", argument: "code-review" })
+  expect(parseSubmission("$code-review this patch")).toEqual({ type: "prompt", text: "$code-review this patch" })
+  expect(parseSubmission("/skills.txt")).toEqual({ type: "prompt", text: "/skills.txt" })
+  expect(() => parseSubmission("/skills one two")).toThrow("/skills")
+  expect(() => parseSubmission("/clear\nplease wait")).toThrow("/clear")
+  expect(() => parseSubmission("/memory delete")).toThrow("/memory")
 })

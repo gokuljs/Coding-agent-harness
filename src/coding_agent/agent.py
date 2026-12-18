@@ -25,13 +25,21 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
+from coding_agent.context import PreparedRequest, prepare_request
+from coding_agent.context.compaction import (
+    SUMMARY_PROMPT, parse_summary, summary_candidates, threshold, trim_results,
+)
+from coding_agent.context.limits import ModelLimits
+from coding_agent.context.maintenance import ModelClient, generate, transcript
+from coding_agent.context.privacy import PRIVATE, private_event
+from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
+from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
+from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
 
-class ModelClient(Protocol):
-    async def request(
-        self, messages: list[ModelMessage], tools: list[ToolDefinition]
-    ) -> ModelResponse: ...
+class InputLimitExceeded(ValueError):
+    """The next input would exceed the configured model budget."""
 
 
 class PreparedTool(Protocol):
@@ -83,7 +91,7 @@ SYSTEM_PROMPTS = {
 }
 _STEERED = "Skipped because the user steered the run before this tool started."
 ToolOutcome = Literal["success", "failed", "denied", "interrupted"]
-ApprovalDecision = Literal["approved", "denied", "steered", "expired"]
+ApprovalDecision = Literal["approved", "denied", "steered", "expired", "cancelled"]
 StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
 TurnOutcome = Literal["completed", "failed", "interrupted"]
@@ -101,6 +109,8 @@ class AgentSession:
         tools: ToolRegistry,
         emit: Callable[[dict[str, Any]], None],
         *,
+        project: ProjectContext | None = None,
+        limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
         telemetry: AgentTelemetry | None = None,
@@ -109,6 +119,10 @@ class AgentSession:
         sandbox_activity: Callable[[str, str], None] | None = None,
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
+        self._project = project
+        self._private_tools = any(t.name == "codebase_status" for t in tools.definitions)
+        self._private = self._private_tools or bool(project and project.private)
+        self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
         self._send = emit
@@ -129,11 +143,38 @@ class AgentSession:
         self._task: asyncio.Task[None] | None = None
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._closed = False
+        self._command: str | None = None
+        self._notify_pending = False
+        self._history_change: str | None = None
+        self._fresh_results = False
+
+    def _prepare(self, history: list[ModelMessage] | None = None) -> PreparedRequest:
+        history = self._history if history is None else history
+        tools = self._tools.definitions
+        if self._project:
+            return prepare_request(history, [*tools, *PROJECT_TOOLS], sections=self._project.sections())
+        return prepare_request(history, tools)
+
+    def show_context(self, *, startup: bool = False) -> None:
+        if self._meter:
+            self._send(self._meter.snapshot(self._prepare()))
+            if startup and self._meter.limits.input_limit is None:
+                self._send({"type": "warning", "message": (
+                    "Context limit unknown. Use /compact or set CIPHER_CONTEXT_WINDOW. "
+                    "Cipher will try to recover if the provider rejects a long request."
+                )})
 
     async def handle(self, message: dict[str, Any]) -> None:
         if self._closed:
             return
 
+        if message.get("type") == "command":
+            self._start_command(message.get("name"), message.get("argument", ""))
+            return
+        waiting_prompt = self._command == "compact" and message.get("type") == "prompt"
+        if self._command and message.get("type") != "approval" and not waiting_prompt:
+            self._send({"type": "error", "message": "Finish the current command before sending a message."})
+            return
         self._record("input", {"message": message})
         kind = message.get("type")
         if kind == "approval":
@@ -180,6 +221,180 @@ class AgentSession:
                 {"type": "queued", "kind": "prompt", "count": len(self._prompts), "text": text}
             )
 
+    def _start_command(self, name: object, argument: object) -> None:
+        if name == "context":
+            self.show_context()
+            return
+        if not self._project or name not in ("skills", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
+            self._send({"type": "error", "message": "Unknown command."})
+            return
+        if self._task is not None:
+            self._send({"type": "error", "message": "Wait for the current run to finish."})
+            return
+        self._command = name
+        self._task = asyncio.create_task(self._run_command(name, argument))
+
+    async def _run_command(self, name: str, argument: str) -> None:
+        project = self._project
+        assert project is not None
+        try:
+            if name == "compact":
+                self._status("model")
+                await self._compact()
+                return
+            if name == "microcompact":
+                if not self._trim():
+                    self._message("assistant", "No older tool output to trim.")
+                return
+            if name == "skills":
+                result = project.skills.activate(argument, explicit=True) if argument else project.skills.inspect()
+                self._private |= project.private
+                self._message("assistant", result)
+                return
+            if name == "clear":
+                self._status("model")
+                if not await self._extract(clearing=True):
+                    return
+            if name == "memory" and argument != "review":
+                self._message("assistant", project.memory.inspect())
+            if project.memory.pending_count:
+                ready = await project.memory.review(self._decide_memory)
+                self._message("assistant", project.memory.last_review)
+                self._update_pending()
+                project.reload()
+                self._private |= project.private
+                if not ready:
+                    return
+            elif name == "memory" and argument == "review":
+                self._message("assistant", "No pending memory suggestions.")
+            if name == "clear":
+                project.skills.clear()
+                project.reload()
+                self._private = self._private_tools or project.private
+                self._replace_history(self._history[:1], "clear")
+                self._send({"type": "cleared"})
+            if name == "exit":
+                self._send({"type": "exit_ready"})
+        except ValueError as error:
+            self._error(str(error))
+        except Exception:
+            self._error("The command could not finish. Your conversation is still available.")
+        finally:
+            self._command = None
+            if self._prompts and not self._closed:
+                # The private command is absent from replay. Record the waiting
+                # prompts as one ordinary batch, then resume without a false idle.
+                for count, text in enumerate(self._prompts, 1):
+                    self._record("input", {"message": {"type": "prompt", "text": text}})
+                    if count > 1:
+                        self._record("output", {"event": {
+                            "type": "queued", "kind": "prompt", "count": count, "text": text,
+                        }})
+                await self._drain()
+            else:
+                self._task = None
+                if not self._closed:
+                    self.show_context()
+                    self._send({"type": "status", "phase": "idle"})
+                    self._notify_if_idle()
+
+    def _notify_if_idle(self) -> None:
+        if not self._notify_pending or not self._project:
+            return
+        self._notify_pending = False
+        count = self._project.memory.pending_count
+        if count:
+            noun = "suggestion" if count == 1 else "suggestions"
+            self._send({"type": "message", "role": "assistant",
+                        "text": f"{count} memory {noun} pending · /memory to review"})
+
+    async def _compact(self) -> bool:
+        if not self._meter or len(self._history) < 3:
+            self._send({"type": "warning", "message": "There is no earlier conversation to summarize."})
+            return False
+        self._send({"type": "message", "role": "assistant", "text": "Summarizing the conversation…"})
+        await self._extract(clearing=False)
+        self._notify_pending = True
+        try:
+            source = transcript(self._history, self._meter)
+            text = await generate(self._model, self._meter, SUMMARY_PROMPT + source)
+            summary = parse_summary(text)
+            fresh = TokenMeter(self._meter.limits)
+            current = fresh.snapshot(self._prepare())["used"]
+            limit = fresh.limits.input_limit
+            for history in summary_candidates(self._history, summary):
+                used = fresh.snapshot(self._prepare(history))["used"]
+                if used < current and (limit is None or used <= limit):
+                    self._private = True
+                    self._replace_history(history, "compact")
+                    self._send({"type": "message", "role": "assistant", "text": "Conversation summarized."})
+                    self.show_context()
+                    return True
+        except Exception:
+            # A provider error or malformed summary may contain private context.
+            pass
+        self._send({"type": "warning", "message": "Could not make a shorter, valid summary. "
+                    "Kept the original conversation."})
+        return False
+
+    def _trim(self) -> bool:
+        self._fresh_results = False
+        trimmed = trim_results(self._history)
+        if all(a is b for a, b in zip(self._history, trimmed)):
+            return False
+        self._replace_history(trimmed, "microcompact")
+        self._send({"type": "message", "role": "assistant", "text": "Trimmed older tool output."})
+        return True
+
+    def _replace_history(self, history: list[ModelMessage], reason: str) -> None:
+        self._history = history
+        self._history_change = reason
+        self._fresh_results = False
+        if self._meter:
+            self._meter.reset()
+
+    def _record_request(self, tools: list[ToolDefinition]) -> None:
+        # Workspace sections are reapplied at runtime and excluded from the tape.
+        def payload() -> dict[str, Any]:
+            data = serialize_model_request(self._history, tools)
+            if self._history_change:
+                data["history_change"] = self._history_change
+            return data
+
+        self._record("model_request", payload)
+        self._history_change = None
+
+    async def _extract(self, *, clearing: bool) -> bool:
+        if not self._project or not self._meter or len(self._history) < 2:
+            return True
+        source = transcript(self._history, self._meter, memory=True)
+        if not source:
+            return True
+        while True:
+            try:
+                await self._project.memory.extract(source, lambda prompt: generate(self._model, self._meter, prompt))
+                self._update_pending()
+                return True
+            except ValueError:
+                if not clearing:
+                    self._send({"type": "warning", "message": "No new memories could be extracted. "
+                                "Existing suggestions are still available."})
+                    return True
+                decision = await self._decide_memory(
+                    "retry_extraction", "Could not extract new project memories. Retry, skip extraction "
+                    "and review existing suggestions, or cancel to keep the conversation.",
+                )
+                if decision != "approved":
+                    return decision == "denied"
+                self._status("model")
+
+    async def _decide_memory(self, name: str, details: str) -> ApprovalDecision:
+        return await self._request_approval(name, details, tool_call_id=uuid4().hex)
+
+    def _update_pending(self) -> None:
+        if self._project:
+            self._send({"type": "memory_pending", "count": self._project.memory.pending_count})
+
     async def close(self) -> None:
         self._record("session_close", {})
         self._closed = True
@@ -201,7 +416,10 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
-        decision.set_result("approved" if approved else "denied")
+        if self._command and message.get("cancelled") is True:
+            decision.set_result("cancelled")
+        else:
+            decision.set_result("approved" if approved else "denied")
 
     async def _drain(self, *, review_patch: bool = False) -> None:
         try:
@@ -217,6 +435,7 @@ class AgentSession:
             self._task = None
             if not self._closed:
                 self._status("idle")
+                self._notify_if_idle()
 
     async def _run_patch_review(self) -> None:
         if self._review_patch is None:
@@ -239,7 +458,10 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
-        self._trace(lambda telemetry: telemetry.start_turn(prompt))
+        if self._project:
+            self._project.invoke(prompt)
+            self._private |= self._project.private
+        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         try:
@@ -252,7 +474,10 @@ class AgentSession:
             except Exception as error:
                 # Provider exception bodies can contain credentials or request data.
                 error_type = type(error).__name__
-                self._error(f"The run failed ({error_type}).")
+                if error_type == "InputLimitExceeded":
+                    self._error("Model input limit reached. Kept the conversation. Try /compact or /clear.")
+                else:
+                    self._error(f"The run failed ({error_type}).")
             finally:
                 if self._steering:
                     self._steering.clear()
@@ -260,22 +485,81 @@ class AgentSession:
         finally:
             self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
+    async def _request_model(self) -> tuple[PreparedRequest, ModelResponse]:
+        request = self._prepare()
+        reduced = None
+        for attempt in range(2):
+            snapshot = self._meter.snapshot(request) if self._meter else None
+            if snapshot:
+                self._send(snapshot)
+            self._record_request(request.tools)
+            try:
+                if snapshot and snapshot["input_limit"] is not None and snapshot["used"] > snapshot["input_limit"]:
+                    self._send({"type": "warning", "message": "Input exceeds the model limit. "
+                                "Use /microcompact, /compact or /clear to free space."})
+                    raise InputLimitExceeded
+                response = await self._model.request(request.messages, request.tools)
+            except (Exception, asyncio.CancelledError) as error:
+                if not overflow(error):
+                    self._record("model_error", {"type": type(error).__name__})
+                    if attempt:
+                        self.show_context()
+                    raise
+                retry = False
+                if attempt == 0:
+                    if isinstance(error, RecordedOverflow):
+                        retry = error.retry
+                    else:
+                        reduced = shorten(self._history)
+                        # Descriptions can be fetched again. Preserve active skill instructions.
+                        sections = tuple((key, text) for key, text in request.sections
+                                         if not (key == "skills" and text.startswith("Select relevant skills")))
+                        smaller = prepare_request(reduced, request.tools, sections=sections)
+                        fresh = TokenMeter(self._meter.limits if self._meter else ModelLimits())
+                        retry = fresh.snapshot(smaller)["used"] < fresh.snapshot(request)["used"]
+                        request = smaller
+                self._record("model_error", {"type": "ContextOverflow", "retry": retry})
+                if not retry:
+                    self.show_context()
+                    raise InputLimitExceeded from None
+                self._send({"type": "warning", "message": "The model rejected the input size. "
+                            "Retrying once with shorter context."})
+                continue
+            if reduced is not None and reduced != self._history:
+                self._replace_history(reduced, "recovery")
+            if self._project and any(
+                isinstance(part, ToolCallPart) and part.tool_name in {tool.name for tool in PROJECT_TOOLS}
+                for part in response.parts
+            ):
+                self._private = True
+            self._record("model_response", lambda: {"response": serialize_model_response(response)})
+            return request, response
+        raise InputLimitExceeded
+
+    async def _before_request(self) -> None:
+        if not self._meter:
+            return
+        usage = self._meter.snapshot(self._prepare())
+        action = threshold(usage["used"], usage["input_limit"])
+        if action == "compact":
+            await self._compact()
+        elif action == "microcompact" and self._fresh_results:
+            self._trim()
+
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
             self._status("model")
+            await self._before_request()
+            if self._steering:
+                self._apply_steering()
             with self._stage("model"):
-                messages = list(self._history)
-                tools = self._tools.definitions
-                self._record("model_request", lambda: serialize_model_request(messages, tools))
-                try:
-                    response = await self._model.request(messages, tools)
-                except (Exception, asyncio.CancelledError) as error:
-                    self._record("model_error", {"type": type(error).__name__})
-                    raise
-                self._record("model_response", lambda: {"response": serialize_model_response(response)})
+                request, response = await self._request_model()
             self._history.append(response)
+            if self._meter:
+                self._meter.observe(request, response)
+                self.show_context()
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
             if not self._steering and not calls:
@@ -311,6 +595,9 @@ class AgentSession:
         prompts: list[ModelRequestPart] = []
         while self._steering:
             text = self._steering.popleft()
+            if self._project:
+                self._project.invoke(text)
+                self._private |= self._project.private
             prompts.append(UserPromptPart(text))
             self._emit({"type": "steering_applied", "text": text})
         self._history.append(ModelRequest(parts=prompts))
@@ -349,13 +636,18 @@ class AgentSession:
     def _record(
         self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]], *, tool_call_id: str | None = None,
     ) -> None:
+        # Project commands are local controls. Their previews, decisions and auxiliary
+        # requests never become prompts or tape inputs that replay could act on.
+        if self._command and kind != "session_close":
+            return
+        if self._observe is None and self._telemetry is None:
+            return
+        payload = data() if callable(data) else data
+        if self._private and kind != "session_close":
+            payload = private_event(kind, payload)
         if self._observe is not None:
-            if callable(data):
-                data = data()
-            self._observe(kind, data)
-        self._trace(lambda telemetry: telemetry.observe(
-            kind, data() if callable(data) else data, tool_call_id=tool_call_id,
-        ))
+            self._observe(kind, payload)
+        self._trace(lambda telemetry: telemetry.observe(kind, payload, tool_call_id=tool_call_id))
 
     def _emit(self, event: dict[str, Any]) -> None:
         self._record("output", {"event": event})
@@ -372,7 +664,9 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                if self._sandbox_activity is None:
+                if self._project and name in {tool.name for tool in PROJECT_TOOLS}:
+                    prepared = self._project.prepare(name, arguments)
+                elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
                     details = [f"Turn {self._turn_id} · {name} · {call_id}"]
@@ -436,9 +730,9 @@ class AgentSession:
                             await self._on_approval_expired()
                         except Exception:
                             self._error("Could not confirm sandbox shutdown. AWS cleanup is still configured.")
-                stage.outcome = "interrupted" if resolved in ("steered", "expired") else resolved
+                stage.outcome = "interrupted" if resolved in ("steered", "expired", "cancelled") else resolved
                 self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
-                if self._sandbox_activity is not None:
+                if self._sandbox_activity is not None and not self._command:
                     self._sandbox_activity(f"Approval {resolved}", f"Turn {self._turn_id} · {name} · {tool_call_id}")
                 return resolved
         finally:
@@ -493,7 +787,9 @@ class AgentSession:
 
     def _record_tool_results(self, results: list[ToolReturnPart]) -> None:
         if results:
+            self._fresh_results = True
             self._history.append(ModelRequest(parts=[*results]))
+            self.show_context()
 
     def _finish_tool(
         self, call: ToolCallPart, result: str, outcome: ToolOutcome = "success"

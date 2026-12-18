@@ -42,3 +42,17 @@ class WorkspaceTests(unittest.TestCase):
         (self.root / "run").chmod(0o755)
         files = collect_workspace(self.root)
         self.assertEqual([(file["path"], file["mode"]) for file in files], [("run", 0o755)])
+
+    def test_never_uploads_memory_or_aliases_even_if_tracked(self) -> None:
+        memory = self.root / ".cipher" / "memory"
+        memory.mkdir(parents=True)
+        (memory / "MEMORY.md").write_text("local only")
+        (self.root / ".cipher" / "config.md").write_text("ordinary project file")
+        (self.root / "alias").symlink_to(".cipher/memory/MEMORY.md")
+        nested = self.root / "other-project" / ".cipher" / "memory"
+        nested.mkdir(parents=True)
+        (nested / "commands.md").write_text("private nested project")
+        self.assertEqual([f["path"] for f in collect_workspace(self.root)], [".cipher/config.md"])
+        self.git("init", "-q")
+        self.git("add", "-f", ".")
+        self.assertEqual([f["path"] for f in collect_workspace(self.root)], [".cipher/config.md"])

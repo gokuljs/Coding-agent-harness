@@ -15,6 +15,7 @@ from pydantic_ai.providers.openai_compatible import OpenAICompatibleProvider
 from pydantic_ai.providers.openrouter import OpenRouterProvider
 from pydantic_ai.tools import ToolDefinition
 
+from coding_agent.context.limits import ModelLimits
 from coding_agent.settings import load_settings
 
 
@@ -23,17 +24,21 @@ class ProviderConfigurationError(ValueError):
 
 
 class PydanticModelClient:
-    def __init__(self, model: Model):
+    def __init__(self, model: Model, limits: ModelLimits | None = None):
+        self.limits = limits or ModelLimits(model.model_name)
         self._model = model
 
     async def request(
         self, messages: list[ModelMessage], tools: list[ToolDefinition]
     ) -> ModelResponse:
+        settings = {"timeout": 120}
+        if self.limits.reserved:
+            settings["max_tokens"] = self.limits.reserved
         return await model_request(
             self._model,
             messages,
             model_request_parameters=ModelRequestParameters(function_tools=tools),
-            model_settings={"timeout": 120},
+            model_settings=settings,
             instrument=False,
         )
 
@@ -114,4 +119,13 @@ def configured_model(environment: Mapping[str, str] | None = None) -> PydanticMo
             ),
         )
 
-    return PydanticModelClient(model)
+    # A compatible endpoint can load a familiar model with a much smaller window.
+    # Never infer that deployment's capacity from the advertised model name.
+    catalog = None
+    if provider != "self-hosted" and not environment.get("CIPHER_CONTEXT_WINDOW", "").strip():
+        catalog = model.context_window
+    try:
+        limits = ModelLimits.resolve(name, environment, catalog=catalog)
+    except ValueError as error:
+        raise ProviderConfigurationError(str(error)) from error
+    return PydanticModelClient(model, limits)

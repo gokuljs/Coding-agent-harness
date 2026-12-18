@@ -1,10 +1,10 @@
 import { createCliRenderer } from "@opentui/core"
 import { createRoot } from "@opentui/react"
-import { resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { App } from "./app"
 import { errorText, workerLauncher } from "./worker"
+import { WorkspacePicker, workspaceOptions } from "./workspace"
 
 async function main() {
   const { values } = parseArgs({
@@ -21,20 +21,28 @@ async function main() {
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Launch the coding agent in an interactive terminal.")
   }
-  const workspace = resolve(values.workspace ?? process.cwd())
+  const folders = workspaceOptions(values.workspace)
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url))
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
   renderer.once("destroy", () => root.unmount())
-  root.render(
-    <App
-      workspace={workspace}
-      startWorker={workerLauncher(projectRoot, workspace, devLogPath, values.execution)}
-      devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
-      onExit={() => renderer.destroy()}
-    />,
-  )
+  const exit = () => renderer.destroy()
+  function start(workspace: string) {
+    root.render(
+      <App
+        workspace={workspace}
+        startWorker={workerLauncher(projectRoot, workspace, devLogPath, values.execution)}
+        devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
+        onExit={exit}
+      />,
+    )
+  }
+  if (folders.length === 2) {
+    root.render(<WorkspacePicker folders={folders} onSelect={start} onExit={exit} />)
+  } else {
+    start(folders[0])
+  }
   await renderer.closed
 }
 

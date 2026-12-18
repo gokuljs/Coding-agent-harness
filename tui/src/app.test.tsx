@@ -1,9 +1,108 @@
 import { KeyCodes } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
+
+const context = {
+  type: "context", model: "example", capacity: 16000, reserved: 4000, input_limit: 12000, used: 7200,
+  estimated: true, breakdown: { system: 200, conversation: 7000 },
+} as const
+
+test("/context fits all six categories without sending a prompt or moving focus", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({
+        ...context,
+        breakdown: { instructions: 200, memory: 50, skills: 100, tools: 150, conversation: 6200, tool_results: 500 },
+      })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("60%"))
+    await terminal.mockInput.typeText("/context")
+    act(() => terminal.mockInput.pressEnter())
+    const frame = await terminal.waitForFrame((frame) => frame.includes("9,600"))
+    expect(frame).toContain("Context usage")
+    expect(frame).toContain("example")
+    expect(frame).toContain("Estimated")
+    expect(frame).toMatch(/Context window +16,000/u)
+    expect(frame).toMatch(/Reply reserve +4,000/u)
+    expect(frame).toMatch(/Input budget +12,000/u)
+    expect(frame).toMatch(/Remaining +4,800/u)
+    expect(frame).toMatch(/Instructions +200/u)
+    expect(frame).toMatch(/Memory +50/u)
+    expect(frame).toMatch(/Skills +100/u)
+    expect(frame).toMatch(/Tool definitions +150/u)
+    expect(frame).toMatch(/Conversation +6,200/u)
+    expect(frame).toMatch(/Tool results +500/u)
+    expect(frame).toContain("60%")
+    expect(frame).toContain("80%")
+    expect(frame).toContain("9,600")
+    expect(sent).toEqual([])
+    await terminal.mockInput.typeText("continue")
+    terminal.mockInput.pressEnter()
+    expect(sent).toEqual([{ type: "prompt", text: "continue" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("/context forwards to the worker before the first snapshot and avoids unknown percentages", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/context")
+    terminal.mockInput.pressEnter()
+    expect(sent).toEqual([{ type: "command", name: "context" }])
+    act(() => emit({ ...context, input_limit: null, capacity: null }))
+    await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Context usage"))
+    expect(frame).not.toContain("%")
+    expect(frame).toContain("7,200")
+    expect(sent).toHaveLength(1)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("the meter uses available input and stays visible during a narrow approval", async () => {
+  const { terminal, emit } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(context)
+    })
+    const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
+    expect(ready).toContain("~7,200 / 12,000")
+    expect(ready).toContain("█")
+    act(() => {
+      terminal.resize(48, 12)
+      emit({ type: "approval_required", name: "edit", approval_id: "1", details: "Review this diff" })
+      emit({ ...context, estimated: false, input_limit: 9000 })
+    })
+    const compact = await terminal.waitForFrame((frame) => frame.includes("80%"))
+    expect(compact).toContain("Review this diff")
+    expect(compact).toContain("7,200 / 9,000")
+    expect(compact).not.toContain("~7,200")
+    expect(compact).toContain("Enter send")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => emit({ ...context, capacity: null, input_limit: null }))
+    const unknown = await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
+    expect(unknown).toContain("~7,200 tokens")
+    expect(unknown).not.toContain("%")
+    expect(unknown).toContain("▸ Deny")
+    expect(unknown).toContain("Tab focus")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
 
 test.each([
   ["local", "Local"],
@@ -132,6 +231,98 @@ test("review defaults to deny and preserves the composer draft", async () => {
   }
 })
 
+test.each([
+  ["save_memory", "Reject", "Save locally"],
+  ["discard_memory", "Keep pending", "Discard"],
+  ["retry_extraction", "Skip", "Retry"],
+  ["retry_save", "Discard unsaved", "Retry"],
+] as const)("the %s review explains both choices and lets Escape cancel", async (name, no, yes) => {
+  const { terminal, emit, sent } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "approval" })
+      emit(context)
+      emit({ type: "approval_required", approval_id: "m", name, details: "Project memory diff" })
+    })
+    const prompt = await terminal.waitForFrame((frame) => frame.includes("Project memory diff"))
+    expect(prompt).toContain(no)
+    expect(prompt).toContain(yes)
+    act(() => terminal.mockInput.pressTab())
+    const focused = await terminal.waitForFrame((frame) => frame.includes("Esc cancel"))
+    expect(focused).toContain("60%")
+    // A lone Escape is delayed while the terminal waits for a possible key sequence.
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Sending decision"))
+    expect(sent).toEqual([{ type: "approval", approval_id: "m", approved: false, cancelled: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test.each([
+  ["save_memory", "/steer explain"],
+  ["save_memory", "continue"],
+  ["apply_patch", "/steer explain"],
+] as const)("%s keeps the review actionable and preserves the draft for %s", async (name, draft) => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "approval" })
+      emit({ type: "approval_required", approval_id: "r", name, details: "Proposed diff" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Proposed diff"))
+    await terminal.mockInput.typeText(draft)
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([])
+    const review = await terminal.waitForFrame((frame) => frame.includes("Finish the review"))
+    expect(review).toContain(draft)
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "r", approved: false }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a failed save can be retried without clearing the conversation prematurely", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "user", text: "Keep until cleared" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Keep until cleared"))
+    await terminal.mockInput.typeText("/clear")
+    terminal.mockInput.pressEnter()
+    act(() => emit({ type: "approval_required", approval_id: "m", name: "retry_save", details: "MEMORY.md changed" }))
+    await terminal.waitForFrame((frame) => frame.includes("MEMORY.md changed"))
+    act(() => terminal.mockInput.pressTab())
+    const retry = await terminal.waitForFrame((frame) => frame.includes("▸ Retry"))
+    expect(retry).toContain("Keep until cleared")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([
+      { type: "command", name: "clear" },
+      { type: "approval", approval_id: "m", approved: true },
+    ])
+    act(() => {
+      emit({ type: "approval_resolved", approval_id: "m" })
+      emit({ type: "cleared" })
+      emit({ type: "status", phase: "idle" })
+    })
+    const cleared = await terminal.waitForFrame((frame) => !frame.includes("Keep until cleared"))
+    expect(cleared).toContain("Message cipher")
+    expect(cleared).not.toContain("MEMORY.md changed")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("steering and queued prompts can be sent directly from the composer during approval", async () => {
   const { terminal, emit, sent } = await renderApp(48, 12)
   try {
@@ -231,8 +422,103 @@ test("the manual developer log path stays visible while the worker starts", asyn
   }
 })
 
+test("exit offers review before closing and waits for the worker to finish", async () => {
+  const { terminal, emit, sent, exited } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(context)
+      emit({ type: "memory_pending", count: 2 })
+    })
+    const ready = await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    expect(ready).not.toContain("unsaved")
+    act(() => terminal.mockInput.pressCtrlC())
+    const menu = await terminal.waitForFrame((frame) => frame.includes("▸ Review memories"))
+    expect(menu).toContain("2 unsaved memory suggestions")
+    expect(menu).toContain("Discard and exit")
+    expect(menu).toContain("Esc cancel")
+    expect(menu).toContain("60%")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "command", name: "exit" }])
+    expect(exited()).toBe(false)
+    act(() => emit({ type: "approval_required", approval_id: "q", name: "save_memory", details: "Local diff" }))
+    await terminal.waitForFrame((frame) => frame.includes("Local diff"))
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressArrow("right"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent[1]).toEqual({ type: "approval", approval_id: "q", approved: true })
+    expect(exited()).toBe(false)
+    act(() => emit({ type: "exit_ready" }))
+    expect(exited()).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("cancel restores the draft and discard exits without a memory write", async () => {
+  const { terminal, emit, sent, exited } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "memory_pending", count: 1 })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("unfinished draft")
+    act(() => terminal.mockInput.pressCtrlC())
+    await terminal.waitForFrame((frame) => frame.includes("1 unsaved memory suggestion"))
+    act(() => terminal.mockInput.pressArrow("up"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Cancel"))
+    act(() => terminal.mockInput.pressEnter())
+    await terminal.waitForFrame((frame) => !frame.includes("Discard and exit") && frame.includes("unfinished draft"))
+    expect(exited()).toBe(false)
+    act(() => terminal.mockInput.pressCtrlC())
+    act(() => terminal.mockInput.pressArrow("down"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Discard and exit"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([])
+    expect(exited()).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("Ctrl+C copies selected text before checking pending suggestions and exits directly for an empty queue", async () => {
+  const { terminal, emit, sent, exited } = await renderApp(88, 24, true)
+  const copy = spyOn(terminal.renderer, "copyToClipboardOSC52").mockReturnValue(true)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "assistant", text: "Copy this sentence" })
+      emit({ type: "memory_pending", count: 1 })
+    })
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Copy this sentence"))
+    const lines = frame.split("\n")
+    const y = lines.findIndex((line) => line.includes("Copy this sentence"))
+    const x = lines[y].indexOf("Copy this sentence")
+    await act(async () => terminal.mockMouse.drag(x, y, x + 7, y))
+    act(() => terminal.mockInput.pressCtrlC())
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(exited()).toBe(false)
+    expect(terminal.captureCharFrame()).not.toContain("Discard and exit")
+    act(() => {
+      terminal.renderer.clearSelection()
+      emit({ type: "memory_pending", count: 0 })
+    })
+    act(() => terminal.mockInput.pressCtrlC())
+    expect(exited()).toBe(true)
+    expect(sent).toEqual([])
+  } finally {
+    copy.mockRestore()
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string) {
   const sent: WorkerRequest[] = []
+  let didExit = false
   let receive: ((event: WorkerEvent) => void) | undefined
   const terminal = await testRender(
     <App
@@ -247,14 +533,15 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
           async close() {},
         }
       }}
-      onExit={() => {}}
+      onExit={() => { didExit = true }}
     />,
-    { width, height, useMouse },
+    { width, height, useMouse, exitOnCtrlC: false },
   )
   await terminal.waitForFrame((frame) => frame.includes("Starting worker"))
   return {
     terminal,
     sent,
+    exited: () => didExit,
     emit(event: WorkerEvent) {
       if (!receive) throw new Error("Worker event handler is missing.")
       receive(event)

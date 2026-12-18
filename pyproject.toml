@@ -10,6 +10,7 @@ dependencies = [
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3",
     "pydantic-evals>=2.79,<3",
     "python-dotenv>=1.2,<2",
+    "pyyaml>=6,<7",
 ]
 
 [project.scripts]

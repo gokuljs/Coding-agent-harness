@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from coding_agent.microvm_patch import PatchConflict, build_patch
-from coding_agent.microvm_workspace import WorkspaceError
+from coding_agent.microvm_patch import PatchConflict, build_memory_patch, build_patch
+from coding_agent.microvm_workspace import FileEntry, WorkspaceError
 
 
 def entry(path: str, data: bytes, mode: int = 0o644, kind: str = "file") -> dict[str, object]:
@@ -74,3 +74,14 @@ class PatchTests(unittest.TestCase):
         (self.root / "subdir").symlink_to(self.root.parent)
         with self.assertRaises(PatchConflict):
             build_patch([], [entry("subdir/outside", b"escape")]).apply(self.root)
+
+    def test_sandbox_and_memory_patch_paths_are_disjoint(self) -> None:
+        with self.assertRaises(WorkspaceError):
+            build_patch([], [entry(".CIPHER/Memory/MEMORY.md", b"guest")])
+        with self.assertRaises(WorkspaceError):
+            build_patch([], [entry("alias", b".cipher/memory/MEMORY.md", 0o777, "symlink")])
+        for name in ("project.py", ".cipher/other.md", ".cipher/memory/../config.md", ".cipher/memory/code.py"):
+            with self.subTest(name=name), self.assertRaises(WorkspaceError):
+                build_memory_patch({}, {name: FileEntry("file", 0o644, b"memory")})
+        with self.assertRaises(WorkspaceError):
+            build_memory_patch({}, {".cipher/memory/MEMORY.md": FileEntry("symlink", 0o777, b"other")})

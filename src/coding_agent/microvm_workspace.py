@@ -10,6 +10,7 @@ import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -52,7 +53,13 @@ def path_parts(path: str) -> tuple[str, ...]:
     return parts
 
 
+def managed_memory(parts: tuple[str, ...]) -> bool:
+    return any(parent == ".cipher" and child == "memory" for parent, child in pairwise(map(str.lower, parts)))
+
+
 def exportable(parts: tuple[str, ...]) -> bool:
+    if managed_memory(parts):
+        return False
     for part in map(str.lower, parts):
         if part in _EXCLUDED_NAMES or (part.startswith(".env.") and part != ".env.example"):
             return False
@@ -144,7 +151,9 @@ def open_parent(
         os.close(directory)
 
 
-def read_entry(parent: int, name: str, *, limit: int = MAX_WORKSPACE_BYTES) -> FileEntry | None:
+def read_entry(
+    parent: int, name: str, *, limit: int = MAX_WORKSPACE_BYTES, prefix_only: bool = False,
+) -> FileEntry | None:
     try:
         info = os.stat(name, dir_fd=parent, follow_symlinks=False)
     except FileNotFoundError:
@@ -158,9 +167,9 @@ def read_entry(parent: int, name: str, *, limit: int = MAX_WORKSPACE_BYTES) -> F
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
             raise WorkspaceError(f"Workspace file {name!r} changed while being read.")
-        if opened.st_size > limit:
+        if not prefix_only and opened.st_size > limit:
             raise WorkspaceError("The workspace exceeds the upload size limit.")
-        data = stream.read(limit + 1)
+        data = stream.read(limit if prefix_only else limit + 1)
         final = os.fstat(stream.fileno())
         if len(data) > limit:
             raise WorkspaceError("The workspace exceeds the upload size limit.")
