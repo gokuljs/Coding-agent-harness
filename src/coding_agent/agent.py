@@ -26,6 +26,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.context import PreparedRequest, prepare_request
+from coding_agent.context.compaction import trim_results
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.maintenance import ModelClient, generate, transcript
 from coding_agent.context.privacy import PRIVATE, private_event
@@ -212,7 +213,7 @@ class AgentSession:
         if name == "context":
             self.show_context()
             return
-        if not self._project or name not in ("skills", "memory", "exit", "clear") or not isinstance(argument, str):
+        if not self._project or name not in ("skills", "memory", "exit", "clear", "microcompact") or not isinstance(argument, str):
             self._send({"type": "error", "message": "Unknown command."})
             return
         if self._task is not None:
@@ -225,6 +226,10 @@ class AgentSession:
         project = self._project
         assert project is not None
         try:
+            if name == "microcompact":
+                if not self._trim():
+                    self._message("assistant", "No older tool output to trim.")
+                return
             if name == "skills":
                 result = project.skills.activate(argument, explicit=True) if argument else project.skills.inspect()
                 self._private |= project.private
@@ -264,6 +269,14 @@ class AgentSession:
             if not self._closed:
                 self.show_context()
                 self._send({"type": "status", "phase": "idle"})
+
+    def _trim(self) -> bool:
+        trimmed = trim_results(self._history)
+        if all(a is b for a, b in zip(self._history, trimmed)):
+            return False
+        self._replace_history(trimmed, "microcompact")
+        self._send({"type": "message", "role": "assistant", "text": "Trimmed older tool output."})
+        return True
 
     def _replace_history(self, history: list[ModelMessage], reason: str) -> None:
         self._history = history
