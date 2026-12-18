@@ -28,6 +28,7 @@ from pydantic_ai.tools import ToolDefinition
 from coding_agent.context import PreparedRequest, prepare_request
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.privacy import PRIVATE, private_event
+from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
@@ -105,6 +106,7 @@ class AgentSession:
         tools: ToolRegistry,
         emit: Callable[[dict[str, Any]], None],
         *,
+        project: ProjectContext | None = None,
         limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
@@ -114,7 +116,8 @@ class AgentSession:
         sandbox_activity: Callable[[str, str], None] | None = None,
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
-        self._private = False
+        self._project = project
+        self._private = bool(project and project.private)
         self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
@@ -138,7 +141,10 @@ class AgentSession:
         self._closed = False
 
     def _prepare(self) -> PreparedRequest:
-        return prepare_request(self._history, self._tools.definitions)
+        tools = self._tools.definitions
+        if self._project:
+            return prepare_request(self._history, [*tools, *PROJECT_TOOLS], sections=self._project.sections())
+        return prepare_request(self._history, tools)
 
     def show_context(self, *, startup: bool = False) -> None:
         if self._meter:
@@ -153,6 +159,9 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "command" and message.get("name") == "memory" and self._project:
+            self._send({"type": "message", "role": "assistant", "text": self._project.memory.inspect()})
+            return
         if message.get("type") == "command" and message.get("name") == "context":
             self.show_context()
             return
@@ -292,12 +301,17 @@ class AgentSession:
                 if self._meter:
                     self._send(self._meter.snapshot(request))
                 messages, tools = request.messages, request.tools
-                self._record("model_request", lambda: serialize_model_request(messages, tools))
+                self._record("model_request", lambda: serialize_model_request(self._history, tools))
                 try:
                     response = await self._model.request(messages, tools)
                 except (Exception, asyncio.CancelledError) as error:
                     self._record("model_error", {"type": type(error).__name__})
                     raise
+                if self._project and any(
+                    isinstance(part, ToolCallPart) and part.tool_name in {tool.name for tool in PROJECT_TOOLS}
+                    for part in response.parts
+                ):
+                    self._private = True
                 self._record("model_response", lambda: {"response": serialize_model_response(response)})
             self._history.append(response)
             if self._meter:
@@ -400,7 +414,9 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                if self._sandbox_activity is None:
+                if self._project and name in {tool.name for tool in PROJECT_TOOLS}:
+                    prepared = self._project.prepare(name, arguments)
+                elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
                     details = [f"Turn {self._turn_id} · {name} · {call_id}"]

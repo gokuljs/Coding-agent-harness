@@ -16,6 +16,7 @@ from typing import Any
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
+from coding_agent.context.project import ProjectContext
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
@@ -114,9 +115,10 @@ async def _serve(
     trace: SessionTrace | None = None,
 ) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
+    limits = getattr(model, "limits", ModelLimits())
     session = AgentSession(
         model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
-        limits=getattr(model, "limits", ModelLimits()),
+        limits=limits, project=ProjectContext(tools.root, limits),
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
         sandbox_activity=_sandbox_activity if remote is not None else None,

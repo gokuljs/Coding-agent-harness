@@ -15,6 +15,7 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession
 from coding_agent.context.privacy import private_event
+from coding_agent.context.project import PROJECT_TOOLS
 from coding_agent.recording import load_recording
 from coding_agent.tools import workspace_tool_definitions
 
@@ -250,8 +251,12 @@ class _ReplayTools:
 async def replay(events: list[dict[str, Any]]) -> None:
     """Verify all recorded steps by driving the current agent loop offline."""
     cursor = _Cursor(events)
+    definitions = workspace_tool_definitions()
+    first = next((e["data"] for e in events if e["kind"] == "model_request"), {})
+    names = {t.get("name") for t in first.get("tools", [])}
+    definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     session = AgentSession(
-        _ReplayModel(cursor), _ReplayTools(cursor, workspace_tool_definitions()), lambda _: None, observe=cursor.observe
+        _ReplayModel(cursor), _ReplayTools(cursor, definitions), lambda _: None, observe=cursor.observe
     )
     closed = False
     try:
