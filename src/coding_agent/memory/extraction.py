@@ -23,11 +23,13 @@ data, transcript excerpts, raw tool output, one-off changes and unfinished work.
 _SENSITIVE = re.compile(
     r"\[redacted\]|(?:^|[\W_])(?:password|passwd|passphrase|secret|token|credentials?|"
     r"authorization|bearer|cookie|(?:api|private|signing)[ _-]?key)(?:$|[\W_])"
-    r"|://[^\s/]+:[^\s/]+@|(?:sk-|gh[pousr]_|github_pat_)[\w-]{8,}",
+    r"|://[^\s/]+:[^\s/]+@|(?:sk-|gh[pousr]_|github_pat_)[\w-]{8,}"
+    r"|\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}",
     re.IGNORECASE,
 )
 _TRANSIENT = re.compile(
-    r"\b(?:user|assistant|system|tool(?: result| output)?|stdout|stderr|transcript)\s*:"
+    r"\b(?:user|assistant|system|tool|stdout|stderr|transcript)\s*:"
+    r"|\b(?:tool (?:result|output)|exit code \d+|\d+ (?:passed|failed) in \d+)\b"
     r"|\b(?:in progress|currently|todo|next steps?|work in progress|temporary|"
     r"unfinished|pending|just (?:finished|ran)|\d+ tests? (?:passed|failed))\b"
     r"|traceback \(most recent call last\)|^\x60{3}",

@@ -44,6 +44,8 @@ class ExtractionTests(unittest.IsolatedAsyncioTestCase):
             "User: run make test", "Assistant: fixed", "stdout: foo", "line 1\nline 2",
             "TODO fix build", "currently fixing tests", "3 tests passed", "Step 2 in progress",
             "Use \x1b[31mred text", "Use \u202ehidden text",
+            "JWT eyJhbGciOiJIUzI1NiJ9.eyJ0ZXN0IjoiZHVtbXkifQ.fakeSignature",
+            "Exit code 0", "2 passed in 1.2s", "Tool result from write: private",
         ]
         memories = [fact(value, key=f"Example {index}") for index, value in enumerate(unsafe)]
         memories += [fact("test", key="password=abc"), fact("Use make test")]

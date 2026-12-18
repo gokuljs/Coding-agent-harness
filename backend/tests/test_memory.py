@@ -43,6 +43,21 @@ class MemoryTests(unittest.TestCase):
         self.index.write_text("界" * 10000)
         self.assertEqual(memory.index(), "界" * (25_000 // 3))
 
+    def test_redaction_never_brings_later_lines_or_bytes_into_the_first_request(self) -> None:
+        self.directory.mkdir(parents=True)
+        self.index.write_text("password=" + "x" * 25_100 + "\nout of bounds")
+        self.assertNotIn("out of bounds", self.memory.index())
+        self.index.write_text("-----BEGIN PRIVATE KEY-----\n" + "a\n" * 200
+                              + "-----END PRIVATE KEY-----\nout of bounds")
+        self.assertNotIn("out of bounds", self.memory.index())
+        self.index.write_text("[" * 22_000)
+        self.assertEqual(self.memory.index(), "")
+
+    def test_startup_reads_the_prefix_even_when_the_complete_index_is_too_large(self) -> None:
+        self.directory.mkdir(parents=True)
+        self.index.write_text("start\n" + "a" * (2 * 1024 * 1024))
+        self.assertTrue(self.memory.index().startswith("start\n"))
+
     def test_inspect_and_read_only_markdown_in_the_memory_directory(self) -> None:
         self.directory.mkdir(parents=True)
         self.index.write_text("- [Build](build.md)")

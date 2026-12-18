@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import os
 import re
 import stat
@@ -17,6 +18,7 @@ from .markdown import DIRECTORY, INDEX, MAX_FILE_BYTES, proposal
 
 
 _TOPIC_FILE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}\.md")
+_INDEX_BYTES = 25_000
 
 
 class ProjectMemory:
@@ -113,23 +115,31 @@ class ProjectMemory:
         finally:
             os.close(fd)
 
-    def _read(self, *parts: str) -> FileEntry | None:
+    def _read(self, *parts: str, startup: bool = False) -> FileEntry | None:
         with self._project() as project:
             try:
                 with open_parent(project, parts) as parent:
-                    entry = read_entry(parent, parts[-1], limit=MAX_FILE_BYTES)
+                    entry = read_entry(
+                        parent, parts[-1], limit=_INDEX_BYTES if startup else MAX_FILE_BYTES, prefix_only=startup,
+                    )
             except FileNotFoundError:
                 return None
         if entry and (entry.kind != "file" or b"\0" in entry.data):
             raise ValueError("Expected a regular Markdown file.")
         return entry
 
-    def _text(self, *parts: str) -> str:
-        entry = self._read(*parts)
+    def _text(self, *parts: str, startup: bool = False) -> str:
+        entry = self._read(*parts, startup=startup)
         if entry is None:
             raise ValueError("File not found.")
-        text = entry.data.decode("utf-8")
-        text = _mask_text(text) if parts == ("AGENTS.md",) else redact(text)
+        # A byte-limited prefix can end partway through a UTF-8 character.
+        text = codecs.getincrementaldecoder("utf-8")().decode(entry.data, final=not startup)
+        if startup:
+            text = "".join(text.splitlines(keepends=True)[:200])
+        try:
+            text = _mask_text(text) if parts == ("AGENTS.md",) else redact(text)
+        except RecursionError:
+            raise ValueError("The file contains deeply nested data.") from None
         return "".join(c for c in text if c.isprintable() or c in "\n\r\t")
 
     def instructions(self) -> str:
@@ -141,10 +151,10 @@ class ProjectMemory:
     def index(self) -> str:
         """Fit the first request without modifying the complete on-disk index."""
         try:
-            text = self.read_topic(INDEX)
-        except ValueError:
+            text = self._text(*DIRECTORY, INDEX, startup=True)
+        except (OSError, ValueError):
             return ""
-        prefix = text.encode("utf-8")[:25_000].decode("utf-8", errors="ignore")
+        prefix = text.encode("utf-8")[:_INDEX_BYTES].decode("utf-8", errors="ignore")
         prefix = "".join(prefix.splitlines(keepends=True)[:200])
         if self._count_tokens(prefix) <= self.token_budget:
             return prefix
