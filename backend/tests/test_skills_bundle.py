@@ -30,3 +30,11 @@ class BundledSkillsTests(unittest.TestCase):
         self.assertNotIn("systematic-debugging [bundled]", registry.inspect())
         with self.assertRaisesRegex(ValueError, "explicit"):
             registry.activate("using-superpowers")
+
+    def test_four_defaults_include_patch_review_without_git(self):
+        self.assertEqual(self.registry.inspect().count("[bundled]"), 4)
+        self.assertNotIn("refactor", self.registry.inspect())
+        self.assertFalse((self.project / ".git").exists())
+        self.assertIn("code-review", self.registry.lookup("patch"))
+        self.registry.activate("code-review")
+        self.assertIn("user-provided patch/diff", self.registry.active_instructions())
