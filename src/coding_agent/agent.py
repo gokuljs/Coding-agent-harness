@@ -25,7 +25,9 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
-from coding_agent.context import prepare_request
+from coding_agent.context import PreparedRequest, prepare_request
+from coding_agent.context.limits import ModelLimits
+from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
 
@@ -102,6 +104,7 @@ class AgentSession:
         tools: ToolRegistry,
         emit: Callable[[dict[str, Any]], None],
         *,
+        limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
         telemetry: AgentTelemetry | None = None,
@@ -110,6 +113,7 @@ class AgentSession:
         sandbox_activity: Callable[[str, str], None] | None = None,
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
+        self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
         self._send = emit
@@ -131,10 +135,25 @@ class AgentSession:
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._closed = False
 
+    def _prepare(self) -> PreparedRequest:
+        return prepare_request(self._history, self._tools.definitions)
+
+    def show_context(self, *, startup: bool = False) -> None:
+        if self._meter:
+            self._send(self._meter.snapshot(self._prepare()))
+            if startup and self._meter.limits.input_limit is None:
+                self._send({"type": "warning", "message": (
+                    "Context limit unknown. Use /compact or set CIPHER_CONTEXT_WINDOW. "
+                    "Cipher will try to recover if the provider rejects a long request."
+                )})
+
     async def handle(self, message: dict[str, Any]) -> None:
         if self._closed:
             return
 
+        if message.get("type") == "command" and message.get("name") == "context":
+            self.show_context()
+            return
         self._record("input", {"message": message})
         kind = message.get("type")
         if kind == "approval":
@@ -267,7 +286,9 @@ class AgentSession:
         for index in range(self._max_model_calls):
             self._status("model")
             with self._stage("model"):
-                request = prepare_request(self._history, self._tools.definitions)
+                request = self._prepare()
+                if self._meter:
+                    self._send(self._meter.snapshot(request))
                 messages, tools = request.messages, request.tools
                 self._record("model_request", lambda: serialize_model_request(messages, tools))
                 try:
@@ -277,6 +298,9 @@ class AgentSession:
                     raise
                 self._record("model_response", lambda: {"response": serialize_model_response(response)})
             self._history.append(response)
+            if self._meter:
+                self._meter.observe(request, response)
+                self.show_context()
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
             if not self._steering and not calls:
@@ -495,6 +519,7 @@ class AgentSession:
     def _record_tool_results(self, results: list[ToolReturnPart]) -> None:
         if results:
             self._history.append(ModelRequest(parts=[*results]))
+            self.show_context()
 
     def _finish_tool(
         self, call: ToolCallPart, result: str, outcome: ToolOutcome = "success"

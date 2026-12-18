@@ -303,10 +303,12 @@ class WorkerExecutionTests(unittest.TestCase):
     def test_default_execution_is_local(self) -> None:
         result = self.launch()
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(
-            [json.loads(line) for line in result.stdout.splitlines()],
-            [{"type": "execution_mode", "mode": "local"}, {"type": "status", "phase": "idle"}],
-        )
+        mode, context, warning, ready = map(json.loads, result.stdout.splitlines())
+        self.assertEqual(mode, {"type": "execution_mode", "mode": "local"})
+        self.assertEqual(context["type"], "context")
+        self.assertIsNone(context["input_limit"])
+        self.assertIn("unknown", warning["message"])
+        self.assertEqual(ready, {"type": "status", "phase": "idle"})
 
     def test_local_flag_overrides_configured_microvm(self) -> None:
         result = self.launch("--execution", "local", configured="microvm")

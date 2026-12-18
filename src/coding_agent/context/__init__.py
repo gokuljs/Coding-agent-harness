@@ -10,16 +10,18 @@ from pydantic_ai.tools import ToolDefinition
 class PreparedRequest:
     messages: list[ModelMessage]
     tools: list[ToolDefinition]
+    sections: tuple[tuple[str, str], ...] = ()
 
 
 def prepare_request(
-    history: list[ModelMessage], tools: list[ToolDefinition], *, sections: tuple[str, ...] = ()
+    history: list[ModelMessage], tools: list[ToolDefinition], *, sections: tuple[tuple[str, str], ...] = ()
 ) -> PreparedRequest:
     messages = list(history)
-    additions = [SystemPromptPart(text) for text in sections if text]
+    sections = tuple((category, text) for category, text in sections if text)
+    additions = [SystemPromptPart(text) for _, text in sections]
     if additions:
         first = messages[0]
         if not isinstance(first, ModelRequest):
             raise ValueError("The conversation must start with system instructions.")
         messages[0] = replace(first, parts=[*first.parts, *additions])
-    return PreparedRequest(messages, list(tools))
+    return PreparedRequest(messages, list(tools), sections)
