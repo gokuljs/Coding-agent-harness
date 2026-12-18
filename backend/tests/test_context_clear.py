@@ -44,3 +44,16 @@ class ClearTests(SessionCase):
         self.assertEqual(self.project.memory.pending_count, 1)
         self.assertEqual(len(self.session._history), 3)
         self.assertFalse(any(e["type"] == "cleared" for e in self.events))
+
+    async def test_replay_after_compaction_and_clear_starts_from_normal_instructions(self):
+        from test_context_compaction import SUMMARY
+
+        self.start(answer("old " * 1000), answer("[]"), answer(SUMMARY),
+                   answer("after compact"), answer("[]"), answer("after clear"))
+        await self.send(type="prompt", text="first")
+        await self.send(type="command", name="compact")
+        await self.send(type="prompt", text="second")
+        await self.send(type="command", name="clear")
+        await self.send(type="prompt", text="third")
+        await self.session.close()
+        await replay(self.tape)

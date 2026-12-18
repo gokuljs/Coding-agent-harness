@@ -164,8 +164,11 @@ class _Cursor:
                         data["messages"] = [data["messages"][0], data["messages"][-1]]
                         self.session._history = [self.session._history[0], self.session._history[-1]]
                     else:
-                        self.session._history = ModelMessagesTypeAdapter.validate_python(expected["messages"])
-                        data["messages"] = expected["messages"]
+                        # A private checkpoint contains a placeholder for the system
+                        # prompt. It must never become the next conversation's system.
+                        restored = ModelMessagesTypeAdapter.validate_python(expected["messages"][1:])
+                        self.session._history = [self.session._history[0], *restored]
+                        data["messages"] = [data["messages"][0], *expected["messages"][1:]]
                     data["history_change"] = change
                 expected, data = _request_data(expected), _request_data(data)
             elif kind == "output":

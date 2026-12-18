@@ -32,7 +32,7 @@ class SessionCase(unittest.IsolatedAsyncioTestCase):
         self.session = AgentSession(
             self.model, WorkspaceTools(self.root), self.events.append,
             limits=self.limits, project=self.project,
-            observe=lambda kind, data: self.tape.append({"kind": kind, "data": data}),
+            observe=lambda kind, data: self.tape.append({"sequence": len(self.tape) + 1, "kind": kind, "data": data}),
             **kwargs,
         )
 
