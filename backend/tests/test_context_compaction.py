@@ -176,3 +176,61 @@ class AutomaticCompactionTests(SessionCase):
         await self.send(type="prompt", text="hello" * 20)
         self.model.request.assert_not_awaited()
         self.assertIn("Input exceeds", str(self.events))
+
+
+class ConcurrentCompactionTests(SessionCase):
+    async def test_manual_compaction_notifies_after_waiting_prompts(self):
+        import asyncio
+        from test_context_session import MEMORIES
+
+        self.start(answer("first " * 1500))
+        await self.send(type="prompt", text="initial")
+        entered, release = asyncio.Event(), asyncio.Event()
+        outputs = iter([MEMORIES, SUMMARY, "second", "third"])
+
+        async def delayed(messages, tools):
+            entered.set()
+            await release.wait()
+            return answer(next(outputs))
+
+        self.model.request.side_effect = delayed
+        await self.session.handle({"type": "command", "name": "compact"})
+        await asyncio.wait_for(entered.wait(), 2)
+        await self.session.handle({"type": "prompt", "text": "next"})
+        await self.session.handle({"type": "prompt", "text": "also"})
+        release.set()
+        await asyncio.wait_for(self.session._task, 2)
+        self.assertEqual(self.events[-3].get("text"), "third")
+        self.assertIn("1 memory suggestion", self.events[-1]["text"])
+        await self.session.close()
+        await replay(self.tape)
+
+    async def test_steering_during_automatic_compaction_replays_at_the_safe_point(self):
+        import asyncio
+        from pydantic_ai.usage import RequestUsage
+        from coding_agent.context.limits import ModelLimits
+
+        self.limits = ModelLimits("test", 16000, 4000)
+        (self.root / "source").write_text("hello" * 2100)
+        self.start()
+        entered, release = asyncio.Event(), asyncio.Event()
+        outputs = iter([ModelResponse(
+            [ToolCallPart("read", {"path": "source"})],
+            usage=RequestUsage(input_tokens=6500, output_tokens=50),
+        ), answer("[]"), answer(SUMMARY), answer("done")])
+
+        async def delayed(messages, tools):
+            if not tools:
+                entered.set()
+                await release.wait()
+            return next(outputs)
+
+        self.model.request.side_effect = delayed
+        await self.session.handle({"type": "prompt", "text": "initial"})
+        await asyncio.wait_for(entered.wait(), 2)
+        await self.session.handle({"type": "steer", "text": "Keep my edits"})
+        release.set()
+        await asyncio.wait_for(self.session._task, 2)
+        self.assertEqual(self.model.request.await_args.args[0][-1].parts[0].content, "Keep my edits")
+        await self.session.close()
+        await replay(self.tape)

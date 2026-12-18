@@ -278,7 +278,14 @@ async def replay(events: list[dict[str, Any]]) -> None:
 
         definitions.extend(tool for tool in search_definitions() if tool.name in names)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
-    session = AgentSession(
+    class ReplaySession(AgentSession):
+        async def _before_request(self) -> None:
+            # A real summary can take time. Accept steering and queued prompts
+            # recorded during that pause before advancing to the next model call.
+            while not cursor.failure and cursor.next and cursor.next["kind"] in _REPLAY_INPUTS:
+                await cursor.changed.wait()
+
+    session = ReplaySession(
         _ReplayModel(cursor), _ReplayTools(cursor, definitions), lambda _: None, observe=cursor.observe
     )
     cursor.session = session

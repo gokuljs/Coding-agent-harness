@@ -171,7 +171,8 @@ class AgentSession:
         if message.get("type") == "command":
             self._start_command(message.get("name"), message.get("argument", ""))
             return
-        if self._command and message.get("type") != "approval":
+        waiting_prompt = self._command == "compact" and message.get("type") == "prompt"
+        if self._command and message.get("type") != "approval" and not waiting_prompt:
             self._send({"type": "error", "message": "Finish the current command before sending a message."})
             return
         self._record("input", {"message": message})
@@ -279,12 +280,23 @@ class AgentSession:
         except Exception:
             self._error("The command could not finish. Your conversation is still available.")
         finally:
-            self._task = None
             self._command = None
-            if not self._closed:
-                self.show_context()
-                self._send({"type": "status", "phase": "idle"})
-                self._notify_if_idle()
+            if self._prompts and not self._closed:
+                # The private command is absent from replay. Record the waiting
+                # prompts as one ordinary batch, then resume without a false idle.
+                for count, text in enumerate(self._prompts, 1):
+                    self._record("input", {"message": {"type": "prompt", "text": text}})
+                    if count > 1:
+                        self._record("output", {"event": {
+                            "type": "queued", "kind": "prompt", "count": count, "text": text,
+                        }})
+                await self._drain()
+            else:
+                self._task = None
+                if not self._closed:
+                    self.show_context()
+                    self._send({"type": "status", "phase": "idle"})
+                    self._notify_if_idle()
 
     def _notify_if_idle(self) -> None:
         if not self._notify_pending or not self._project:
@@ -524,20 +536,24 @@ class AgentSession:
             return request, response
         raise InputLimitExceeded
 
+    async def _before_request(self) -> None:
+        if not self._meter:
+            return
+        usage = self._meter.snapshot(self._prepare())
+        action = threshold(usage["used"], usage["input_limit"])
+        if action == "compact":
+            await self._compact()
+        elif action == "microcompact" and self._fresh_results:
+            self._trim()
+
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
             self._status("model")
-            if self._meter:
-                usage = self._meter.snapshot(self._prepare())
-                action = threshold(usage["used"], usage["input_limit"])
-                if action == "compact":
-                    await self._compact()
-                    if self._steering:
-                        self._apply_steering()
-                elif action == "microcompact" and self._fresh_results:
-                    self._trim()
+            await self._before_request()
+            if self._steering:
+                self._apply_steering()
             with self._stage("model"):
                 request, response = await self._request_model()
             self._history.append(response)
