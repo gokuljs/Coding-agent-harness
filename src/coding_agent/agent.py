@@ -25,6 +25,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
+from coding_agent.context import prepare_request
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
 
@@ -266,8 +267,8 @@ class AgentSession:
         for index in range(self._max_model_calls):
             self._status("model")
             with self._stage("model"):
-                messages = list(self._history)
-                tools = self._tools.definitions
+                request = prepare_request(self._history, self._tools.definitions)
+                messages, tools = request.messages, request.tools
                 self._record("model_request", lambda: serialize_model_request(messages, tools))
                 try:
                     response = await self._model.request(messages, tools)
