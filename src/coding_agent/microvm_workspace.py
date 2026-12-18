@@ -10,6 +10,7 @@ import subprocess
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal, TypedDict
 
@@ -52,7 +53,13 @@ def path_parts(path: str) -> tuple[str, ...]:
     return parts
 
 
+def managed_memory(parts: tuple[str, ...]) -> bool:
+    return any(parent == ".cipher" and child == "memory" for parent, child in pairwise(map(str.lower, parts)))
+
+
 def exportable(parts: tuple[str, ...]) -> bool:
+    if managed_memory(parts):
+        return False
     for part in map(str.lower, parts):
         if part in _EXCLUDED_NAMES or (part.startswith(".env.") and part != ".env.example"):
             return False

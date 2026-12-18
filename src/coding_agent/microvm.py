@@ -17,6 +17,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import uuid4
 
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
+from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, managed_memory, path_parts
 from coding_agent.tools import workspace_tool_definitions
 
 
@@ -345,8 +346,17 @@ class MicroVMTools:
     async def review_patch(self) -> RemotePatch | None:
         await self.active_workspace()
         files = (await self._send("/workspace")).get("files")
-        if not isinstance(files, list):
+        if not isinstance(files, list) or len(files) > MAX_WORKSPACE_FILES:
             raise RemoteError("The MicroVM runner returned an invalid workspace snapshot.")
+        # The guest can create its own memory files. Never apply them or adopt
+        # them as the baseline for future reviews of ordinary project changes.
+        files = [
+            item for item in files
+            if not (
+                isinstance(item, dict) and isinstance(item.get("path"), str)
+                and managed_memory(path_parts(item["path"]))
+            )
+        ]
         patch = await asyncio.to_thread(build_patch, self.baseline, files)
         return None if patch.empty else RemotePatch(self, patch, files)
 
