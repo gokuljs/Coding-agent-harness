@@ -1,6 +1,6 @@
 import { KeyCodes } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
@@ -390,8 +390,103 @@ test("the manual developer log path stays visible while the worker starts", asyn
   }
 })
 
+test("exit offers review before closing and waits for the worker to finish", async () => {
+  const { terminal, emit, sent, exited } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(context)
+      emit({ type: "memory_pending", count: 2 })
+    })
+    const ready = await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    expect(ready).not.toContain("unsaved")
+    act(() => terminal.mockInput.pressCtrlC())
+    const menu = await terminal.waitForFrame((frame) => frame.includes("▸ Review memories"))
+    expect(menu).toContain("2 unsaved memory suggestions")
+    expect(menu).toContain("Discard and exit")
+    expect(menu).toContain("Esc cancel")
+    expect(menu).toContain("60%")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "command", name: "exit" }])
+    expect(exited()).toBe(false)
+    act(() => emit({ type: "approval_required", approval_id: "q", name: "save_memory", details: "Local diff" }))
+    await terminal.waitForFrame((frame) => frame.includes("Local diff"))
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressArrow("right"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent[1]).toEqual({ type: "approval", approval_id: "q", approved: true })
+    expect(exited()).toBe(false)
+    act(() => emit({ type: "exit_ready" }))
+    expect(exited()).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("cancel restores the draft and discard exits without a memory write", async () => {
+  const { terminal, emit, sent, exited } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "memory_pending", count: 1 })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("unfinished draft")
+    act(() => terminal.mockInput.pressCtrlC())
+    await terminal.waitForFrame((frame) => frame.includes("1 unsaved memory suggestion"))
+    act(() => terminal.mockInput.pressArrow("up"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Cancel"))
+    act(() => terminal.mockInput.pressEnter())
+    await terminal.waitForFrame((frame) => !frame.includes("Discard and exit") && frame.includes("unfinished draft"))
+    expect(exited()).toBe(false)
+    act(() => terminal.mockInput.pressCtrlC())
+    act(() => terminal.mockInput.pressArrow("down"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Discard and exit"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([])
+    expect(exited()).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("Ctrl+C copies selected text before checking pending suggestions and exits directly for an empty queue", async () => {
+  const { terminal, emit, sent, exited } = await renderApp(88, 24, true)
+  const copy = spyOn(terminal.renderer, "copyToClipboardOSC52").mockReturnValue(true)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "assistant", text: "Copy this sentence" })
+      emit({ type: "memory_pending", count: 1 })
+    })
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Copy this sentence"))
+    const lines = frame.split("\n")
+    const y = lines.findIndex((line) => line.includes("Copy this sentence"))
+    const x = lines[y].indexOf("Copy this sentence")
+    await act(async () => terminal.mockMouse.drag(x, y, x + 7, y))
+    act(() => terminal.mockInput.pressCtrlC())
+    expect(copy).toHaveBeenCalledTimes(1)
+    expect(exited()).toBe(false)
+    expect(terminal.captureCharFrame()).not.toContain("Discard and exit")
+    act(() => {
+      terminal.renderer.clearSelection()
+      emit({ type: "memory_pending", count: 0 })
+    })
+    act(() => terminal.mockInput.pressCtrlC())
+    expect(exited()).toBe(true)
+    expect(sent).toEqual([])
+  } finally {
+    copy.mockRestore()
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string) {
   const sent: WorkerRequest[] = []
+  let didExit = false
   let receive: ((event: WorkerEvent) => void) | undefined
   const terminal = await testRender(
     <App
@@ -406,14 +501,15 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
           async close() {},
         }
       }}
-      onExit={() => {}}
+      onExit={() => { didExit = true }}
     />,
-    { width, height, useMouse },
+    { width, height, useMouse, exitOnCtrlC: false },
   )
   await terminal.waitForFrame((frame) => frame.includes("Starting worker"))
   return {
     terminal,
     sent,
+    exited: () => didExit,
     emit(event: WorkerEvent) {
       if (!receive) throw new Error("Worker event handler is missing.")
       receive(event)

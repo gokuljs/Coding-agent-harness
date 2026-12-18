@@ -79,6 +79,12 @@ test("clearing history requires an explicit worker confirmation", () => {
   expect(() => parseWorkerEvent('{"type":"clear"}')).toThrow()
 })
 
+test("the worker reports pending memory counts and completed exit reviews", () => {
+  expect(parseWorkerEvent('{"type":"memory_pending","count":0}')).toEqual({ type: "memory_pending", count: 0 })
+  expect(parseWorkerEvent('{"type":"exit_ready"}')).toEqual({ type: "exit_ready" })
+  expect(() => parseWorkerEvent('{"type":"memory_pending","count":-1}')).toThrow()
+})
+
 test("sandbox activity is parsed and bounded without discarding the event", () => {
   const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
   expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)

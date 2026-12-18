@@ -1,7 +1,7 @@
 export const commands = ["context", "memory", "skills", "microcompact", "compact", "clear"] as const
 
 export type WorkerRequest =
-  | { type: "command"; name: typeof commands[number]; argument?: string }
+  | { type: "command"; name: typeof commands[number] | "exit"; argument?: string }
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean; cancelled?: boolean }
   | { type: "apply_patch" }
@@ -45,6 +45,8 @@ export type ContextUsage = {
 export type WorkerEvent =
   | ContextUsage
   | { type: "cleared" }
+  | { type: "memory_pending"; count: number }
+  | { type: "exit_ready" }
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
   | { type: "execution_mode"; mode: ExecutionMode }
@@ -82,6 +84,10 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "memory_pending":
+      if (count(data.count)) return { type: data.type, count: data.count }
+      break
+    case "exit_ready":
     case "cleared":
       return { type: data.type }
     case "context":

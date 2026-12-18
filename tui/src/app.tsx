@@ -14,6 +14,7 @@ const phaseLabels: Record<Phase, string> = {
 }
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ")
+const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
 function memoryReview(name?: string) {
   switch (name) {
@@ -56,6 +57,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     : [])
   const [status, setStatus] = useState("Starting worker")
   const [context, setContext] = useState<ContextUsage | null>(null)
+  const [pending, setPending] = useState(0)
+  const [exitChoice, setExitChoice] = useState<number | null>(null)
+  const choosingExit = exitChoice !== null
   const [executionMode, setExecutionMode] = useState<ExecutionMode | null>(null)
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
@@ -79,8 +83,17 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "memory_pending":
+          setPending(event.count)
+          if (!event.count) setExitChoice(null)
+          break
+        case "exit_ready":
+          onExit()
+          break
         case "cleared":
           setEntries([])
+          setPending(0)
+          setExitChoice(null)
           setFocus("composer")
           break
         case "context":
@@ -145,6 +158,8 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       if (!active) return
       connection.current = null
       setApproval(null)
+      setExitChoice(null)
+      setPending(0)
       setConnected(false)
       setStatus("Worker disconnected")
       const endedAt = performance.now()
@@ -188,7 +203,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   function submit() {
     const input = composer.current
     const worker = connection.current
-    if (!input || !worker || !connected) return
+    if (!input || !worker || !connected || choosingExit) return
     const draft = input.plainText
     try {
       const request = parseSubmission(draft)
@@ -229,7 +244,27 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()
       if (selection) renderer.copyToClipboardOSC52(selection)
+      else if (pending > 0 && connected) setExitChoice(0)
       else onExit()
+      return
+    }
+    if (choosingExit) {
+      key.preventDefault()
+      if (key.name === "escape") setExitChoice(null)
+      if (key.name === "up" || key.name === "down" || key.name === "tab") {
+        const step = key.name === "up" || key.shift ? -1 : 1
+        setExitChoice((exitChoice + step + exitChoices.length) % exitChoices.length)
+      }
+      if (key.name === "return" || key.name === "enter") {
+        setExitChoice(null)
+        if (exitChoice === 0) {
+          void connection.current?.send({ type: "command", name: "exit" }).catch((error: unknown) => {
+            addEntry("Could not start memory review", errorText(error), colors.error)
+          })
+        } else if (exitChoice === 1) {
+          onExit()
+        }
+      }
       return
     }
     if (key.name === "pageup" || key.name === "pagedown") {
@@ -256,9 +291,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const composerFocused = connected && activeFocus === "composer"
-  const reviewFocused = activeFocus === "review"
-  const transcriptFocused = activeFocus === "transcript"
+  const composerFocused = !choosingExit && connected && activeFocus === "composer"
+  const reviewFocused = !choosingExit && activeFocus === "review"
+  const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const footer = !connected
     ? "Ctrl+C exit"
     : reviewFocused
@@ -329,7 +364,17 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </box>
         ))}
       </scrollbox>
-      {approval && (
+      {choosingExit && (
+        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
+          <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
+          {exitChoices.map((label, index) => (
+            <text key={label} fg={index === exitChoice ? colors.accent : colors.text}>
+              {index === exitChoice ? "▸ " : "  "}{label}
+            </text>
+          ))}
+        </box>
+      )}
+      {approval && !choosingExit && (
         <box
           flexShrink={0}
           flexDirection="column"
@@ -363,6 +408,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         </text>
       )}
       <box
+        visible={!choosingExit}
         flexDirection="column"
         flexShrink={0}
         border={["top"]}
@@ -388,7 +434,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           ]}
         />
       </box>
-      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>{footer}</text>
+      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
+        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : footer}
+      </text>
     </box>
   )
 }
