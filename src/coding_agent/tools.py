@@ -445,6 +445,19 @@ def _host_executable(name: str) -> str:
     return executable
 
 
+def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool) -> bool:
+    """Keep search prefixes intact and retain the most recent command output."""
+    buffer.extend(chunk)
+    if len(buffer) <= MAX_OUTPUT_BYTES:
+        return False
+    if prefix_only:
+        del buffer[MAX_OUTPUT_BYTES:]
+    else:
+        half = MAX_OUTPUT_BYTES // 2
+        del buffer[half:-half]
+    return True
+
+
 async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False) -> _ProcessOutput:
     allowed_environment = (
         "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TMP", "TEMP",
@@ -468,9 +481,7 @@ async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool 
     try:
         async with asyncio.timeout(timeout):
             while chunk := await process.stdout.read(8192):
-                remaining = MAX_OUTPUT_BYTES - len(data)
-                data.extend(chunk[:remaining])
-                if not truncated and len(chunk) > remaining:
+                if _capture(data, chunk, prefix_only=stop_on_limit) and not truncated:
                     truncated = True
                     if stop_on_limit:
                         _kill_group(process.pid)

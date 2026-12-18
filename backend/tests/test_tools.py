@@ -160,6 +160,14 @@ class WorkspaceToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((nested / "ran-command").exists())
 
     @unittest.skipUnless(shutil.which("bash"), "Bash is required")
+    async def test_long_bash_output_preserves_the_final_failure(self) -> None:
+        command = "printf start; printf '%040000d' 0; printf 'AssertionError: wrong status'; exit 3"
+        result = await (await self.tools.prepare("bash", {"command": command})).execute()
+        self.assertTrue(result.startswith("Exit code 3\nstart"))
+        self.assertIn("AssertionError: wrong status", result[-100:])
+        self.assertLess(len(result), 33000)
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash is required")
     async def test_bash_output_limit_and_timeout(self) -> None:
         large = await self.tools.prepare("bash", {"command": "printf '%040000d' 0"})
         output = await large.execute()
