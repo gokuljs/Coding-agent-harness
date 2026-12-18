@@ -134,3 +134,45 @@ class ManualCompactionTests(SessionCase):
             await self.send(type="command", name="compact")
             self.assertEqual(original, self.session._history)
             self.assertIn("Kept the original", str(self.events))
+
+
+class AutomaticCompactionTests(SessionCase):
+    async def test_one_large_result_crosses_both_thresholds_and_queued_work_finishes_first(self):
+        from pydantic_ai.usage import RequestUsage
+        from coding_agent.context.limits import ModelLimits
+        from test_context_session import MEMORIES
+
+        self.limits = ModelLimits("test", 16000, 4000)
+        (self.root / "source").write_text("hello" * 2100)
+        self.start(ModelResponse(
+            [ToolCallPart("read", {"path": "source"}, "only-read")],
+            usage=RequestUsage(input_tokens=6500, output_tokens=50),
+        ), answer(MEMORIES), answer(SUMMARY), answer("first"), answer("second"))
+        await self.session.handle({"type": "prompt", "text": "read source"})
+        await self.send(type="prompt", text="next")
+        self.assertEqual(self.model.request.await_count, 5)
+        self.assertNotIn("Trimmed older", str(self.events))
+        self.assertIn("Conversation summarized", str(self.events))
+        self.assertEqual(sum(e.get("phase") == "started" for e in self.events), 1)
+        self.assertEqual(self.model.request.await_args_list[3].args[0][-1].parts[0].tool_call_id, "only-read")
+        self.assertEqual(self.events[-3]["text"], "second")
+        self.assertEqual(self.events[-2]["phase"], "idle")
+        self.assertIn("1 memory suggestion pending", self.events[-1]["text"])
+        await self.session.close()
+        await replay(self.tape)
+
+    async def test_budget_accepts_exact_fit_but_stops_oversized_input(self):
+        from coding_agent.context.limits import ModelLimits
+
+        self.start()
+        self.session._history.append(ModelRequest.user_text_prompt("hello"))
+        limit = self.session._meter.snapshot(self.session._prepare())["used"]
+        self.limits = ModelLimits("test", input_cap=limit)
+        self.start(answer("ok"))
+        await self.send(type="prompt", text="hello")
+        self.model.request.assert_awaited_once()
+        self.model.reset_mock()
+        self.start()
+        await self.send(type="prompt", text="hello" * 20)
+        self.model.request.assert_not_awaited()
+        self.assertIn("Input exceeds", str(self.events))

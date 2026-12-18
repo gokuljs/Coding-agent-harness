@@ -37,6 +37,10 @@ from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
 
 
+class InputLimitExceeded(ValueError):
+    """The next input would exceed the configured model budget."""
+
+
 class PreparedTool(Protocol):
     @property
     def approval(self) -> str | None: ...
@@ -468,18 +472,28 @@ class AgentSession:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
-            if self._meter and self._fresh_results:
-                usage = self._meter.snapshot(self._prepare())
-                if threshold(usage["used"], usage["input_limit"]) == "microcompact":
-                    self._trim()
             self._status("model")
+            if self._meter:
+                usage = self._meter.snapshot(self._prepare())
+                action = threshold(usage["used"], usage["input_limit"])
+                if action == "compact":
+                    await self._compact()
+                    if self._steering:
+                        self._apply_steering()
+                elif action == "microcompact" and self._fresh_results:
+                    self._trim()
             with self._stage("model"):
                 request = self._prepare()
-                if self._meter:
-                    self._send(self._meter.snapshot(request))
+                snapshot = self._meter.snapshot(request) if self._meter else None
+                if snapshot:
+                    self._send(snapshot)
                 messages, tools = request.messages, request.tools
                 self._record_request(tools)
                 try:
+                    if snapshot and snapshot["input_limit"] is not None and snapshot["used"] > snapshot["input_limit"]:
+                        self._send({"type": "warning", "message": "Input exceeds the model limit. "
+                                    "Use /microcompact, /compact or /clear to free space."})
+                        raise InputLimitExceeded
                     response = await self._model.request(messages, tools)
                 except (Exception, asyncio.CancelledError) as error:
                     self._record("model_error", {"type": type(error).__name__})
