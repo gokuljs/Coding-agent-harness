@@ -1,7 +1,8 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { parseSubmission, type Approval, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
+import { contextMeter } from "./context"
+import { parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
 const colors = {
@@ -53,6 +54,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
   const [status, setStatus] = useState("Starting worker")
+  const [context, setContext] = useState<ContextUsage | null>(null)
   const [executionMode, setExecutionMode] = useState<ExecutionMode | null>(null)
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
@@ -60,7 +62,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
 
-  const reviewSpace = height - (width < 80 ? 10 : 9)
+  const reviewSpace = height - (width < 80 ? 10 : 9) - (context ? 1 : 0)
   const reviewRows = Math.max(1, Math.min(10, reviewSpace))
   const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
   const activeFocus = surfaces.includes(focus) ? focus : "composer"
@@ -75,6 +77,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "context":
+          setContext(event)
+          break
         case "message":
           if (event.role === "user") addEntry("You", event.text, colors.accent)
           else addEntry("Agent", event.text, colors.text)
@@ -334,6 +339,11 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
                 {reviewButton(true)}
               </box>}
         </box>
+      )}
+      {context && (
+        <text paddingX={1} fg={colors.accent} truncate flexShrink={0}>
+          {contextMeter(context, width - 2)}
+        </text>
       )}
       <box
         flexDirection="column"

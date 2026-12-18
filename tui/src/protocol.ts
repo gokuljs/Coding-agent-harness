@@ -28,7 +28,19 @@ export type Approval = {
   details: string
 }
 
+export type ContextUsage = {
+  type: "context"
+  model: string
+  used: number
+  capacity: number | null
+  reserved: number
+  input_limit: number | null
+  estimated: boolean
+  breakdown: Record<string, number>
+}
+
 export type WorkerEvent =
+  | ContextUsage
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
   | { type: "execution_mode"; mode: ExecutionMode }
@@ -42,6 +54,18 @@ export type WorkerEvent =
   | { type: "sandbox_activity"; label: string; text: string }
   | { type: "error" | "warning"; message: string }
 
+function count(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
+}
+
+function limit(value: unknown): value is number | null {
+  return value === null || (count(value) && value > 0)
+}
+
+function tokenBreakdown(value: unknown): value is Record<string, number> {
+  return value !== null && typeof value === "object" && !Array.isArray(value) && Object.values(value).every(count)
+}
+
 export function parseWorkerEvent(line: string): WorkerEvent {
   const value: unknown = JSON.parse(line)
   if (!value || typeof value !== "object") {
@@ -54,6 +78,15 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "context":
+      if (count(data.used) && count(data.reserved) && limit(data.capacity) && limit(data.input_limit) &&
+        typeof data.estimated === "boolean" && tokenBreakdown(data.breakdown)) {
+        return {
+          type: data.type, model: string("model"), used: data.used, reserved: data.reserved,
+          capacity: data.capacity, input_limit: data.input_limit, estimated: data.estimated, breakdown: data.breakdown,
+        }
+      }
+      break
     case "message":
       if (data.role === "user" || data.role === "assistant") {
         return { type: data.type, role: data.role, text: string("text") }

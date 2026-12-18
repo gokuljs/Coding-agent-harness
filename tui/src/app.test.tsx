@@ -5,6 +5,45 @@ import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
 
+const context = {
+  type: "context", model: "example", capacity: 16000, reserved: 4000, input_limit: 12000, used: 7200,
+  estimated: true, breakdown: { system: 200, conversation: 7000 },
+} as const
+
+test("the meter uses available input and stays visible during a narrow approval", async () => {
+  const { terminal, emit } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(context)
+    })
+    const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
+    expect(ready).toContain("~7,200 / 12,000")
+    expect(ready).toContain("█")
+    act(() => {
+      terminal.resize(48, 12)
+      emit({ type: "approval_required", name: "edit", approval_id: "1", details: "Review this diff" })
+      emit({ ...context, estimated: false, input_limit: 9000 })
+    })
+    const compact = await terminal.waitForFrame((frame) => frame.includes("80%"))
+    expect(compact).toContain("Review this diff")
+    expect(compact).toContain("7,200 / 9,000")
+    expect(compact).not.toContain("~7,200")
+    expect(compact).toContain("Enter send")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => emit({ ...context, capacity: null, input_limit: null }))
+    const unknown = await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
+    expect(unknown).toContain("~7,200 tokens")
+    expect(unknown).not.toContain("%")
+    expect(unknown).toContain("▸ Deny")
+    expect(unknown).toContain("Tab focus")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test.each([
   ["local", "Local"],
   ["microvm", "MicroVM"],

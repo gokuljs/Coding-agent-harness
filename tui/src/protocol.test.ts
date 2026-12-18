@@ -58,6 +58,22 @@ test("the worker protocol reports only supported execution modes", () => {
   expect(() => parseWorkerEvent('{"type":"execution_mode","mode":"invalid"}')).toThrow("invalid worker event")
 })
 
+test("context snapshots allow unknown limits and reject malformed usage", () => {
+  const snapshot = {
+    type: "context", model: "local", used: 7200, capacity: 16000, reserved: 4000, input_limit: 12000,
+    estimated: false, breakdown: { instructions: 200, conversation: 7000 },
+  } satisfies WorkerEvent
+  const unknown = { ...snapshot, capacity: null, input_limit: null, estimated: true }
+  expect(parseWorkerEvent(JSON.stringify(snapshot))).toEqual(snapshot)
+  expect(parseWorkerEvent(JSON.stringify(unknown))).toEqual(unknown)
+  for (const invalid of [
+    { used: -1 }, { capacity: 0 }, { input_limit: 0 }, { reserved: 1.5 },
+    { estimated: 1 }, { breakdown: [] }, { breakdown: { memory: -2 } },
+  ]) {
+    expect(() => parseWorkerEvent(JSON.stringify({ ...snapshot, ...invalid }))).toThrow()
+  }
+})
+
 test("sandbox activity is parsed and bounded without discarding the event", () => {
   const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
   expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
