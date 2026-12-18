@@ -26,7 +26,9 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.context import PreparedRequest, prepare_request
-from coding_agent.context.compaction import threshold, trim_results
+from coding_agent.context.compaction import (
+    SUMMARY_PROMPT, parse_summary, summary_candidates, threshold, trim_results,
+)
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.maintenance import ModelClient, generate, transcript
 from coding_agent.context.privacy import PRIVATE, private_event
@@ -136,14 +138,16 @@ class AgentSession:
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._closed = False
         self._command: str | None = None
+        self._notify_pending = False
         self._history_change: str | None = None
         self._fresh_results = False
 
-    def _prepare(self) -> PreparedRequest:
+    def _prepare(self, history: list[ModelMessage] | None = None) -> PreparedRequest:
+        history = self._history if history is None else history
         tools = self._tools.definitions
         if self._project:
-            return prepare_request(self._history, [*tools, *PROJECT_TOOLS], sections=self._project.sections())
-        return prepare_request(self._history, tools)
+            return prepare_request(history, [*tools, *PROJECT_TOOLS], sections=self._project.sections())
+        return prepare_request(history, tools)
 
     def show_context(self, *, startup: bool = False) -> None:
         if self._meter:
@@ -214,7 +218,7 @@ class AgentSession:
         if name == "context":
             self.show_context()
             return
-        if not self._project or name not in ("skills", "memory", "exit", "clear", "microcompact") or not isinstance(argument, str):
+        if not self._project or name not in ("skills", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
             self._send({"type": "error", "message": "Unknown command."})
             return
         if self._task is not None:
@@ -227,6 +231,10 @@ class AgentSession:
         project = self._project
         assert project is not None
         try:
+            if name == "compact":
+                self._status("model")
+                await self._compact()
+                return
             if name == "microcompact":
                 if not self._trim():
                     self._message("assistant", "No older tool output to trim.")
@@ -270,6 +278,46 @@ class AgentSession:
             if not self._closed:
                 self.show_context()
                 self._send({"type": "status", "phase": "idle"})
+                self._notify_if_idle()
+
+    def _notify_if_idle(self) -> None:
+        if not self._notify_pending or not self._project:
+            return
+        self._notify_pending = False
+        count = self._project.memory.pending_count
+        if count:
+            noun = "suggestion" if count == 1 else "suggestions"
+            self._send({"type": "message", "role": "assistant",
+                        "text": f"{count} memory {noun} pending · /memory to review"})
+
+    async def _compact(self) -> bool:
+        if not self._meter or len(self._history) < 3:
+            self._send({"type": "warning", "message": "There is no earlier conversation to summarize."})
+            return False
+        self._send({"type": "message", "role": "assistant", "text": "Summarizing the conversation…"})
+        await self._extract(clearing=False)
+        self._notify_pending = True
+        try:
+            source = transcript(self._history, self._meter)
+            text = await generate(self._model, self._meter, SUMMARY_PROMPT + source)
+            summary = parse_summary(text)
+            fresh = TokenMeter(self._meter.limits)
+            current = fresh.snapshot(self._prepare())["used"]
+            limit = fresh.limits.input_limit
+            for history in summary_candidates(self._history, summary):
+                used = fresh.snapshot(self._prepare(history))["used"]
+                if used < current and (limit is None or used <= limit):
+                    self._private = True
+                    self._replace_history(history, "compact")
+                    self._send({"type": "message", "role": "assistant", "text": "Conversation summarized."})
+                    self.show_context()
+                    return True
+        except Exception:
+            # A provider error or malformed summary may contain private context.
+            pass
+        self._send({"type": "warning", "message": "Could not make a shorter, valid summary. "
+                    "Kept the original conversation."})
+        return False
 
     def _trim(self) -> bool:
         self._fresh_results = False
@@ -369,6 +417,7 @@ class AgentSession:
             self._task = None
             if not self._closed:
                 self._status("idle")
+                self._notify_if_idle()
 
     async def _run_patch_review(self) -> None:
         if self._review_patch is None:

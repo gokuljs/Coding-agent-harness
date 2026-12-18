@@ -92,3 +92,45 @@ SUMMARY = (
     '"changed_files":[],"decisions":[],"open_tasks":["test"],"failures":[],'
     '"verification":["passed"],"next_steps":["finish"]}'
 )
+
+
+class ManualCompactionTests(SessionCase):
+    async def test_memory_is_queued_before_summary_then_announced_when_idle(self):
+        from test_context_session import MEMORIES
+
+        self.start(answer("earlier " * 1000), answer(MEMORIES), answer(SUMMARY), answer("continued"))
+        await self.send(type="prompt", text="fix bug")
+        await self.send(type="command", name="compact")
+        ordinary, extract, summary = self.model.request.await_args_list
+        self.assertTrue(ordinary.args[1])
+        self.assertIn("Extract lasting", str(extract.args[0]))
+        self.assertIn("Summarize this", str(summary.args[0]))
+        self.assertFalse(extract.args[1] or summary.args[1])
+        self.assertEqual(self.project.memory.pending_count, 1)
+        self.assertFalse((self.root / ".cipher").exists())
+        self.assertEqual(self.events[-2]["phase"], "idle")
+        self.assertIn("1 memory suggestion pending", self.events[-1]["text"])
+        self.assertNotIn("approval_required", str(self.events))
+        self.assertIn("Conversation summary", str(self.session._history))
+        await self.send(type="prompt", text="continue")
+        self.assertNotIn("checked files", str(self.tape))
+        await self.session.close()
+        await replay(self.tape)
+
+    async def test_extraction_failure_is_independent_of_summary_success(self):
+        self.start(answer("progress " * 1000), answer("bad"), answer(SUMMARY))
+        await self.send(type="prompt", text="fix bug")
+        await self.send(type="command", name="compact")
+        self.assertIn("Conversation summary", str(self.session._history))
+        self.assertIn("No new memories", str(self.events))
+        self.assertNotIn("approval_required", str(self.events))
+
+    async def test_malformed_or_oversized_summary_keeps_original(self):
+        self.start(answer("done"), answer("[]"), answer("invalid"), answer("[]"),
+                   answer(SUMMARY.replace("fix bug", "large" * 1000)))
+        await self.send(type="prompt", text="fix bug")
+        original = self.session._history.copy()
+        for _ in range(2):
+            await self.send(type="command", name="compact")
+            self.assertEqual(original, self.session._history)
+            self.assertIn("Kept the original", str(self.events))
