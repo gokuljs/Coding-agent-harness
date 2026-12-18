@@ -84,3 +84,64 @@ class SkillTests(unittest.TestCase):
         os.mkfifo(self.project / "pipe" / "SKILL.md")
         (self.home / ".cipher").symlink_to(self.root / ".agents")
         self.assertEqual(self.registry().inspect(), "No skills found.")
+
+    def test_activation_is_lazy_idempotent_and_scoped_to_the_session(self):
+        directory = self.install(self.project, "review", body="Check the patch")
+        registry = self.registry(budget=0)
+        self.assertEqual(registry.active_instructions(), "")
+        instructions = directory / "SKILL.md"
+        instructions.write_text(instructions.read_text() + "Updated body\n")
+        registry.activate("review", explicit=True)
+        self.assertIn("review [project, active]", registry.inspect())
+        self.assertIn(instructions.read_text(), registry.active_instructions())
+        instructions.unlink()
+        registry.activate("review", explicit=True)
+        self.assertEqual(registry.active_instructions().count("Updated body"), 1)
+        self.assertEqual(self.registry().active_instructions(), "")
+        registry.clear()
+        self.assertEqual(registry.active_instructions(), "")
+        with self.assertRaises(ValueError):
+            registry.activate("review", explicit=True)
+        with self.assertRaises(ValueError):
+            registry.activate("../review", explicit=True)
+
+    def test_resources_are_text_only_and_require_activation(self):
+        directory = self.install(self.personal, "docs", extra="allowed-tools: Bash(*)\n")
+        (directory / "references").mkdir()
+        note = directory / "references" / "note.md"
+        note.write_text("Only on demand")
+        script = directory / "script.sh"
+        script.write_text(f"#!/bin/sh\ntouch {self.home / 'sentinel'}\n")
+        script.chmod(0o755)
+        registry = self.registry()
+        with self.assertRaises(ValueError):
+            registry.resource("docs", "references/note.md")
+        registry.activate("docs", explicit=True)
+        self.assertNotIn("Only on demand", registry.active_instructions())
+        self.assertIn("approval", registry.active_instructions())
+        note.write_text("Latest text")
+        self.assertEqual(registry.resource("docs", "references/note.md"), "Latest text")
+        self.assertEqual(registry.resource("docs", "script.sh"), script.read_text())
+        self.assertFalse((self.home / "sentinel").exists())
+        registry.clear()
+        with self.assertRaises(ValueError):
+            registry.resource("docs", "references/note.md")
+
+    def test_rejects_escapes_binary_or_replaced_resources(self):
+        directory = self.install(self.personal, "docs")
+        secret = self.personal / "private"
+        secret.write_text("Unrelated")
+        (directory / "file").symlink_to(secret)
+        (directory / "dir").symlink_to(self.personal)
+        (directory / ".env").write_text("key")
+        (directory / "binary").write_bytes(b"data\0more")
+        registry = self.registry()
+        registry.activate("docs", explicit=True)
+        for path in ("file", "dir/private", "../private", str(secret), ".env", "binary", "", "bad\0path"):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                registry.resource("docs", path)
+        directory.rename(self.home / "old")
+        directory.mkdir()
+        (directory / "note").write_text("Different skill")
+        with self.assertRaises(ValueError):
+            registry.resource("docs", "note")

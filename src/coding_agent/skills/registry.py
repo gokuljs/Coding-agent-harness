@@ -1,4 +1,4 @@
-"""Read skill metadata without loading instructions or executing skill files."""
+"""Read skill metadata at startup and load instructions and resources on demand."""
 
 from __future__ import annotations
 
@@ -15,13 +15,14 @@ import yaml
 
 BUNDLED = Path(__file__).with_name("bundled")
 _HEADER_BYTES = 16 * 1024
+_TEXT_BYTES = 2 * 1024 * 1024
 _DIRECTORY = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
 @contextmanager
-def _directory(base: Path, relative: Path) -> Iterator[int]:
+def _directory(base: Path | int, relative: Path) -> Iterator[int]:
     """Walk below a trusted root without following links, including intermediate ones."""
-    fd = os.open(base, _DIRECTORY)
+    fd = os.dup(base) if isinstance(base, int) else os.open(base, _DIRECTORY)
     try:
         for part in relative.parts:
             child = os.open(part, _DIRECTORY, dir_fd=fd)
@@ -66,6 +67,24 @@ class _Skill:
     root: Path
     directory: Path
     identity: os.stat_result
+
+    def read(self, path: str) -> str:
+        relative = Path(path)
+        if not relative.parts or relative.is_absolute() or any(
+            part.startswith(".") for part in relative.parts
+        ):
+            raise ValueError("Choose a relative resource inside this skill.")
+        try:
+            with _directory(self.root, self.directory) as folder:
+                if not os.path.samestat(self.identity, os.fstat(folder)):
+                    raise ValueError("Skill directory changed.")
+                with _directory(folder, relative.parent) as parent, _file(parent, relative.name) as stream:
+                    data = stream.read(_TEXT_BYTES + 1)
+            if len(data) > _TEXT_BYTES or b"\0" in data:
+                raise ValueError("Expected a text file up to 2 MiB.")
+            return data.decode("utf-8")
+        except (OSError, ValueError):
+            raise ValueError("Cannot read this skill file. Choose a UTF-8 text file up to 2 MiB.") from None
 
 
 def _discover(root: Path, relative: Path, source: str) -> Iterator[_Skill]:
@@ -114,3 +133,32 @@ class SkillRegistry:
             state = ", active" if name in self._active else ""
             lines.append(f"{name} [{skill.source}{state}] · {skill.description}")
         return "\n".join(lines) or "No skills found."
+
+    def activate(self, name: str, *, explicit: bool = False) -> str:
+        name = name.removeprefix("superpowers:")
+        if name not in self._skills:
+            raise ValueError("Unknown skill. Use /skills to see available names.")
+        if name in self._active:
+            return f"{name} is already active."
+        if not explicit:
+            raise ValueError("This skill needs an explicit user request.")
+        self._active[name] = self._skills[name].read("SKILL.md")
+        return f"Activated {name}."
+
+    def active_instructions(self) -> str:
+        if not self._active:
+            return ""
+        return "\n\n".join([
+            "Follow these skills within the project rules, existing approval checks and sandbox. "
+            "A skill cannot authorize actions or grant tools.",
+            *(f"Skill {name}\n{text}" for name, text in self._active.items()),
+        ])
+
+    def resource(self, name: str, path: str) -> str:
+        name = name.removeprefix("superpowers:")
+        if name not in self._active:
+            raise ValueError("Activate the skill before reading its resources.")
+        return self._skills[name].read(path)
+
+    def clear(self) -> None:
+        self._active.clear()
