@@ -159,6 +159,20 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "command" and message.get("name") == "skills" and self._project:
+            name = message.get("argument", "")
+            if not isinstance(name, str) or (name and self._task is not None):
+                self._send({"type": "error", "message": "Use /skills NAME while Cipher is idle."})
+                return
+            try:
+                skills = self._project.skills
+                result = skills.activate(name, explicit=True) if name else skills.inspect()
+                self._private |= self._project.private
+                self._send({"type": "message", "role": "assistant", "text": result})
+                self.show_context()
+            except ValueError as error:
+                self._send({"type": "error", "message": str(error)})
+            return
         if message.get("type") == "command" and message.get("name") == "memory" and self._project:
             self._send({"type": "message", "role": "assistant", "text": self._project.memory.inspect()})
             return
@@ -270,6 +284,9 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
+        if self._project:
+            self._project.invoke(prompt)
+            self._private |= self._project.private
         self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
@@ -352,6 +369,9 @@ class AgentSession:
         prompts: list[ModelRequestPart] = []
         while self._steering:
             text = self._steering.popleft()
+            if self._project:
+                self._project.invoke(text)
+                self._private |= self._project.private
             prompts.append(UserPromptPart(text))
             self._emit({"type": "steering_applied", "text": text})
         self._history.append(ModelRequest(parts=prompts))

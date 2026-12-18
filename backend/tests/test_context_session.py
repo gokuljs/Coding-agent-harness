@@ -75,3 +75,20 @@ class ContextSessionTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("private topic", json.dumps(self.tape))
         self.assertNotIn("project rule", json.dumps(self.tape))
         await replay(self.tape)
+
+    async def test_manual_activation_and_automatic_tool_share_the_registry(self):
+        self.start(ModelResponse([ToolCallPart("activate_skill", {"name": "code-review"})]), answer("done"))
+        await self.send(type="command", name="skills")
+        self.assertIn("code-review [bundled]", str(self.events))
+        await self.send(type="command", name="skills", argument="verification-before-completion")
+        self.model.request.assert_not_awaited()
+        await self.send(type="prompt", text="Use $systematic-debugging for this bug.")
+        first, second = self.model.request.await_args_list
+        first_text = first.args[0][0].parts[-1].content
+        self.assertIn("Skill verification-before-completion", first_text)
+        self.assertIn("Skill systematic-debugging", first_text)
+        self.assertNotIn("Skill code-review", first_text)
+        self.assertIn("Skill code-review", second.args[0][0].parts[-1].content)
+        self.assertIn("lookup_skills", [tool.name for tool in second.args[1]])
+        await self.session.close()
+        await replay(self.tape)
