@@ -1,5 +1,3 @@
-import unittest
-
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 
 from coding_agent.feedback.engine import FeedbackEngine
@@ -8,6 +6,15 @@ from test_context_session import SessionCase, answer
 
 
 class MutationTests(SessionCase):
+    async def test_only_the_active_recording_is_excluded_from_shell_changes(self):
+        engine = FeedbackEngine(self.root)
+        engine.recording_path = "session.partial"
+        before = await engine.before_tool("bash", {})
+        (self.root / "session.partial").touch()
+        (self.root / "project.partial").touch()
+        await engine.after_tool("bash", {}, before, "done")
+        self.assertEqual(engine.state.changed_files, {"project.partial"})
+
     async def test_file_and_failing_shell_changes_are_tracked_after_approval(self):
         engine = FeedbackEngine(self.root)
         self.start(ModelResponse([
