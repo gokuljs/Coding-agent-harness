@@ -64,5 +64,6 @@ class WorkerRegistrationTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("code_intelligence", calls[0][0])
         self.assertEqual(decisions, ["write", "verification", "verification"])
         self.assertIn("1 passed", calls[1][1])
+        self.assertIn("added a.py", calls[1][1])
         with patch("asyncio.create_subprocess_exec", side_effect=AssertionError):
             await replay(load_recording(recording.path)[1])

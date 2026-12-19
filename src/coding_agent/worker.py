@@ -18,6 +18,7 @@ from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.project import ProjectContext
 from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.providers.review import ReviewProvider
 from coding_agent.feedback.session import VerificationSession
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
@@ -128,6 +129,7 @@ async def _serve(
         review_patch=remote.review_patch if remote is not None else None,
     )
     session.verification = VerificationSession(feedback, session.approve_verification, remote)
+    feedback.providers.append(ReviewProvider(feedback.root))
     stdin = sys.stdin.buffer
     transport = None
     reader = None
