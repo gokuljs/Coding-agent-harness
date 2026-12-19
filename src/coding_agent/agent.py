@@ -39,8 +39,11 @@ from coding_agent.context.usage import TokenMeter
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.formatting import summary as feedback_summary, with_feedback
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
+from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
+from coding_agent.feedback.session import VerificationSession
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
+from coding_agent.tools import PreparedTool as LocalTool
 
 
 class InputLimitExceeded(ValueError):
@@ -129,6 +132,7 @@ class AgentSession:
         self._project = project
         self.trust = trust or TrustStore()
         self.feedback = feedback
+        self.verification: VerificationSession | None = None
         self._verification_prompt = False
         self._trust_requested = False
         self._private_tools = any(t.name == "codebase_status" for t in tools.definitions)
@@ -162,6 +166,8 @@ class AgentSession:
     def _prepare(self, history: list[ModelMessage] | None = None) -> PreparedRequest:
         history = self._history if history is None else history
         tools = self._tools.definitions
+        if self.verification:
+            tools = [*tools, LANGUAGE_TOOL]
         if self._project:
             tools = [*tools, *PROJECT_TOOLS]
         request = prepare_request(history, tools, sections=self._project.sections() if self._project else ())
@@ -427,6 +433,8 @@ class AgentSession:
             clear_logs()
         if self.feedback:
             await self.feedback.close()
+        if self.verification:
+            await self.verification.close()
 
     async def approve_verification(
         self, command: Callable[[], VerificationCommand | Awaitable[VerificationCommand]],
@@ -584,6 +592,8 @@ class AgentSession:
             if reduced is not None and reduced != self._history:
                 self._replace_history(reduced, "recovery")
             private_names = set(getattr(self._tools, "private_tool_names", ()))
+            if self.verification:
+                private_names.add(LANGUAGE_TOOL.name)
             if self._project:
                 private_names.update(tool.name for tool in PROJECT_TOOLS)
             if any(
@@ -735,7 +745,9 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                if self._project and name in {tool.name for tool in PROJECT_TOOLS}:
+                if self.verification and name == LANGUAGE_TOOL.name:
+                    prepared = LocalTool(None, lambda: self.verification.query(arguments))
+                elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)

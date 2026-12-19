@@ -284,6 +284,9 @@ async def replay(events: list[dict[str, Any]]) -> None:
         from coding_agent.socraticode import definitions as search_definitions
 
         definitions.extend(tool for tool in search_definitions() if tool.name in names)
+    if "code_intelligence" in names:
+        from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
+        definitions.append(LANGUAGE_TOOL)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     class ReplaySession(AgentSession):
         async def _before_request(self) -> None:

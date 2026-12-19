@@ -54,6 +54,11 @@ class VerificationSession:
         snapshot = await self.remote._send("/workspace")
         await asyncio.to_thread(self._materialize, snapshot["files"])
 
+    async def query(self, arguments):
+        if self.remote:
+            await self.refresh()
+        return await self.provider.query(**arguments)
+
     def _relative(self, definitions):
         return [str(path.relative_to(self.root)) for path in definitions]
 
