@@ -264,7 +264,7 @@ class SessionTrace:
         elif self._turn and kind in ("verification", "verification_stop"):
             self._turn.verification = "blocked" if kind == "verification_stop" else data["action"]
         elif self._turn and kind == "turn_text":
-            self._turn.shared_text[data["role"]] = data["text"]
+            self._turn.shared_text = data
         elif kind == "approval_decision":
             span = self._span("Cipher approval decision", event, self._tool_parent())
             decision = data.get("decision")

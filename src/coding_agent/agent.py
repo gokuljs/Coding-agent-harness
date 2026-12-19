@@ -575,7 +575,6 @@ class AgentSession:
         outcome: TurnOutcome = "failed"
         error_type = None
         try:
-            self._trace_message("user", prompt)
             self._message("user", prompt)
             try:
                 outcome, error_type = await self._run(prompt)
@@ -747,7 +746,8 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(text)])
                             self._message("assistant", text)
                             return "failed", "VerificationIncomplete"
-                    self._trace_message("assistant", text)
+                    if self._trace_messages:
+                        self._trace(lambda t: self._share_turn(t, prompt, text))
                     if verdict:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
@@ -832,11 +832,12 @@ class AgentSession:
                            resolved=len(diff.resolved), unknown=len(diff.unknown))
         return metrics
 
-    def _trace_message(self, role: str, text: str) -> None:
-        # Share only the initial prompt and accepted answer. Do not include
-        # generated verification reports, rejected drafts or tool transcripts.
-        if self._trace_messages:
-            self._trace(lambda t: t.observe("turn_text", {"role": role, "text": redact(text)}))
+    @staticmethod
+    def _share_turn(telemetry: AgentTelemetry, prompt: str, answer: str) -> None:
+        # A credential may span lines or be echoed without its label. Withhold
+        # both messages if either one trips the sensitive-content filter.
+        if redact(prompt) == prompt and redact(answer) == answer:
+            telemetry.observe("turn_text", {"user": prompt, "assistant": answer})
 
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
         if self._telemetry is None:

@@ -133,6 +133,11 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
                                           cost=Decimal("0.01"), details={"usage-canary": 1})
             return response
 
+    class Echo:
+        async def request(self, messages, tools):
+            # Repeat the value without its sensitive label.
+            return ModelResponse([TextPart(messages[-1].parts[-1].content.splitlines()[-1])])
+
     (root / "AGENTS.md").write_text("instructions-canary")
     file = root / "app.py"
     file.write_text("status: int = 401\n")
@@ -156,12 +161,23 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
                                               "approved": event["name"] == "write"})
             finally:
                 await session.close()
+            opted_in = AgentSession(
+                Echo(), _FixtureTools(root), events.put_nowait, telemetry=trace, trace_messages=True,
+                project=ProjectContext(root, ModelLimits()),
+            )
+            try:
+                for prompt in ("public example", "api_key:\n  split-canary"):
+                    await opted_in.handle({"type": "prompt", "text": prompt})
+                    while (await events.get()).get("phase") != "idle":
+                        pass
+            finally:
+                await opted_in.close()
     finally:
         provider.shutdown()
 
     spans = [dict(span.attributes) for span in exporter.get_finished_spans()]
-    calls = [s for s in spans if s.get("gen_ai.operation.name") == "chat"]
-    turn, = (s for s in spans if s.get("gen_ai.operation.name") == "invoke_agent")
+    calls = [s for s in spans if s.get("gen_ai.operation.name") == "chat" and s.get("gen_ai.provider.name") == "offline"]
+    turn, shared, sensitive = (s for s in spans if s.get("gen_ai.operation.name") == "invoke_agent")
     activity = turn.get("gen_ai.output.messages", "")
     return {
         "retained_usage": len(calls) == 3 and all(
@@ -173,6 +189,10 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
         and all(s.get("operation.cost") == 0.01 for s in calls),
         "reported_repair": turn.get("cipher.repairs") == 1 and turn.get("cipher.verification") == "pass"
         and "tests failed" in activity and "tests passed" in activity,
+        "shared_safe_messages": all("public example" in shared.get(key, "")
+                                    for key in ("gen_ai.input.messages", "gen_ai.output.messages")),
+        "withheld_secret_pair": "split-canary" not in str(spans)
+        and "Private request" in sensitive.get("gen_ai.input.messages", ""),
         "kept_content_private": all(value not in str(spans) for value in
                                     ("-canary", "Task finished.", "status: int", "Expected HTTP 401")),
     }
