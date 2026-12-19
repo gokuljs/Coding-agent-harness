@@ -55,3 +55,27 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
         result = await self._run_tests("nested/app.js")
         self.assertEqual(self.commands, [(("bun", "run", "check"), self.root / "nested")])
         self.assertEqual(result.status, "unknown")
+
+    async def test_pytest_counts_execution_and_names_failures(self):
+        (self.root / "pyproject.toml").touch()
+        self.result.stdout = "....s [100%]\n4 passed, 1 skipped in 0.08s\n"
+        report = await self._run_tests("app.py")
+        self.assertEqual(report.status, "passed")
+        self.assertIn("4 passed", report.summary)
+        self.assertIn("1 skipped", report.summary)
+        self.result.stdout = "FAILED tests/test_app.py::test_login - assert 3 == 1\n1 failed, 1 passed in 1.2s\n"
+        self.result.exit_code = 1
+        report = await self._run_tests("app.py")
+        self.assertEqual(report.status, "failed")
+        self.assertEqual(report.findings[0].symbol, "test_login")
+        self.assertEqual(report.findings[0].path, "tests/test_app.py")
+
+    async def test_python_discovery_and_skipped_only_runs_never_pass(self):
+        (self.root / "pyproject.toml").touch()
+        for text, code, status in (("no tests ran in 0.01s", 5, "unknown"),
+                                   ("1 skipped in 0.07s", 0, "unknown"),
+                                   ("ERROR collecting tests/test_bad.py\n1 error in 1.0s", 2, "failed"),
+                                   ("0 passed in 1.0s", 0, "unknown"),
+                                   ("Ran 3 tests in 0.120s\n\nOK (skipped=1)", 0, "passed")):
+            self.result.stdout, self.result.exit_code = text, code
+            self.assertEqual((await self._run_tests("app.py")).status, status, text)

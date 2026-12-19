@@ -195,7 +195,7 @@ class ProviderSet:
         if output.timed_out or output.exit_code is None:
             return CheckResult("unknown", summary="Command did not complete.")
         if kind == "tests":
-            return testing.report(package.language, output)
+            return testing.report(package.language, output, package.root.relative_to(self.root))
         if kind == "lint":
             cwd = self.effective_root / package.root.relative_to(self.root)
             return lint.report(argv, self.effective_root, cwd, output)

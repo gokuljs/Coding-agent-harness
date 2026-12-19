@@ -1,10 +1,11 @@
 """Select tests within a package and require positive evidence of execution."""
 
+import re
 from pathlib import Path
 
 from ..configuration import Settings
 from ..discovery import Package
-from ..state import CheckResult
+from ..state import CheckResult, Finding
 
 
 def _targets(package: Package, paths: tuple[Path, ...]) -> tuple[str, ...]:
@@ -66,7 +67,39 @@ def command(package: Package, settings: Settings, paths: tuple[Path, ...], *, co
     return (package.manager, "run", "test", *separator, *targets)
 
 
-def report(language: str, output) -> CheckResult:
-    if output.exit_code:
-        return CheckResult("failed", summary=(output.stderr or output.stdout)[-1500:])
-    return CheckResult("unknown", summary="No executed tests confirmed.")
+def _counts(passed: int, failed: int, skipped: int, findings: tuple[Finding, ...] = ()) -> CheckResult:
+    summary = f"{passed} passed, {failed} failed, {skipped} skipped."
+    if failed or findings:
+        return CheckResult("failed", findings, summary)
+    if not passed:
+        return CheckResult("unknown", summary="No tests executed. " + summary)
+    return CheckResult("passed", summary=summary)
+
+
+def _python(text: str, exit_code: int, prefix: Path) -> CheckResult | None:
+    if exit_code == 5 or re.search(r"^no tests ran\b", text, re.M):
+        return CheckResult("unknown", summary="No tests discovered.")
+    unittest = re.search(r"^Ran (\d+) tests? in [\d.]+s\s+OK(?: \(skipped=(\d+)\))?\s*$", text, re.M)
+    if unittest:
+        skipped = int(unittest[2] or 0)
+        return _counts(max(0, int(unittest[1]) - skipped), 0, skipped)
+    summaries = re.findall(r"^=*\s*((?:\d+ [a-z]+(?:, )?)+) in [\d.]+s", text, re.M)
+    if not summaries:
+        return None
+    counts = {label: int(count) for count, label in re.findall(r"(\d+) ([a-z]+)", summaries[-1])}
+    findings = []
+    for identity, detail in re.findall(r"^(?:FAILED|ERROR) ([^\n]+?) - (.+)$", text, re.M):
+        path, _, symbol = identity.partition("::")
+        findings.append(Finding(str(prefix / path), detail, "pytest", symbol=symbol))
+    failed = sum(counts.get(name, 0) for name in ("failed", "error", "errors"))
+    return _counts(counts.get("passed", 0), failed, counts.get("skipped", 0), tuple(findings))
+
+
+def report(language: str, output, prefix: Path) -> CheckResult:
+    text = re.sub(r"\x1b\[[0-9;]*m", "", output.stdout + "\n" + output.stderr)
+    result = None
+    if language == "python":
+        result = _python(text, output.exit_code, prefix)
+    if output.exit_code and (not result or result.status == "passed"):
+        return CheckResult("failed", summary=text.strip()[-1500:])
+    return result or CheckResult("unknown", summary="No executed tests confirmed.")
