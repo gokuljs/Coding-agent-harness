@@ -2,6 +2,8 @@
 
 import asyncio
 import hashlib
+import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,9 +14,50 @@ from ..state import Check, CheckResult, Finding
 from . import _source
 
 
+_SECRET = re.compile(
+    r"""(?i)\b(?:password|api[_-]?key|secret|access[_-]?token|token)["']?\s*[:=]\s*["'][^"']{6,}"""
+    r"|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----|\b(?:sk-|ghp_)[a-zA-Z0-9_-]{16,}"
+)
+_DEBUG = re.compile(r"^\s*(?:debugger\b|(?:breakpoint|print|console\.(?:debug|log)|fmt\.Println|dbg!)\s*\()")
+_TEST = re.compile(r"^\s*(?:(?:async )?def test\w*|func Test\w+|#\[test\]|(?:it|test)\s*\()")
+_ASSERT = re.compile(r"\b(?:assert\w*|expect)\b")
+_TRIVIAL = re.compile(r"^\s*(?:assert\s+True|assert!\(true\)|expect\(true\).toBe\(true\))\s*;?\s*$")
+
+
 @dataclass(frozen=True)
 class _File:
     digest: bytes
+    tests: int
+    assertions: int
+    flagged: tuple[tuple[str, bytes, int], ...]
+
+
+def _analyze(data: bytes) -> _File:
+    tests = assertions = 0
+    flagged = []
+    for number, line in enumerate(data.decode().splitlines(), 1):
+        tests += bool(_TEST.search(line))
+        assertions += bool(_ASSERT.search(line) and not _TRIVIAL.match(line))
+        for code, pattern in (("sensitive-value", _SECRET), ("debug-output", _DEBUG)):
+            if pattern.search(line):
+                flagged.append((code, hashlib.sha256(line.strip().encode()).digest(), number))
+    return _File(hashlib.sha256(data).digest(), tests, assertions, tuple(flagged))
+
+
+def _risks(path: str, before: _File | None, after: _File | None) -> Iterable[Finding]:
+    if before and before.tests > (after.tests if after else 0):
+        yield Finding(path, "Review removed tests.", "removed-test", severity="warning")
+    if before and after and before.assertions > after.assertions:
+        yield Finding(path, "An assertion was removed or weakened.", "weakened-assertion", severity="warning")
+    if not after:
+        return
+    previous = Counter((code, digest) for code, digest, _ in before.flagged) if before else Counter()
+    for code, digest, line in after.flagged:
+        if previous[code, digest]:
+            previous[code, digest] -= 1
+            continue
+        message = "Possible credential added. Value withheld." if code == "sensitive-value" else "Review debug output."
+        yield Finding(path, message, code, line=line, severity="warning")
 
 
 def _inspect(root: Path, paths: Iterable[str]) -> dict[str, _File | None]:
@@ -27,7 +70,7 @@ def _inspect(root: Path, paths: Iterable[str]) -> dict[str, _File | None]:
                 continue
             source = _source(root, path).encode()
             remaining -= len(source)
-            files[path] = _File(hashlib.sha256(source).digest())
+            files[path] = _analyze(source)
         except (OSError, ValueError):
             files[path] = None
     return files
@@ -83,5 +126,7 @@ class ReviewProvider:
                                         severity="warning"))
             if (path in latest and latest[path] is None) or (path in self.original and self.original[path] is None):
                 findings.append(Finding(path, "Content unavailable for review.", "unreadable", severity="warning"))
+            else:
+                findings.extend(_risks(path, self.original.get(path), latest.get(path)))
         summary = ", ".join(changes)[:1000] or ("Review restricted." if findings else "No net changes.")
         return CheckResult("passed", tuple(findings), summary)

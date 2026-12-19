@@ -58,3 +58,29 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         result = await self.review()
         self.assertFalse(result.findings)
         self.assertIn("modified demo.py", result.summary)
+
+    async def test_warns_of_removed_test_weakened_assertion_and_new_debug_output(self):
+        removed = self.root / "test_x.py"
+        removed.write_text("def test_a():\n    assert True")
+        changed = self.root / "test_y.py"
+        changed.write_text("def test_b():\n    assert result == 401")
+        before = await self.engine.before_tool("bash", {})
+        removed.unlink()
+        changed.write_text("def test_b():\n    print(result)\n    assert True")
+        await self.engine.after_tool("bash", {}, before, "ok")
+        report = await self.review()
+        self.assertTrue({"removed-test", "weakened-assertion", "debug-output"} <= {f.code for f in report.findings})
+        self.assertEqual(next(f.line for f in report.findings if f.code == "debug-output"), 2)
+        self.assertFalse(removed.exists())
+
+    async def test_reviews_only_new_sensitive_values_and_never_returns_source(self):
+        file = self.root / "settings.py"
+        file.write_text('password = "already-private"\n')
+        await self.engine.before_tool("edit", {"path": "settings.py"})
+        file.write_text('password = "already-private"\napi_key = "fake-private-token"')
+        await self.engine.dispatch("file_changed", ["settings.py"])
+        result = await self.review()
+        self.assertNotIn("fake-private-token", repr(result))
+        self.assertNotIn("already-private", repr(self.provider.original))
+        finding, = result.findings
+        self.assertEqual((finding.code, finding.line), ("sensitive-value", 2))
