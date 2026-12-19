@@ -49,6 +49,9 @@ class SocratiCodeTools:
         self.tools = tools
         self.server = server
 
+    def clear_logs(self) -> None:
+        self.tools.clear_logs()
+
     @property
     def definitions(self) -> list[ToolDefinition]:
         return [*self.tools.definitions, *definitions()]

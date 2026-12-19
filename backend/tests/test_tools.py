@@ -164,8 +164,24 @@ class WorkspaceToolTests(unittest.IsolatedAsyncioTestCase):
         command = "printf start; printf '%040000d' 0; printf 'AssertionError: wrong status'; exit 3"
         result = await (await self.tools.prepare("bash", {"command": command})).execute()
         self.assertTrue(result.startswith("Exit code 3\nstart"))
-        self.assertIn("AssertionError: wrong status", result[-100:])
+        self.assertIn("AssertionError: wrong status", result[-180:])
         self.assertLess(len(result), 33000)
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash is required")
+    async def test_truncated_log_can_be_inspected_only_in_its_session(self) -> None:
+        cmd = "printf '%030000dAssertionError: middle%030000d' 0 0; exit 1"
+        result = await (await self.tools.prepare("bash", {"command": cmd})).execute()
+        self.assertNotIn("middle", result)
+        self.assertIn("log_id=", result[-160:])
+        args = {"log_id": result.split("log_id=")[-1].split()[0], "offset": 28000}
+        read = await self.tools.prepare("command_output", args)
+        self.assertIn("AssertionError: middle", await read.execute())
+        other = await WorkspaceTools(self.root).prepare("command_output", args)
+        with self.assertRaises(WorkspaceToolError):
+            await other.execute()
+        self.tools.clear_logs()
+        with self.assertRaises(WorkspaceToolError):
+            await read.execute()
 
     @unittest.skipUnless(shutil.which("bash"), "Bash is required")
     async def test_bash_exposes_bounded_streams_and_status(self) -> None:

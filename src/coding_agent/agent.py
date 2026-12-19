@@ -404,6 +404,8 @@ class AgentSession:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+        if clear_logs := getattr(self._tools, "clear_logs", None):
+            clear_logs()
 
     def _accept_approval(self, message: dict[str, Any]) -> None:
         approved = message.get("approved")

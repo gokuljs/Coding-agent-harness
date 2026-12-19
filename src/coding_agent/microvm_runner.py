@@ -408,13 +408,13 @@ class Runner:
                 call.status["started"] = True
 
         assert process.stdout is not None and process.stderr is not None
-        output, errors = bytearray(), bytearray()
+        output, errors, log = bytearray(), bytearray(), bytearray()
         truncated = False
 
         async def read(stream: asyncio.StreamReader, buffer: bytearray) -> None:
             nonlocal truncated
             while chunk := await stream.read(8192):
-                if _capture(buffer, chunk, prefix_only=stop_on_limit):
+                if _capture(buffer, chunk, prefix_only=stop_on_limit, log=log):
                     truncated = True
                     if stop_on_limit:
                         _kill_group(process.pid)
@@ -439,7 +439,8 @@ class Runner:
                         stdout=stdout, stderr=stderr, exit_code=process.returncode,
                         timed_out=timed_out, output_truncated=truncated,
                     )
-        return _ProcessOutput(stdout, process.returncode, truncated, timed_out, stderr)
+        return _ProcessOutput(stdout, process.returncode, truncated, timed_out, stderr,
+                              log=log.decode("utf-8", "replace") if truncated else "")
 
 
 def _path_chain(path: str) -> tuple[PurePosixPath, ...]:

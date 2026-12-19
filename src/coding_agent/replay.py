@@ -279,6 +279,7 @@ async def replay(events: list[dict[str, Any]]) -> None:
     definitions = workspace_tool_definitions()
     first = next((e["data"] for e in events if e["kind"] == "model_request"), {})
     names = {t.get("name") for t in first.get("tools", [])}
+    definitions = [tool for tool in definitions if tool.name in names]
     if "codebase_status" in names:
         from coding_agent.socraticode import definitions as search_definitions
 

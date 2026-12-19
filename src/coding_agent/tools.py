@@ -23,6 +23,7 @@ from pydantic_ai.tools import ToolDefinition
 
 MAX_TEXT_BYTES = 2 * 1024 * 1024
 MAX_OUTPUT_BYTES = 32 * 1024
+MAX_LOG_BYTES = 256 * 1024
 MAX_PREVIEW_BYTES = 64 * 1024
 
 
@@ -57,6 +58,11 @@ class _Edit(_Arguments):
     new_text: str = Field(max_length=MAX_TEXT_BYTES)
 
 
+class _LogPage(_Arguments):
+    log_id: str = Field(min_length=1, max_length=32)
+    offset: int = Field(default=0, ge=0, description="Character offset within the retained command log.")
+
+
 class _Bash(_Arguments):
     command: str = Field(min_length=1, max_length=8192)
     cwd: str = Field(default=".", min_length=1, description="Workspace-relative working directory.")
@@ -64,6 +70,7 @@ class _Bash(_Arguments):
 
 
 _WORKSPACE_TOOLS = {
+    "command_output": (_LogPage, "Read another page of a truncated Bash log.", "_prepare_log"),
     "read": (_Read, "Read numbered lines from a UTF-8 file.", "_prepare_read"),
     "grep": (_Search, "Search files for a regular expression and return matching lines.", "_prepare_grep"),
     "glob": (_Search, "Find files by a glob such as **/*.py.", "_prepare_glob"),
@@ -127,6 +134,7 @@ class _ProcessOutput:
     timed_out: bool
     stderr: str = ""
     duration_ms: int = 0
+    log: str = ""
 
     @property
     def text(self) -> str:
@@ -155,13 +163,14 @@ class _ProcessRunner(Protocol):
 
 
 class WorkspaceTools:
-    private_tool_names = frozenset({"bash"})
+    private_tool_names = frozenset({"bash", "command_output"})
 
     def __init__(
         self, root: Path, *, process_runner: _ProcessRunner | None = None,
         file_owner: tuple[int, int] | None = None,
     ):
         self._run_process = process_runner or _run
+        self._logs: dict[str, str] = {}
         self._file_owner = file_owner
         self.root = root.resolve(strict=True)
         info = self.root.stat()
@@ -309,6 +318,18 @@ class WorkspaceTools:
 
         return PreparedTool(preview, apply_change)
 
+    def clear_logs(self) -> None:
+        self._logs.clear()
+
+    def _prepare_log(self, args: _LogPage) -> PreparedTool:
+        async def read() -> str:
+            log = self._logs.get(args.log_id)
+            if log is None:
+                raise WorkspaceToolError("This command log is no longer available.")
+            end = min(args.offset + 8192, len(log))
+            return log[args.offset:end] + (f"\nNext offset={end}" if end < len(log) else "")
+        return PreparedTool(None, read)
+
     def _prepare_bash(self, args: _Bash) -> PreparedTool:
         if not args.command.strip() or "\x00" in args.command:
             raise WorkspaceToolError("A nonempty Bash command without NUL characters is required.")
@@ -330,6 +351,12 @@ class WorkspaceTools:
             )
             status = f"Timed out after {args.timeout_seconds}s" if output.timed_out else f"Exit code {output.exit_code}"
             suffix = "\n[Output truncated]" if output.truncated else ""
+            if output.truncated and output.log:
+                key = uuid4().hex
+                if len(self._logs) >= 4:
+                    self._logs.pop(next(iter(self._logs)))
+                self._logs[key] = output.log
+                suffix += f"\ncommand_output log_id={key} ({len(output.log)} chars retained)"
             return CommandResult(f"{status}\n{output.text}{suffix}".rstrip(), output)
 
         return PreparedTool(preview, bash)
@@ -469,9 +496,11 @@ def _host_executable(name: str) -> str:
     return executable
 
 
-def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool) -> bool:
+def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool, log: bytearray) -> bool:
     """Keep search prefixes intact and retain the most recent command output."""
     buffer.extend(chunk)
+    if not prefix_only and len(log) < MAX_LOG_BYTES:
+        log.extend(chunk[:MAX_LOG_BYTES - len(log)])
     if len(buffer) <= MAX_OUTPUT_BYTES:
         return False
     if prefix_only:
@@ -501,10 +530,12 @@ async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool 
     assert process.stdout is not None and process.stderr is not None
     truncated = False
 
+    log = bytearray()
+
     async def drain(stream: asyncio.StreamReader, data: bytearray) -> None:
         nonlocal truncated
         while chunk := await stream.read(8192):
-            if _capture(data, chunk, prefix_only=stop_on_limit) and not truncated:
+            if _capture(data, chunk, prefix_only=stop_on_limit, log=log) and not truncated:
                 truncated = True
                 if stop_on_limit:
                     _kill_group(process.pid)
@@ -527,6 +558,7 @@ async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool 
     return _ProcessOutput(
         stdout.decode("utf-8", errors="replace"), process.returncode, truncated, timed_out,
         stderr.decode("utf-8", errors="replace"), (monotonic_ns() - started) // 1_000_000,
+        log.decode("utf-8", errors="replace") if truncated else "",
     )
 
 
