@@ -1,4 +1,4 @@
-export const commands = ["context", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
+export const commands = ["context", "feedback", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number]; argument?: string }

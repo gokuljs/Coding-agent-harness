@@ -462,7 +462,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           textColor={colors.text}
           placeholderColor={colors.muted}
           placeholder={connected
-            ? width >= composerHint.length + 2 ? composerHint : "Message cipher · /context /memory /skills"
+            ? width >= composerHint.length + 2 ? composerHint
+              : width >= 50 ? "Message cipher · /feedback /checks /diagnostics"
+                : "Message cipher · /feedback /checks"
             : "Waiting for the worker"}
           onSubmit={submit}
           keyBindings={[

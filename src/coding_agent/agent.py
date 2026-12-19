@@ -39,6 +39,7 @@ from coding_agent.context.usage import TokenMeter
 from coding_agent.feedback.configuration import load_settings as feedback_settings
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.formatting import summary as feedback_summary, with_feedback
+from coding_agent.feedback.inspection import inspect_feedback
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
@@ -248,6 +249,14 @@ class AgentSession:
             )
 
     def _start_command(self, name: object, argument: object) -> None:
+        if name in ("feedback", "checks", "diagnostics") and self.feedback:
+            try:
+                report = inspect_feedback(self.feedback, name)
+            except (OSError, ValueError):
+                self._send({"type": "error", "message": "Check .cipher/feedback.toml and workspace access."})
+            else:
+                self._send({"type": "message", "role": "assistant", "text": report})
+            return
         if name == "context":
             self.show_context()
             return

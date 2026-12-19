@@ -10,12 +10,15 @@ That choice sets the scope for project instructions, memory, skills, file tools 
 
 ## Use the composer
 
-Enter a command on its own line and press **Enter**. You can check `/context` during a run. Wait for **Ready** before starting the other commands in this table.
+Enter a command on its own line and press **Enter**. You can use `/context`, `/feedback`, `/checks` and `/diagnostics` during a run. Wait for **Ready** before starting the other commands in this table.
 
 | Command | What it does |
 | --- | --- |
 | `/context` | Shows input usage by category, the model window, the space reserved for a reply and the automatic compaction thresholds. |
 | `/memory` | Lists saved project knowledge and offers pending suggestions for review. Use `/memory review` to go straight to pending changes. |
+| `/feedback` | Shows the execution environment, detected package roots and enabled checks without starting tools. |
+| `/checks` | Shows current checks, stale results and recent runs by revision. |
+| `/diagnostics` | Lists current findings, separating new, existing and unclassified issues. |
 | `/trust` | Lists this workspace’s trusted verification commands. Use `/trust revoke <id>` to remove one. |
 | `/skills` | Lists available skills, their sources and which are active. Use `/skills code-review` to activate one, or include `$code-review` in your prompt. |
 | `/microcompact` | Trims older tool results without calling the model or changing project memory. |
