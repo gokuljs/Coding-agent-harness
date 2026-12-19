@@ -56,3 +56,23 @@ runpy.run_module("coding_agent.microvm_image", run_name="__main__")
 
     def test_rust_bundle_selects_its_toolchains(self):
         self.assertEqual(self.manifest("cipher-rust")["layers"], ["rust"])
+
+    def test_fullstack_bundle_selects_its_toolchains(self):
+        self.assertEqual(self.manifest("cipher-fullstack")["layers"], ["python", "web", "go", "rust"])
+
+    def test_guest_caches_stay_outside_the_patch_without_hiding_original_sources(self):
+        from coding_agent.microvm_runner import _snapshot
+        from coding_agent.feedback.execution.processes import guest_environment
+
+        root = self.tmp / "workspace"
+        root.mkdir()
+        environment = guest_environment(str(self.tmp / "home"), "cipher")
+        for key in ("CARGO_TARGET_DIR", "RUFF_CACHE_DIR", "PYTHONPYCACHEPREFIX"):
+            self.assertFalse(Path(environment[key]).is_relative_to(root))
+        for path in ("target", ".pytest_cache", ".ruff_cache", "test-results", "playwright-report"):
+            (root / path).mkdir()
+            (root / path / "log").write_text("generated")
+        (root / "target" / "source").write_text("keep")
+        (root / "app.ts").write_text("changed")
+        snapshot = _snapshot(root, {"target", "target/source"})
+        self.assertEqual(sorted(snapshot), ["app.ts", "target/source"])

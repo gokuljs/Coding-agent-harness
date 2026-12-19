@@ -25,7 +25,7 @@ from time import monotonic_ns
 from typing import Any
 
 from coding_agent.feedback.execution.guest import GuestSession
-from coding_agent.feedback.execution.processes import ProcessManager
+from coding_agent.feedback.execution.processes import ProcessManager, guest_environment
 from coding_agent.feedback.providers.browser import BrowserResult
 from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
@@ -38,7 +38,10 @@ MAX_CALLS = 512
 MAX_CHANGES = 512
 CALL_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
 PROTECTED_NAMES = {".git", ".env"}
-GENERATED_NAMES = {"node_modules", ".venv", "__pycache__"}
+GENERATED_NAMES = {
+    "node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
+    "target", "test-results", "playwright-report",
+}
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -407,7 +410,7 @@ class Runner:
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
         credentials = {}
         if self.account:
-            environment.update(HOME=self.account.pw_dir, USER=self.account.pw_name, LOGNAME=self.account.pw_name)
+            environment = guest_environment(self.account.pw_dir, self.account.pw_name)
             credentials = {"user": self.account.pw_uid, "group": self.account.pw_gid, "extra_groups": []}
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             *argv, cwd=cwd, env=environment, stdin=asyncio.subprocess.DEVNULL,

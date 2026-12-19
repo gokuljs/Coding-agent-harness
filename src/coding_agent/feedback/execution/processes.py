@@ -11,6 +11,16 @@ from pathlib import Path
 from pwd import struct_passwd
 
 
+def guest_environment(home: str, user: str) -> dict[str, str]:
+    cache = f"{home}/.cache/cipher"
+    return {
+        "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home,
+        "USER": user, "LOGNAME": user, "LANG": "C.UTF-8",
+        "CARGO_TARGET_DIR": f"{cache}/cargo-target", "RUFF_CACHE_DIR": f"{cache}/ruff",
+        "PYTHONPYCACHEPREFIX": f"{cache}/python", "PYTEST_ADDOPTS": f"-o cache_dir={cache}/pytest",
+    }
+
+
 class ProcessManager:
     """One per session. Only callers that have checked approval may start a child."""
 
@@ -24,10 +34,8 @@ class ProcessManager:
     def _options(self) -> dict:
         if self.account:
             user = self.account
-            return dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[], env={
-                "PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": user.pw_dir,
-                "USER": user.pw_name, "LOGNAME": user.pw_name, "LANG": "C.UTF-8",
-            })
+            return dict(user=user.pw_uid, group=user.pw_gid, extra_groups=[],
+                        env=guest_environment(user.pw_dir, user.pw_name))
         names = (
             "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR",
             "VIRTUAL_ENV", "GOROOT", "GOPATH", "CARGO_HOME", "RUSTUP_HOME", "SDKROOT",

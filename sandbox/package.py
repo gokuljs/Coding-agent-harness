@@ -15,6 +15,7 @@ PROFILES = {
     "cipher-web": ("web",),
     "cipher-go": ("go",),
     "cipher-rust": ("rust",),
+    "cipher-fullstack": ("python", "web", "go", "rust"),
 }
 
 
