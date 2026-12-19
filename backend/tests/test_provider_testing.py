@@ -124,3 +124,21 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self._run_tests("map.go")).status, "passed")
         self.result.stdout = '{"Action":"skip","Package":"a"}\n'
         self.assertEqual((await self._run_tests("map.go")).status, "unknown")
+
+    async def test_rust_counts_multiple_binaries_and_retains_failed_startup(self):
+        (self.root / "Cargo.toml").touch()
+        self.result.stdout = "test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured\n"
+        self.assertEqual((await self._run_tests("lib.rs")).status, "unknown")
+        self.result.stdout += "test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured\n"
+        report = await self._run_tests("lib.rs")
+        self.assertEqual(report.status, "passed")
+        self.assertIn("3 passed, 0 failed, 2 skipped", report.summary)
+        self.result.stderr = "error: could not execute process"
+        self.result.exit_code = 101
+        result = await self._run_tests("lib.rs")
+        self.assertEqual(result.status, "failed")
+        self.assertIn("could not execute process", result.summary)
+        self.result.stdout = "test math::sum ... FAILED\ntest result: FAILED. 1 passed; 1 failed; 0 ignored;"
+        self.result.stderr = ""
+        result = await self._run_tests("lib.rs")
+        self.assertEqual(result.findings[0].symbol, "math::sum")

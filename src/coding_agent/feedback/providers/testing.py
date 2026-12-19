@@ -159,6 +159,16 @@ def _go(text: str, prefix: Path) -> CheckResult:
                    sum(v == "skip" for v in leaves.values()), failures)
 
 
+def _rust(text: str, prefix: Path) -> CheckResult | None:
+    runs = re.findall(r"^test result: (?:ok|FAILED)\. (\d+) passed; (\d+) failed; (\d+) ignored;", text, re.M)
+    if not runs:
+        return None
+    passed, failed, skipped = (sum(map(int, counts)) for counts in zip(*runs))
+    failures = tuple(Finding(str(prefix), "Test failed", "cargo test", symbol=name)
+                     for name in re.findall(r"^test (.+) \.\.\. FAILED$", text, re.M))
+    return _counts(passed, failed, skipped, failures)
+
+
 def report(language: str, output, prefix: Path) -> CheckResult:
     text = re.sub(r"\x1b\[[0-9;]*m", "", output.stdout + "\n" + output.stderr)
     result = None
@@ -168,6 +178,10 @@ def report(language: str, output, prefix: Path) -> CheckResult:
         result = _web(text, prefix)
     elif language == "go":
         result = _go(text, prefix)
-    if output.exit_code and (not result or result.status == "passed"):
+    elif language == "rust":
+        result = _rust(text, prefix)
+    if output.exit_code and (not result or result.status != "failed") and not (
+        language == "python" and output.exit_code == 5
+    ):
         return CheckResult("failed", summary=text.strip()[-1500:])
     return result or CheckResult("unknown", summary="No executed tests confirmed.")
