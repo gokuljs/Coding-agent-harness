@@ -154,7 +154,9 @@ async def _serve(
         review_patch=remote.review_patch if remote is not None else None,
     )
     session.verification = VerificationSession(feedback, session.approve_verification, remote)
-    feedback.providers.append(ReviewProvider(feedback.root))
+    feedback.providers.append(ReviewProvider(
+        feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
+    ))
     stdin = sys.stdin.buffer
     transport = None
     reader = None

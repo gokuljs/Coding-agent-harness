@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from coding_agent.agent import AgentSession
 from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.providers.review import ReviewProvider
 from coding_agent.feedback.session import VerificationSession
 from coding_agent.microvm import MicroVMTools, RemoteHTTPError, _request
 from coding_agent.microvm_runner import RunnerServer
@@ -57,6 +58,36 @@ class GuestProcessTests(unittest.IsolatedAsyncioTestCase):
         verify = VerificationSession(engine, decline, self.tools)
         self.addAsyncCleanup(verify.close)
         return AgentSession(None, self.tools, lambda event: None, feedback=engine)
+
+    async def test_review_uses_original_guest_upload_after_apply_and_new_turn(self):
+        source = self.tools.root / "test_math.py"
+        original = "def test_math():\n    assert total() == 2\n"
+        source.write_text(original)
+        engine = self.monitored_session().feedback
+        engine.providers.append(ReviewProvider(engine.root, original_upload=lambda: self.tools.original_upload))
+        self.assertFalse(self.guest.exists())
+        await self.tools.ensure_started()
+        # The mirror can already differ from the upload when review first runs.
+        guest = self.guest / source.name
+        guest.write_text("# removed\n")
+        patch = await self.tools.review_patch()
+        await patch.apply()
+
+        async def edit(content):
+            engine.begin_turn()
+            args = {"path": source.name}
+            before = await engine.before_tool("edit", args)
+            guest.write_text(content)
+            await engine.after_tool("edit", args, before, "ok")
+            check, = await engine.dispatch("completion_requested")
+            return engine.state.results[check]
+
+        result = await edit("# still missing\n")
+        self.assertIn("removed-test", {finding.code for finding in result.findings})
+        restored = await edit(original)
+        self.assertEqual(restored.summary, "No net changes.")
+        self.assertFalse(restored.findings)
+        self.assertEqual(source.read_text(), "# removed\n")
 
     async def test_guest_service_writes_before_and_after_readiness_are_verified(self):
         (self.tools.root / "untouched.py").touch()

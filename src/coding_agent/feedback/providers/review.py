@@ -4,11 +4,11 @@ import asyncio
 import hashlib
 import re
 from collections import Counter
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from ...microvm_workspace import MAX_WORKSPACE_BYTES, exportable, path_parts
+from ...microvm_workspace import MAX_WORKSPACE_BYTES, WorkspaceFile, decode_manifest, exportable, path_parts
 from ..changes import snapshot
 from ..state import Check, CheckResult, Finding, Run
 from . import _source
@@ -76,15 +76,33 @@ def _inspect(root: Path, paths: Iterable[str]) -> dict[str, _File | None]:
     return files
 
 
+def _inspect_upload(files: Sequence[WorkspaceFile]) -> dict[str, _File | None]:
+    original = {}
+    for path, entry in decode_manifest(files).items():
+        # Match the mirror's regular-file and source-size limits without
+        # materializing a second tree or following guest symlinks.
+        if entry.kind != "file" or len(entry.data) > 2 * 1024 * 1024:
+            original[path] = None
+            continue
+        try:
+            original[path] = _analyze(entry.data)
+        except UnicodeDecodeError:
+            original[path] = None
+    return original
+
+
 class ReviewProvider:
     """Review only observed mutations. Never reset or amend a user's files."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, original_upload: Callable[[], Sequence[WorkspaceFile]] | None = None):
         self.root = root
+        self.original_upload = original_upload
+        self.original: dict[str, _File | None] | None = None
         self.begin_turn()
 
     def begin_turn(self) -> None:
-        self.original: dict[str, _File | None] | None = None
+        if self.original_upload is None:
+            self.original = None
         self.planned: set[str] = set()
         self._tools: dict[str, bytes] = {}
         self._failures: dict[str, list[bytes]] = {}
@@ -135,14 +153,18 @@ class ReviewProvider:
         return await asyncio.to_thread(self._review, check)
 
     def _review(self, check: Check) -> CheckResult:
-        current = snapshot(self.root)
         if check.definition == "initial":
-            self.original = _inspect(self.root, sorted(current))
+            # Guest launch is lazy. Only read the upload once the first tool
+            # has started the guest, and keep it across turns and /apply.
+            if self.original_upload is not None:
+                self.original = _inspect_upload(self.original_upload())
+            else:
+                self.original = _inspect(self.root, sorted(snapshot(self.root)))
             return CheckResult("passed")
         if self.original is None:
             return CheckResult("unknown", summary="No trusted starting snapshot for review.")
 
-        latest = _inspect(self.root, sorted(check.files.intersection(current)))
+        latest = _inspect(self.root, sorted(check.files.intersection(snapshot(self.root))))
         changes = []
         findings = []
         for path in sorted(check.files):

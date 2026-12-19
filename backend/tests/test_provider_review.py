@@ -40,8 +40,7 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         await self.engine.after_tool("edit", args, None, "ok")
         self.assertIn("No net changes", (await self.review()).summary)
 
-    async def test_guest_review_preserves_initial_upload_across_mutations(self):
-        self.engine.state.environment = "microvm"
+    async def test_local_review_keeps_the_start_of_each_turn_across_mutations(self):
         path = self.root / "demo.py"
         path.write_text("initial")
         for content in ("first", "second"):
