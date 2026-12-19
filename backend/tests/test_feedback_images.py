@@ -44,3 +44,6 @@ runpy.run_module("coding_agent.microvm_image", run_name="__main__")
         with self.assertRaises(subprocess.CalledProcessError):
             self.bundle("other")
         self.assertFalse((self.tmp / "other.zip").exists())
+
+    def test_python_bundle_selects_the_python_probe(self):
+        self.assertEqual(self.manifest("cipher-python"), {"profile": "cipher-python", "layers": ["python"]})

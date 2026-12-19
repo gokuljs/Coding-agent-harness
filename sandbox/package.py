@@ -11,6 +11,7 @@ from zipfile import ZIP_STORED, ZipFile, ZipInfo
 
 PROFILES = {
     "cipher-base": (),
+    "cipher-python": ("python",),
 }
 
 

@@ -7,6 +7,7 @@ import tempfile
 from importlib.resources import files
 from pathlib import Path
 
+from .feedback.execution.processes import ProcessManager
 from .tools import WorkspaceTools
 
 
@@ -43,7 +44,30 @@ async def smoke():
         return {"profile": image["profile"], "checks": checks}
 
 
-CHECKS = {}
+async def commands(root, *checks):
+    manager = ProcessManager(root)
+    names = []
+    try:
+        for command in checks:
+            child = await manager.start(command[0], command)
+            stdout, stderr = await child.communicate()
+            if child.returncode:
+                raise RuntimeError(f"{command[0]} failed its image check: {(stdout + stderr)[-1024:]!r}")
+            await manager.stop(command[0])
+            names.append(command[0])
+    finally:
+        await manager.close()
+    return names
+
+
+async def python_checks(root):
+    (root / "test_smoke.py").write_text("def test_values() -> None:\n    assert 1 + 1 == 2\n")
+    return await commands(
+        root, ["pyright", "test_smoke.py"], ["ruff", "check", "test_smoke.py"], ["pytest", "-q", "test_smoke.py"],
+    )
+
+
+CHECKS = {"python": python_checks}
 
 
 if __name__ == "__main__":
