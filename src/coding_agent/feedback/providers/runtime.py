@@ -6,6 +6,7 @@ import asyncio
 import base64
 import json
 import re
+import socket
 from typing import Literal
 
 from pydantic import Field
@@ -151,6 +152,13 @@ class RuntimeTools:
             return {"status": "stopped"}
         if key in self.services:
             raise ValueError("Stop the current service before reusing its name.")
+        if args.ready_port:
+            # An existing listener would satisfy the readiness probe immediately.
+            try:
+                with socket.socket() as probe:
+                    probe.bind(("127.0.0.1", args.ready_port))
+            except OSError as exc:
+                raise ValueError(f"Readiness port {args.ready_port} is unavailable.") from exc
         process = await self.processes.start(key, args.argv, self.processes.root / args.cwd)
         service = self.services[key] = _Service(process, args)
         try:

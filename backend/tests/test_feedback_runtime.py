@@ -89,3 +89,26 @@ time.sleep(30)
         self.assertEqual((await self.service("stop"))["status"], "stopped")
         with self.assertRaises(WorkspaceToolError):
             await self.service("start", argv=arguments["argv"], cwd="..")
+
+    async def test_an_existing_listener_cannot_make_a_new_service_look_ready(self):
+        self.addAsyncCleanup(self.tools.runtime.close)
+        with socket.socket() as existing:
+            existing.bind(("127.0.0.1", 0))
+            existing.listen()
+            port = existing.getsockname()[1]
+            with self.assertRaisesRegex(WorkspaceToolError, str(port)):
+                await self.service("start", ready_port=port, argv=[
+                    sys.executable, "-c", "import time; time.sleep(30)",
+                ])
+            self.assertNotIn("api", self.tools.runtime.services)
+
+        result = await self.service("start", ready_port=port, argv=[
+            sys.executable, "-c", """
+import socket, sys, time
+server = socket.socket()
+server.bind(("127.0.0.1", int(sys.argv[1])))
+server.listen()
+time.sleep(30)
+""", str(port),
+        ])
+        self.assertEqual(result["status"], "ready")
