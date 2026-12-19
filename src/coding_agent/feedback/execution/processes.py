@@ -37,7 +37,7 @@ class ProcessManager:
         return {"env": env}
 
     async def start(
-        self, key: str, argv: Sequence[str], cwd: Path | None = None,
+        self, key: str, argv: Sequence[str], cwd: Path | None = None, *, terminal_fd: int | None = None,
     ) -> asyncio.subprocess.Process:
         directory = (self.root / (cwd or ".")).resolve(strict=True)
         if not directory.is_relative_to(self.root) or not directory.is_dir():
@@ -55,9 +55,13 @@ class ProcessManager:
                 return child
             if len(self._children) >= 32:
                 raise ValueError("Stop an existing process before starting another.")
+            options = self._options()
+            if terminal_fd is not None:
+                options["env"]["TERM"] = "xterm-256color"
+            stream = terminal_fd if terminal_fd is not None else asyncio.subprocess.PIPE
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                *command, cwd=directory, **self._options(), start_new_session=True,
-                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+                *command, cwd=directory, **options, start_new_session=True,
+                stdin=stream, stdout=stream, stderr=stream,
             ))
             try:
                 child = await asyncio.shield(spawn)

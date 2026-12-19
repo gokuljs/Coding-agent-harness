@@ -15,6 +15,7 @@ from ..execution.processes import ProcessManager
 from .browser import BrowserRequest, BrowserResult, inspect
 from .destinations import Destinations
 from .http import HttpRequest, verify
+from .terminal import Terminal, TerminalRequest
 
 
 class Service(_Arguments):
@@ -78,6 +79,8 @@ class _Service:
 
 
 RUNTIME_TOOLS = {
+    "terminal": (TerminalRequest, "Start or interact with an approved PTY. Send keys, resize and inspect "
+                 "the rendered screen. Stop the session when done."),
     "browser": (BrowserRequest, "Use Chromium to inspect a page, fill forms, click and check visible text at a viewport. "
                 "Every extra origin requires explicit approval."),
     "verify_http": (HttpRequest, "Check the HTTP status and response text at an approved origin."),
@@ -91,6 +94,7 @@ class RuntimeTools:
         self.processes = processes
         self.guest = guest
         self.services: dict[str, _Service] = {}
+        self.terminals: dict[str, Terminal] = {}
 
     def prepare(self, name, arguments):
         schema, _ = RUNTIME_TOOLS[name]
@@ -105,13 +109,18 @@ class RuntimeTools:
         elif args.action == "start":
             if not args.argv:
                 raise WorkspaceToolError("Provide the executable and its arguments.")
-            if self.guest and args.ready_port == 8080:
+            if self.guest and name == "service" and args.ready_port == 8080:
                 raise WorkspaceToolError("Port 8080 is reserved for the guest runner.")
+            approval = self.preview(name, args)
+
+        elif name == "terminal" and args.action == "interact":
             approval = self.preview(name, args)
 
         async def execute():
             try:
-                if name == "browser":
+                if name == "terminal":
+                    result = await self.terminal(args)
+                elif name == "browser":
                     result = await inspect(args, self.guest, self.processes, redact)
                     encoded = result.pop("png", None)
                     if encoded and args.share_screenshot:
@@ -154,12 +163,36 @@ class RuntimeTools:
             await self._stop(key)
             raise
 
+    async def terminal(self, args):
+        key = args.name
+        if args.action == "start":
+            if key in self.terminals or not args.argv:
+                raise ValueError("Provide a command and an unused terminal name.")
+            self.terminals[key] = Terminal(args, self.processes)
+        elif key not in self.terminals:
+            raise ValueError("Unknown terminal.")
+        elif args.action == "stop":
+            await self.terminals.pop(key).close()
+            return {"status": "stopped"}
+        terminal = self.terminals[key]
+        try:
+            if args.action == "start":
+                await terminal.start(args)
+            result = await terminal.frame(args)
+            result["screen"] = redact(result["screen"])
+            return result
+        except BaseException:
+            await self.terminals.pop(key).close()
+            raise
+
     async def _stop(self, key):
         service = self.services.pop(key)
         await self.processes.stop(key)
         await asyncio.gather(*service.tasks, return_exceptions=True)
 
     async def close(self):
+        for name in list(self.terminals):
+            await self.terminals.pop(name).close()
         for name in list(self.services):
             await self._stop(name)
         await self.processes.close()
