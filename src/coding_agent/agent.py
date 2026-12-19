@@ -46,6 +46,7 @@ from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
+from coding_agent.memory.extraction import redact
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
 from coding_agent.tools import PreparedTool as LocalTool
@@ -130,6 +131,7 @@ class AgentSession:
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
         telemetry: AgentTelemetry | None = None,
+        trace_messages: bool = False,
         approval_timeout: float | None = None,
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
         sandbox_activity: Callable[[str, str], None] | None = None,
@@ -150,6 +152,7 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
+        self._trace_messages = trace_messages
         if feedback and telemetry:
             report = feedback.on_result
 
@@ -572,6 +575,7 @@ class AgentSession:
         outcome: TurnOutcome = "failed"
         error_type = None
         try:
+            self._trace_message("user", prompt)
             self._message("user", prompt)
             try:
                 outcome, error_type = await self._run(prompt)
@@ -743,6 +747,8 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(text)])
                             self._message("assistant", text)
                             return "failed", "VerificationIncomplete"
+                    self._trace_message("assistant", text)
+                    if verdict:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
                     return "completed", None
@@ -825,6 +831,12 @@ class AgentSession:
             metrics.update(new=len(diff.new), existing=len(diff.existing),
                            resolved=len(diff.resolved), unknown=len(diff.unknown))
         return metrics
+
+    def _trace_message(self, role: str, text: str) -> None:
+        # Share only the initial prompt and accepted answer. Do not include
+        # generated verification reports, rejected drafts or tool transcripts.
+        if self._trace_messages:
+            self._trace(lambda t: t.observe("turn_text", {"role": role, "text": redact(text)}))
 
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
         if self._telemetry is None:

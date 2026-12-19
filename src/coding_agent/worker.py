@@ -117,6 +117,8 @@ async def _serve(
     tools: ToolRegistry,
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
+    *,
+    trace_messages: bool = False,
 ) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
@@ -146,7 +148,8 @@ async def _serve(
 
     feedback.on_result = report_check
     session = AgentSession(
-        model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
+        model, tools, _emit, observe=recording.observe if recording is not None else None,
+        telemetry=trace, trace_messages=trace_messages,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
@@ -281,7 +284,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                     if logfire else nullcontext()
                 )
                 with trace_context as trace:
-                    return asyncio.run(_serve(model, tools, recording, trace))
+                    return asyncio.run(_serve(
+                        model, tools, recording, trace, trace_messages=settings.get("CIPHER_LOGFIRE_MESSAGES") == "1",
+                    ))
             finally:
                 if logfire is not None:
                     try:

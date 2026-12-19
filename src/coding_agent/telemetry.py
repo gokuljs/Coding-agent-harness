@@ -109,6 +109,7 @@ class _Turn:
     checks: Counter[str] = field(default_factory=Counter)
     repairs: int = 0
     verification: str | None = None
+    shared_text: dict[str, str] = field(default_factory=dict)
 
     def summary(self, outcome: str, error_type: str | None) -> str:
         parts = [outcome.capitalize()]
@@ -211,10 +212,12 @@ class SessionTrace:
         if turn.private:
             # A workspace can become private midway through a turn. Rebuild both
             # fields from known activity instead of quoting earlier message parts.
-            messages = [self._text_message("user", f"Private request · Turn {self._turn_number}")]
-            answer = turn.summary(outcome, error_type)
+            prompt = turn.shared_text.get("user") or f"Private request · Turn {self._turn_number}"
+            messages = [self._text_message("user", prompt)]
+            activity = turn.summary(outcome, error_type)
+            answer = turn.shared_text.get("assistant") or activity
             turn.span.set_attribute("cipher.private", True)
-            turn.span.set_attribute("cipher.activity", answer)
+            turn.span.set_attribute("cipher.activity", activity)
         elif answer is not None and turn.last_response_index is not None:
             messages = messages[:turn.last_response_index]
         turn.span.set_attribute(_INPUT_MESSAGES, trace_payloads.native_messages(messages))
@@ -259,6 +262,8 @@ class SessionTrace:
                 self._turn.repairs = data["repairs"]
         elif self._turn and kind in ("verification", "verification_stop"):
             self._turn.verification = "blocked" if kind == "verification_stop" else data["action"]
+        elif self._turn and kind == "turn_text":
+            self._turn.shared_text[data["role"]] = data["text"]
         elif kind == "approval_decision":
             span = self._span("Cipher approval decision", event, self._tool_parent())
             decision = data.get("decision")
