@@ -161,9 +161,13 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
                                               "approved": event["name"] == "write"})
             finally:
                 await session.close()
+            # With no project instructions, the local tape can retain full text.
+            # Logfire still needs explicit opt-in and must screen both messages.
+            plain = root / "plain"
+            plain.mkdir()
             opted_in = AgentSession(
-                Echo(), _FixtureTools(root), events.put_nowait, telemetry=trace, trace_messages=True,
-                project=ProjectContext(root, ModelLimits()),
+                Echo(), _FixtureTools(plain), events.put_nowait, telemetry=trace, trace_messages=True,
+                project=ProjectContext(plain, ModelLimits()),
             )
             try:
                 for prompt in ("public example", "api_key:\n  split-canary"):

@@ -571,7 +571,7 @@ class AgentSession:
         if self._project:
             self._project.invoke(prompt)
             self._private |= self._project.private
-        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._private else prompt))
+        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._project or self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         try:
@@ -876,6 +876,10 @@ class AgentSession:
         recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
         if self._observe is not None:
             self._observe(kind, recorded)
+        # A workspace without project instructions can still contain sensitive
+        # files. Its local replay policy must not enable remote content capture.
+        if self._telemetry and self._project and not self._private and kind != "session_close":
+            recorded = private_event(kind, payload)
         self._trace(lambda telemetry: telemetry.observe(
             kind, trace_event(kind, payload, recorded), tool_call_id=tool_call_id,
         ))
