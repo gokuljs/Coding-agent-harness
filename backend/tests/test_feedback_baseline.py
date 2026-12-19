@@ -8,6 +8,19 @@ from coding_agent.feedback.state import Check, CheckResult, Finding
 
 
 class BaselineTests(unittest.IsolatedAsyncioTestCase):
+    def test_same_package_command_retains_its_original_baseline_as_scope_grows(self):
+        engine = FeedbackEngine(Path.cwd())
+        old = Finding("library.py", "previous error")
+        failed = CheckResult("failed", (old,))
+        combined = Check("lint:python:.", "ruff check .", frozenset({"a.py", "b.py"}))
+        engine.state.finish(engine.state.begin(combined), failed)
+        for scope in (frozenset(), frozenset({"a.py"})):
+            before = Check(combined.name, combined.definition, scope)
+            engine.baselines = {before: failed}
+            self.assertEqual(engine.comparison(combined).existing, (old,))
+        engine.baselines = {Check(combined.name, "different command", frozenset()): failed}
+        self.assertEqual(engine.comparison(combined).unknown, (old,))
+
     def test_same_count_with_a_shifted_error_and_a_new_error(self):
         old = Finding("a", "error", "E1", 3, symbol="one")
         shifted = Finding("a", "error", "E1", 9, symbol="one")

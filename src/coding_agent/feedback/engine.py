@@ -123,7 +123,11 @@ class FeedbackEngine:
             await self.dispatch("file_changed", changed)
 
     def comparison(self, check: Check) -> Comparison:
-        return compare(self.baselines.get(check), self.state.results[check])
+        # A shell starts with unknown targets, and a batch can grow to include
+        # multiple files. Reuse only the first run of the same package command.
+        before = next((result for original, result in self.baselines.items()
+                       if original.name == check.name and original.definition == check.definition), None)
+        return compare(before, self.state.results[check])
 
     async def finish_batch(self) -> None:
         if self.batch:
