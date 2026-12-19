@@ -28,6 +28,19 @@ class FakeProvider:
 
 
 class EngineTests(unittest.IsolatedAsyncioTestCase):
+    async def test_many_writes_in_one_model_response_count_as_one_correction(self):
+        class Broken(FakeProvider):
+            async def run(self, check):
+                return CheckResult("failed")
+
+        engine = FeedbackEngine(Path.cwd(), providers=[Broken()])
+        for expected in range(4):
+            for _ in range(4):
+                await engine.after_tool("write", {"path": "src/app.py"}, None, "ok")
+            await engine.finish_batch()
+            self.assertEqual(engine.repair_attempts, expected)
+            self.assertEqual(engine.exhausted, expected == 3)
+
     async def test_batches_and_completion_share_results(self):
         provider = FakeProvider()
         engine = FeedbackEngine(Path.cwd(), providers=[provider])

@@ -36,12 +36,14 @@ class FeedbackEngine:
         self.repair_attempts = 0
         self._failed: dict[str, int] = {}
         self._last_cycle = -1
+        self._batch_revision = 0
         self.last_request = -1
 
     def begin_turn(self) -> None:
         self.repair_attempts = 0
         self._failed.clear()
         self._last_cycle = self.last_request = -1
+        self._batch_revision = 0
         self.state.changed_files.clear()
         self.state.results.clear()
         self.state.runs.clear()
@@ -115,6 +117,8 @@ class FeedbackEngine:
 
     async def _record_changes(self, changed: set[str]) -> None:
         if changed:
+            if not self.batch:
+                self._batch_revision = self.state.revision + 1
             self.batch.update(changed)
             await self.dispatch("file_changed", changed)
 
@@ -178,9 +182,12 @@ class FeedbackEngine:
         if not run.check.required or result.status not in ("passed", "failed", "unknown"):
             return
         previous = self._failed.pop(run.check.name, None)
-        if previous is not None and previous < run.revision and self._last_cycle != run.revision:
+        # Several edits and the following completion check may all recheck
+        # one correction. Only a later batch can spend another attempt.
+        cycle = self._batch_revision or run.revision
+        if previous is not None and previous < cycle and self._last_cycle != cycle:
             self.repair_attempts += 1
-            self._last_cycle = run.revision
+            self._last_cycle = cycle
         diff = self.comparison(run.check)
         if result.status != "passed" and (not diff.existing or diff.new or diff.unknown):
             self._failed[run.check.name] = run.revision
