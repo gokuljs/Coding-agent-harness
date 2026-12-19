@@ -16,6 +16,7 @@ Enter a command on its own line and press **Enter**. You can use `/context`, `/f
 | --- | --- |
 | `/context` | Shows input usage by category, the model window, the space reserved for a reply and the automatic compaction thresholds. |
 | `/memory` | Lists saved project knowledge and offers pending suggestions for review. Use `/memory review` to go straight to pending changes. |
+| `/verify` | Reruns applicable checks for changed files, or for detected package manifests if no files changed. Use **Esc** or `/verify cancel` to stop running checks. |
 | `/feedback` | Shows the execution environment, detected package roots and enabled checks without starting tools. |
 | `/checks` | Shows current checks, stale results and recent runs by revision. |
 | `/diagnostics` | Lists current findings, separating new, existing and unclassified issues. |

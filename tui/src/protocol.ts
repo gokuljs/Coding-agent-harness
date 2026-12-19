@@ -1,10 +1,11 @@
-export const commands = ["context", "feedback", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
+export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean; trust?: boolean; cancelled?: boolean }
   | { type: "apply_patch" }
+  | { type: "cancel_verification" }
 
 export type ExecutionMode = "local" | "microvm"
 
@@ -185,6 +186,7 @@ function boundText(text: string, limit: number, suffix: string): string {
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
+  if (draft === "/verify cancel") return { type: "cancel_verification" }
   if (draft === "/apply") return { type: "apply_patch" }
   if (draft.startsWith("/")) {
     const [verb, argument, extra] = draft.slice(1).split(/\s+/u, 3)

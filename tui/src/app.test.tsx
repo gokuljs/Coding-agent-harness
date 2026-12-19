@@ -595,3 +595,34 @@ test("verification progress keeps composer focus at compact and standard widths"
     await terminal.renderer.closed
   }
 })
+
+test("Escape interrupts a running verification and keeps the draft", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/verify")
+    act(() => terminal.mockInput.pressEnter())
+    const event = {
+      type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0,
+    } as const
+    act(() => emit(event))
+    await terminal.waitForFrame((frame) => frame.includes("Esc stop checks"))
+    await terminal.mockInput.typeText("continue")
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    act(() => emit({ ...event, status: "cancelled" }))
+    await terminal.waitForFrame((frame) => frame.includes("cancelled") && frame.includes("continue"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([
+      { type: "command", name: "verify" },
+      { type: "cancel_verification" },
+      { type: "prompt", text: "continue" },
+    ])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

@@ -66,6 +66,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
   const memory = memoryReview(approval?.name)
+  const checking = verification?.status === "running" && !approval && connected
   const [approvalChoice, setApprovalChoice] = useState<boolean | "trust">(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
@@ -293,6 +294,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       }
       return
     }
+    if (checking && (key.name === "escape" || key.name === "f3")) {
+      key.preventDefault()
+      void connection.current?.send({ type: "cancel_verification" }).catch((error: unknown) => {
+        addEntry("Could not cancel checks", errorText(error), colors.error)
+      })
+      return
+    }
     if (key.name === "pageup" || key.name === "pagedown") {
       key.preventDefault()
       const scrollbox = activeFocus === "review" ? preview.current : transcript.current
@@ -463,7 +471,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           placeholderColor={colors.muted}
           placeholder={connected
             ? width >= composerHint.length + 2 ? composerHint
-              : width >= 50 ? "Message cipher · /feedback /checks /diagnostics"
+              : width >= 50 ? "Message cipher · /verify /feedback /checks"
                 : "Message cipher · /feedback /checks"
             : "Waiting for the worker"}
           onSubmit={submit}
@@ -476,7 +484,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         />
       </box>
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
-        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : footer}
+        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : checking ? "Esc stop checks · Tab focus · Enter send" : footer}
       </text>
     </box>
   )

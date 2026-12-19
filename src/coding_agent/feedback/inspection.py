@@ -17,7 +17,7 @@ def inspect_feedback(engine: FeedbackEngine, command: str) -> str:
             f"Verification · {state.environment} · revision {state.revision}",
             "Enabled checks · " + (", ".join(checks) or "none"),
             f"Tests · {settings.strategy} · up to {settings.max_repair_attempts} repairs",
-            "/checks · /diagnostics · /trust",
+            "/verify · /checks · /diagnostics · /trust",
         ]
         for package in packages[:40]:
             lines.append(f"{package.root.relative_to(engine.root)} · {package.language} · {package.manager}")

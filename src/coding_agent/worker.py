@@ -131,7 +131,7 @@ async def _serve(
         _emit({
             "type": "verification", "name": run.check.name.partition(":")[0][:32],
             "status": result.status, "duration_ms": result.duration_ms,
-            "existing": len(feedback.comparison(run.check).existing),
+            "existing": len(feedback.comparison(run.check).existing) if run.check in feedback.state.results else 0,
             "repairs": feedback.repair_attempts,
         })
 

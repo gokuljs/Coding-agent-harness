@@ -195,6 +195,10 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "cancel_verification":
+            if not self.feedback or not await self.feedback.cancel():
+                self._send({"type": "warning", "message": "No verification checks are running."})
+            return
         if message.get("type") == "command":
             self._start_command(message.get("name"), message.get("argument", ""))
             return
@@ -260,7 +264,7 @@ class AgentSession:
         if name == "context":
             self.show_context()
             return
-        if not self._project or name not in ("skills", "trust", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
+        if not self._project or name not in ("skills", "trust", "verify", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
             self._send({"type": "error", "message": "Unknown command."})
             return
         if self._task is not None:
@@ -280,6 +284,13 @@ class AgentSession:
             if name == "microcompact":
                 if not self._trim():
                     self._message("assistant", "No older tool output to trim.")
+                return
+            if name == "verify":
+                if not self.feedback:
+                    raise ValueError("Verification is unavailable in this session.")
+                selected = await self.feedback.verify()
+                report = feedback_summary(self.feedback) if selected else "No applicable verification checks."
+                self._message("assistant", report)
                 return
             if name == "trust":
                 self._message("assistant", self.trust.review(project.memory.root, argument))
