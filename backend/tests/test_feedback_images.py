@@ -62,6 +62,16 @@ runpy.run_module("coding_agent.microvm_image", run_name="__main__")
     def test_go_bundle_selects_its_toolchains(self):
         self.assertEqual(self.manifest("cipher-go")["layers"], ["go"])
 
+    def test_go_linter_archive_is_verified_for_each_supported_architecture(self):
+        for profile in ("cipher-go", "cipher-fullstack"):
+            with ZipFile(self.bundle(profile)) as archive:
+                contents = archive.read("Dockerfile").decode()
+                self.assertNotIn("go install github.com/golangci", contents)
+                setup = contents.split("go clean -cache -modcache", 1)[1]
+                for machine, release in (("x86_64", "amd64"), ("aarch64", "arm64")):
+                    self.assertRegex(setup, rf"{machine}\) arch={release}; checksum=[a-f0-9]{{64}} ")
+                self.assertLess(setup.index("sha256sum --check"), setup.index("tar -xzf"))
+
     def test_rust_bundle_selects_its_toolchains(self):
         self.assertEqual(self.manifest("cipher-rust")["layers"], ["rust"])
 
