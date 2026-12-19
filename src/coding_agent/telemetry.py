@@ -106,6 +106,9 @@ class _Turn:
     private: bool = False
     model_calls: int = 0
     tools: Counter[str] = field(default_factory=Counter)
+    checks: Counter[str] = field(default_factory=Counter)
+    repairs: int = 0
+    verification: str | None = None
 
     def summary(self, outcome: str, error_type: str | None) -> str:
         parts = [outcome.capitalize()]
@@ -113,6 +116,11 @@ class _Turn:
             parts.append(error_type)
         parts.append(f"{self.model_calls} model call" + ("" if self.model_calls == 1 else "s"))
         parts.extend(f"{action} ×{count}" for action, count in self.tools.items())
+        parts.extend(f"{check} ×{count}" for check, count in self.checks.items())
+        if self.repairs:
+            parts.append(f"{self.repairs} repair attempt" + ("" if self.repairs == 1 else "s"))
+        if self.verification:
+            parts.append(f"Verification {self.verification}")
         return " · ".join(parts)
 
 
@@ -194,6 +202,10 @@ class SessionTrace:
     def _finish_turn_span(self, turn: _Turn, outcome: str, error_type: str | None) -> None:
         # Keep totals separate from the per-call usage that Logfire sums for billing.
         turn.span.set_attributes(turn.usage)
+        if turn.checks or turn.verification:
+            turn.span.set_attribute("cipher.repairs", turn.repairs)
+        if turn.verification:
+            turn.span.set_attribute("cipher.verification", turn.verification)
         messages = turn.messages
         answer = turn.answer
         if turn.private:
@@ -236,6 +248,17 @@ class SessionTrace:
             self._start_step(event, tool_call_id)
         elif kind in _END:
             self._end_step(event, tool_call_id)
+        elif kind == "check_result":
+            span = self._span("Cipher verification check", event, self._parent())
+            span.set_attributes({f"cipher.check.{key}": value for key, value in data.items()})
+            if data["status"] == "failed":
+                span.set_status(trace.StatusCode.ERROR)
+            span.end(end_time=event["time_ns"])
+            if self._turn and not data["baseline"]:
+                self._turn.checks[f"{data['name']} {data['status']}"] += 1
+                self._turn.repairs = data["repairs"]
+        elif self._turn and kind in ("verification", "verification_stop"):
+            self._turn.verification = "blocked" if kind == "verification_stop" else data["action"]
         elif kind == "approval_decision":
             span = self._span("Cipher approval decision", event, self._tool_parent())
             decision = data.get("decision")

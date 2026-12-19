@@ -44,6 +44,7 @@ from coding_agent.feedback.inspection import inspect_feedback
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
@@ -149,6 +150,16 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
+        if feedback and telemetry:
+            report = feedback.on_result
+
+            def report_check(run: Run, result: CheckResult) -> None:
+                if report:
+                    report(run, result)
+                if result.status != "running":
+                    self._trace(lambda t: t.observe("check_result", self._check_metrics(feedback, run, result)))
+
+            feedback.on_result = report_check
         self._approval_timeout = approval_timeout
         self._on_approval_expired = on_approval_expired
         self._sandbox_activity = sandbox_activity
@@ -799,6 +810,21 @@ class AgentSession:
             "name": call.tool_name, "outcome": result.outcome, "content": result.content,
         }, tool_call_id=call.tool_call_id)
         return result
+
+    @staticmethod
+    def _check_metrics(engine: FeedbackEngine, run: Run, result: CheckResult) -> dict[str, Any]:
+        # Check identifiers include paths. Export only the category and counts.
+        name = run.check.name.removeprefix("baseline:").partition(":")[0]
+        metrics = {
+            "name": name if name in {"lint", "tests", "build", "review", "lsp"} else "other",
+            "baseline": run.check.name.startswith("baseline:"), "status": result.status,
+            "revision": run.revision, "duration_ms": result.duration_ms, "repairs": engine.repair_attempts,
+        }
+        if run.check in engine.state.results:
+            diff = engine.comparison(run.check)
+            metrics.update(new=len(diff.new), existing=len(diff.existing),
+                           resolved=len(diff.resolved), unknown=len(diff.unknown))
+        return metrics
 
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
         if self._telemetry is None:
