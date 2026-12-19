@@ -253,7 +253,10 @@ class SessionTrace:
         elif kind in _END:
             self._end_step(event, tool_call_id)
         elif kind == "check_result":
-            span = self._span("Cipher verification check", event, self._parent())
+            # The scheduler reports completed checks, including time spent
+            # waiting for approval. Backdate the span to the measured start.
+            start = event["time_ns"] - data["duration_ms"] * 1_000_000
+            span = self._span("Cipher verification check", {**event, "time_ns": start}, self._parent())
             span.set_attributes({f"cipher.check.{key}": value for key, value in data.items()})
             if data["status"] == "failed":
                 span.set_status(trace.StatusCode.ERROR)
