@@ -202,6 +202,27 @@ async def run_evals(
     return await dataset.evaluate(run_case, name=f"cipher-{uuid4().hex}", progress=False, task_timeout=180)
 
 
+async def run_feedback_evals(
+    model: ModelClient | None = None, *, case_name: str | None = None,
+) -> EvaluationReport[str, dict[str, bool], None]:
+    from .feedback.evaluation import CASES, LIVE_CASES, coding_case
+
+    names = CASES if model is None else LIVE_CASES
+    if case_name is not None and case_name not in names:
+        raise ValueError("Unknown or unavailable feedback case.")
+    dataset = Dataset[str, dict[str, bool], None](
+        name="Cipher feedback",
+        cases=[Case(name=name, inputs=name) for name in names if case_name is None or name == case_name],
+        evaluators=[_OutcomeChecks()],
+    )
+
+    async def evaluate_case(name: str) -> dict[str, bool]:
+        with TemporaryDirectory(prefix="cipher-feedback-eval-") as directory:
+            return await coding_case(name, Path(directory).resolve(), model)
+
+    return await dataset.evaluate(evaluate_case, progress=False, max_concurrency=1, task_timeout=120)
+
+
 def _checks_failed(report: EvaluationReport[str, dict[str, bool], None]) -> bool:
     return bool(report.failures or report.report_evaluator_failures) or any(
         case.evaluator_failures or not case.assertions or any(
@@ -226,8 +247,25 @@ def _print_report(report: EvaluationReport[str, dict[str, bool], None]) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=_CASE_NAMES, help="Run one named case.")
+    from .feedback.evaluation import CASES, LIVE_CASES
+
+    parser.add_argument("--suite", choices=("behavior", "feedback"), default="behavior")
+    parser.add_argument("--live", action="store_true", help="Run supported feedback fixtures with the configured model.")
+    parser.add_argument("--case", choices=(*_CASE_NAMES, *CASES), help="Run one named case.")
     args = parser.parse_args(argv)
+    if args.suite == "feedback":
+        if args.case and args.case not in (LIVE_CASES if args.live else CASES):
+            parser.error("This case is unavailable for the selected feedback mode.")
+        try:
+            model = configured_model(load_settings()) if args.live else None
+        except ProviderConfigurationError as error:
+            print(error, file=sys.stderr)
+            return 1
+        report = asyncio.run(run_feedback_evals(model, case_name=args.case))
+        _print_report(report)
+        return int(_checks_failed(report))
+    if args.case and args.case not in _CASE_NAMES:
+        parser.error("Use --suite feedback for that case.")
     settings = load_settings()
     try:
         model = configured_model(settings)
