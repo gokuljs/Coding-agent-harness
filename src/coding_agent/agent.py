@@ -36,6 +36,7 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
@@ -114,6 +115,7 @@ class AgentSession:
         *,
         project: ProjectContext | None = None,
         trust: TrustStore | None = None,
+        feedback: FeedbackEngine | None = None,
         limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
@@ -125,6 +127,7 @@ class AgentSession:
     ) -> None:
         self._project = project
         self.trust = trust or TrustStore()
+        self.feedback = feedback
         self._verification_prompt = False
         self._trust_requested = False
         self._private_tools = any(t.name == "codebase_status" for t in tools.definitions)
@@ -415,6 +418,8 @@ class AgentSession:
             await asyncio.gather(self._task, return_exceptions=True)
         if clear_logs := getattr(self._tools, "clear_logs", None):
             clear_logs()
+        if self.feedback:
+            await self.feedback.close()
 
     async def approve_verification(
         self, command: Callable[[], VerificationCommand | Awaitable[VerificationCommand]],
@@ -500,6 +505,8 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
+        if self.feedback:
+            self.feedback.begin_turn()
         if self._project:
             self._project.invoke(prompt)
             self._private |= self._project.private
@@ -630,6 +637,8 @@ class AgentSession:
 
             results = [await self._run_tool(call) for call in calls]
             self._record_tool_results(results)
+            if self.feedback:
+                await self.feedback.finish_batch()
             if self._steering:
                 self._apply_steering()
 
@@ -663,6 +672,8 @@ class AgentSession:
                 "name": call.tool_name, "outcome": "interrupted", "content": "The session closed.",
             }, tool_call_id=call.tool_call_id)
             raise
+        if self.feedback:
+            self.feedback.on_tool(call.tool_name, result.outcome, str(result.content))
         self._record("tool_outcome", {
             "name": call.tool_name, "outcome": result.outcome, "content": result.content,
         }, tool_call_id=call.tool_call_id)
@@ -747,11 +758,20 @@ class AgentSession:
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
 
+            monitor = self.feedback if name in {
+                "write", "edit", "bash", "service", "terminal", "browser", "verify_http",
+            } else None
+            before = await monitor.before_tool(name, arguments) if monitor else None
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)
                 try:
-                    result = await prepared.execute()
+                    result = None
+                    try:
+                        result = await prepared.execute()
+                    finally:
+                        if monitor and not self._closed:
+                            await monitor.after_tool(name, arguments, before, result)
                 except (Exception, asyncio.CancelledError) as error:
                     self._record("tool_execute_error", {
                         "type": type(error).__name__, "message": str(error),

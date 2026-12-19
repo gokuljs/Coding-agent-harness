@@ -1,10 +1,12 @@
 """Schedule provider work for a single session and coalesce duplicate requests."""
 
 import asyncio
-from collections.abc import Iterable
+from collections import deque
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Protocol
 
+from .changes import Snapshot, difference, snapshot
 from .state import Check, CheckResult, Evidence, Run
 
 
@@ -19,9 +21,52 @@ class FeedbackEngine:
         self.root = root.resolve()
         self.state = Evidence(str(self.root), environment)
         self.providers = list(providers)
+        self.refresh: Callable[[], Awaitable[None]] | None = None
+        self.batch: set[str] = set()
+        self.notices: deque[str] = deque(maxlen=5)
         self._jobs: dict[Check, asyncio.Task] = {}
         # Approvals and the guest runner each handle one request at a time.
         self._slot = asyncio.Lock()
+
+    def begin_turn(self) -> None:
+        self.state.changed_files.clear()
+        self.batch.clear()
+        self.notices.clear()
+        for provider in self.providers:
+            if reset := getattr(provider, "begin_turn", None):
+                reset()
+
+    def on_tool(self, name: str, outcome: str, content: str) -> None:
+        for provider in self.providers:
+            if callback := getattr(provider, "on_tool", None):
+                if notice := callback(name, outcome, content):
+                    self.notices.append(notice[:512])
+
+    async def before_tool(self, name: str, arguments: dict) -> Snapshot | None:
+        if self.refresh:
+            await self.refresh()
+        if name not in {"write", "edit"} and self.state.environment == "local":
+            return await asyncio.to_thread(snapshot, self.root)
+        return None
+
+    async def after_tool(self, name: str, arguments: dict, before: Snapshot | None, result: object) -> None:
+        if self.refresh:
+            await self.refresh()
+        if name in {"write", "edit"}:
+            changed = {str(Path(arguments["path"]))} if result is not None else set()
+        elif before is not None:
+            changed = difference(before, await asyncio.to_thread(snapshot, self.root))
+        else:
+            changed = {item["path"] for item in getattr(result, "changes", ())
+                       if isinstance(item, dict) and isinstance(item.get("path"), str)}
+        if changed:
+            self.batch.update(changed)
+            await self.dispatch("file_changed", changed)
+
+    async def finish_batch(self) -> None:
+        if self.batch:
+            files, self.batch = self.batch, set()
+            await self.dispatch("edit_batch_completed", files)
 
     async def dispatch(self, event: str, files: Iterable[str] | None = None) -> set[Check]:
         scope = frozenset(self.state.changed_files if files is None else files)
@@ -59,7 +104,11 @@ class FeedbackEngine:
             raise
         except Exception as error:
             result = CheckResult("unavailable", summary=type(error).__name__)
-        self.state.finish(run, result)
+        if self.state.finish(run, result):
+            for observer in self.providers:
+                if callback := getattr(observer, "on_result", None):
+                    if notice := callback(run, result):
+                        self.notices.append(notice[:512])
 
     async def close(self) -> None:
         jobs = list(self._jobs.values())
