@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import hashlib
 import json
 import signal
 import sys
@@ -22,6 +24,17 @@ from coding_agent.feedback.providers.destinations import Destinations
 from coding_agent.tools import _Arguments
 
 
+class BrowserResult(str):
+    """Only the text view enters history serialization and offline replay."""
+
+    def __new__(cls, text: str, png: bytes):
+        if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > 1024 * 1024:
+            raise ValueError("Expected a PNG screenshot smaller than 1 MiB.")
+        result = super().__new__(cls, text)
+        result.png = png
+        return result
+
+
 class BrowserStep(_Arguments):
     action: Literal["click", "fill", "press", "visible"]
     selector: str = Field(min_length=1, max_length=512)
@@ -35,6 +48,9 @@ class BrowserRequest(_Arguments):
     height: int = Field(default=720, ge=160, le=1600)
     steps: list[BrowserStep] = Field(default_factory=list, max_length=12)
     expected_text: str = Field(default="", max_length=1024)
+    screenshot: bool = False
+    expected_screenshot: str | None = Field(default=None, pattern="^[a-f0-9]{64}$")
+    share_screenshot: bool = Field(default=False, description="Ask to share a PNG with the vision model.")
 
 
 async def exercise(page, args):
@@ -111,8 +127,23 @@ async def inspect_page(args, guest):
         response = await page.goto(args.url, timeout=10000)
         reason = await exercise(page, args)
         status = "passed" if args.steps or args.expected_text else "observed"
+        visual = {"unverified": "Text alone cannot verify colors, spacing or visual alignment."}
+        if args.screenshot or args.expected_screenshot or args.share_screenshot:
+            data = await page.screenshot(animations="disabled", caret="hide", timeout=5000)
+            digest = hashlib.sha256(data).hexdigest()
+            visual["screenshot_sha256"] = digest
+            if args.expected_screenshot:
+                status = "passed"
+                if digest != args.expected_screenshot:
+                    reason = reason or "The screenshot differs from the approved reference."
+            if args.share_screenshot:
+                if len(data) <= 1024 * 1024:
+                    visual["png"] = base64.b64encode(data).decode()
+                else:
+                    visual["unverified"] += " Image exceeds the 1 MiB sharing limit."
         root = page.locator("body")
         return {
+            **visual,
             "status": "failed" if reason else status, "reason": reason,
             "viewport": [args.width, args.height], "http_status": response.status if response else None,
             "text": (await root.inner_text(timeout=3000))[:4096],

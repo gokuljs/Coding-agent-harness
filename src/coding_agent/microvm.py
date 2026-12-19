@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import secrets
 from collections.abc import Callable, Mapping
@@ -96,9 +97,10 @@ class RemoteTool:
     call_id: str
     approval: str | None
     label: str
+    share_screenshot: bool = False
 
     async def execute(self) -> str:
-        return await self.registry.execute(self.call_id, self.label)
+        return await self.registry.execute(self.call_id, self.label, share_screenshot=self.share_screenshot)
 
 
 @dataclass
@@ -280,9 +282,12 @@ class MicroVMTools:
         approval = response.get("approval")
         if approval is not None and not isinstance(approval, str):
             raise RemoteError("The MicroVM runner returned an invalid approval preview.")
-        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}")
+        share = name == "browser" and arguments.get("share_screenshot") is True
+        if share:
+            approval = "Send the guest screenshot to the configured vision model?\n" + (approval or "")
+        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}", share)
 
-    async def execute(self, call_id: str, label: str) -> str:
+    async def execute(self, call_id: str, label: str, *, share_screenshot: bool = False) -> str:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         seen_start = False
@@ -311,6 +316,9 @@ class MicroVMTools:
                 if status.get("state") == "completed":
                     if not isinstance(status.get("result"), str):
                         raise RemoteError("The MicroVM runner returned an invalid tool result.")
+                    if share_screenshot and isinstance(status.get("screenshot"), str):
+                        from .feedback.providers.browser import BrowserResult
+                        return BrowserResult(status["result"], base64.b64decode(status["screenshot"], validate=True))
                     if "exit_code" not in status:
                         return status["result"]
                     code = status["exit_code"]

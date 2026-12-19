@@ -97,3 +97,42 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("viewport", mobile["reason"])
         style = ""
         self.assertEqual((await submit(375))["status"], "passed")
+
+    @unittest.skipUnless(os.environ.get("CIPHER_BROWSER_SMOKE") == "1", "Run with CIPHER_BROWSER_SMOKE=1")
+    async def test_detects_a_color_regression_without_recording_a_screenshot(self):
+        color = "green"
+        url = await self.serve(lambda path: (200, "", f'<body style="background:{color}">Ready</body>'))
+        original = await self.browse(url, screenshot=True)
+        self.assertNotIn("png", original)
+        self.assertIn("colors", original["unverified"])
+        color = "red"
+        updated = await self.browse(url, expected_screenshot=original["screenshot_sha256"])
+        self.assertEqual(updated["status"], "failed")
+        self.assertIn("screenshot", updated["reason"])
+
+    async def test_only_an_opted_in_vision_model_receives_images_and_recordings_remain_text(self):
+        from unittest.mock import AsyncMock, patch
+        from pydantic_ai.messages import BinaryContent, ModelRequest, ToolReturnPart
+        from coding_agent.feedback.providers.browser import BrowserResult
+        from coding_agent.providers import configured_model
+        from coding_agent.recording import serialize_model_request
+
+        png = b"\x89PNG\r\n\x1a\n" + b"canary"
+        for enabled in (False, True):
+            with patch.dict(os.environ, {"CIPHER_MODEL_VISION": "1" if enabled else "0"}):
+                client = configured_model({
+                    "CODING_AGENT_PROVIDER": "openai", "CODING_AGENT_MODEL": "gpt-4o", "OPENAI_API_KEY": "test",
+                })
+            result = BrowserResult("text view", png)
+            part = ToolReturnPart(tool_name="browser", content=result, tool_call_id="id")
+            request = [ModelRequest(parts=[part])]
+            with patch("coding_agent.providers.model_request", new_callable=AsyncMock) as send:
+                await client.request(request, [])
+            sent = send.await_args.args[1][0].parts[0].content
+            if enabled:
+                self.assertIsInstance(sent[-1], BinaryContent)
+                self.assertEqual(sent[-1].data, png)
+            else:
+                self.assertEqual(sent, "text view")
+            wire = serialize_model_request(request, [])
+            self.assertEqual(wire["messages"][0]["parts"][0]["content"], "text view")

@@ -26,6 +26,7 @@ from typing import Any
 
 from coding_agent.feedback.execution.guest import GuestSession
 from coding_agent.feedback.execution.processes import ProcessManager
+from coding_agent.feedback.providers.browser import BrowserResult
 from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
 from coding_agent.tools import _ProcessOutput, _capture, _kill_group
@@ -365,7 +366,10 @@ class Runner:
         try:
             if mutates:
                 before = _snapshot(self.root, self.included)
-            outcome = {"state": "completed", "result": self.session.run(self._invoke(call))}
+            result = self.session.run(self._invoke(call))
+            outcome = {"state": "completed", "result": result}
+            if isinstance(result, BrowserResult) and call.arguments.get("share_screenshot") is True:
+                outcome["screenshot"] = base64.b64encode(result.png).decode()
         except asyncio.CancelledError:
             outcome = {"state": "failed", "error": "The tool call was cancelled."}
         except (WorkspaceToolError, RequestError) as error:

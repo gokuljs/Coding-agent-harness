@@ -45,3 +45,11 @@ When queued work finishes, Cipher tells you how many suggestions are waiting. Pr
 If `/clear` cannot extract new suggestions, retry, skip extraction or cancel. Skipping still lets you review earlier suggestions. If a save fails, retry with a fresh preview, discard that suggestion or cancel to keep the conversation. Earlier successful saves remain in place.
 
 **Ctrl+C** copies selected text. With no selection, it exits immediately if no suggestions are pending. Otherwise choose **Review memories**, **Discard and exit** or **Cancel**. A forced shutdown can lose pending suggestions.
+
+## Browser checks
+
+Run `uv sync --locked --extra browser` and `uv run --locked --extra browser playwright install --no-shell chromium` in the harness checkout. Keep the browser extra enabled when launching the worker. Run `uv run --locked --extra browser python -m coding_agent.feedback.providers.browser_probe` to check a local installation. For the sandbox, test the built image with `sandbox/check-browser.sh cipher-web`.
+
+Ask Cipher to inspect an approved URL. The preview lists the URL, extra origins, viewport and actions. Browser output includes visible text, accessibility information, console errors and network failures. A reference screenshot digest checks for exact changes at the chosen viewport. Capture a new reference when an intentional change affects the image.
+
+To allow a model with image input to receive screenshots, set `CIPHER_MODEL_VISION=1` in the shell that launches Cipher. Sharing also requires approval for the specific browser action. The next model request can include the PNG. Recordings keep the text result only.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import re
 from typing import Literal
@@ -11,7 +12,7 @@ from pydantic import Field
 
 from ...tools import PreparedTool, WorkspaceToolError, _Arguments
 from ..execution.processes import ProcessManager
-from .browser import BrowserRequest, inspect
+from .browser import BrowserRequest, BrowserResult, inspect
 from .destinations import Destinations
 from .http import HttpRequest, verify
 
@@ -112,6 +113,9 @@ class RuntimeTools:
             try:
                 if name == "browser":
                     result = await inspect(args, self.guest, self.processes, redact)
+                    encoded = result.pop("png", None)
+                    if encoded and args.share_screenshot:
+                        return BrowserResult(json.dumps(result), base64.b64decode(encoded, validate=True))
                 elif name == "verify_http":
                     result = await verify(args, policy, redact)
                 else:
@@ -124,7 +128,8 @@ class RuntimeTools:
 
     def preview(self, name, args):
         location = "Sandbox" if self.guest else "Host"
-        return f"{location} {name}\n{args.model_dump_json(indent=2)}"
+        share = " and send the screenshot to the configured vision model" if getattr(args, "share_screenshot", False) else ""
+        return f"{location} {name}{share}\n{args.model_dump_json(indent=2)}"
 
     async def service(self, args: Service):
         key = args.name
