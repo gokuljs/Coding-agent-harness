@@ -19,11 +19,15 @@ class Verdict:
 
 def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
     required = {check for check in checks if check.required}
-    if not required:
-        if any(Path(path).suffix in _SOURCE or Path(path).name in _BUILD for path in engine.state.changed_files):
-            return Verdict("unverified", "No applicable verification was available.")
-        return Verdict("pass")
     limits, problems = [], []
+    uncovered = {path for path in engine.state.changed_files
+                 if Path(path).suffix in _SOURCE or Path(path).name in _BUILD}
+    for check in required:
+        uncovered.difference_update(check.files or engine.state.changed_files)
+    if uncovered:
+        limits.append(f"No applicable verification was available for {len(uncovered)} changed files.")
+    if not required and not limits:
+        return Verdict("pass")
     existing = 0
     for check in sorted(required, key=lambda c: c.name):
         result = engine.state.results.get(check)
@@ -38,7 +42,9 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
         if result.status == "passed":
             continue
         if (result.status == "failed" and diff.existing and not diff.new and not diff.unknown
-                and any(f.severity == "error" for f in diff.existing)):
+                and any(f.severity == "error" for f in diff.existing)
+                and all(f.path and f.path not in engine.state.changed_files for f in diff.existing
+                        if f.severity == "error")):
             continue
         problems.append(f"{check.name} {result.status}")
     if problems:

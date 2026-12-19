@@ -25,6 +25,28 @@ def write(value="broken"):
 
 
 class CompletionTests(SessionCase):
+    def test_one_checked_package_cannot_cover_an_unchecked_source_file(self):
+        from coding_agent.feedback.verification import assess
+
+        engine = FeedbackEngine(self.root)
+        engine.state.change({"app.py", "loose.js", "README.md"})
+        check = Check("tests", "pytest", frozenset({"app.py"}))
+        engine.state.finish(engine.state.begin(check), CheckResult("passed"))
+        self.assertEqual(assess(engine, {check}).action, "unverified")
+
+    def test_baseline_errors_on_edited_code_still_block_completion(self):
+        from coding_agent.feedback.state import Finding
+        from coding_agent.feedback.verification import assess
+
+        engine = FeedbackEngine(self.root)
+        engine.state.change({"app.py"})
+        check = Check("lint", "lint", frozenset({"app.py"}))
+        for path, action in (("app.py", "blocked"), ("other.py", "pass")):
+            existing = CheckResult("failed", (Finding(path, "bad reference"),))
+            engine.baselines[check] = existing
+            engine.state.finish(engine.state.begin(check), existing)
+            self.assertEqual(assess(engine, {check}).action, action)
+
     async def test_read_only_turn_skips_checks(self):
         provider = Fixture("failed")
         engine = FeedbackEngine(self.root, providers=[provider])
