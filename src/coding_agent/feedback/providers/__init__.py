@@ -13,6 +13,7 @@ from typing import Protocol
 from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
+from ..permissions import project_inputs
 from ..state import Check, CheckResult, Finding, Run
 from . import build, lint, testing
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
@@ -137,6 +138,7 @@ class ProviderSet:
         self.execute = execute
         self.servers = LanguageServers(processes)
         self._actions: dict[Check, _Action] = {}
+        self._digests: dict[Path, str] = {}
         self._builds = build.Changes()
         self._revision = -1
         self._test_status: dict[Check, str] = {}
@@ -158,9 +160,39 @@ class ProviderSet:
             return f"Possibly flaky {run.check.name} at revision {run.revision}. Results changed from {previous} to {result.status}."
         return None
 
+    def _dependencies(self, action: _Action) -> dict[str, str]:
+        package = action.package
+        inputs = project_inputs(self.root, package.root, action.argv, package.manifests)
+        if action.fallback:
+            inputs.update(project_inputs(self.root, package.root, action.fallback, ()))
+        if action.document:
+            # The source is an argument to the fallback, not part of its definition.
+            inputs.discard(self.root / action.document)
+        for argv in (action.argv, action.fallback):
+            if argv and "/" in argv[0]:
+                executable = (package.root / argv[0]).resolve()
+                if executable.is_relative_to(self.root):
+                    inputs.add(executable)
+        dependencies = {}
+        for path in sorted(inputs):
+            if path not in self._digests:
+                if path.is_file():
+                    with path.open("rb") as stream:
+                        self._digests[path] = hashlib.file_digest(stream, "sha256").hexdigest()
+                else:
+                    self._digests[path] = "missing"
+            dependencies[str(path.relative_to(self.root))] = self._digests[path]
+        return dependencies
+
     def _register(self, name: str, action: _Action, files: frozenset[str], *, required: bool = True) -> Check:
-        definition = json.dumps([action.argv, action.fallback, str(action.package.root.relative_to(self.root))])
-        check = Check(name, hashlib.sha256(definition.encode()).hexdigest(), files, required)
+        try:
+            dependencies = self._dependencies(action)
+        except (OSError, ValueError, RecursionError):
+            # Broken inputs must not prevent an edit that can fix them.
+            return Check(name, "unreadable", files, required)
+        package = str(action.package.root.relative_to(self.root))
+        definition = json.dumps([action.argv, action.fallback, package, dependencies])
+        check = Check(name, hashlib.sha256(definition.encode()).hexdigest(), files, required, frozenset(dependencies))
         self._actions[check] = action
         return check
 
@@ -178,6 +210,8 @@ class ProviderSet:
             yield self._register(f"lsp:{relative}", action, frozenset([relative]))
 
     def checks(self, event: str, files: frozenset[str]) -> Iterable[Check]:
+        # Share file hashes across checks in this discovery pass only.
+        self._digests.clear()
         settings = load_settings(self.root)
         if not settings.enabled:
             return
@@ -235,7 +269,9 @@ class ProviderSet:
         return CheckResult("passed")
 
     async def run(self, check: Check) -> CheckResult:
-        action = self._actions[check]
+        action = self._actions.get(check)
+        if action is None:
+            return CheckResult("unavailable", summary="Cannot read the verification definition.")
         package = action.package
         try:
             if not action.document:
@@ -261,7 +297,9 @@ class ProviderSet:
         for check in self.checks("file_changed", frozenset([path])):
             if not check.name.startswith("lsp:"):
                 continue
-            target = self._actions[check]
+            target = self._actions.get(check)
+            if target is None:
+                raise ValueError("Cannot read the language server definition.")
             location = self._location(target)
             grant = await self.authorize(target.argv, target.package.root, self._definitions(target.package))
             if not grant:

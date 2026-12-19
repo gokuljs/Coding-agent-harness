@@ -5,6 +5,7 @@ from pathlib import Path
 
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.state import CheckResult
 
 
 class VerificationSessionTests(unittest.IsolatedAsyncioTestCase):
@@ -53,6 +54,54 @@ raise SystemExit(0 if ok else 1)
         self.assertEqual(self.engine.state.results[check].status, "stale")
         await self.engine.dispatch("completion_requested", ["code.py"])
         self.assertEqual(self.engine.state.results[check].status, "passed")
+
+    async def test_changing_settings_invalidates_the_pass_even_with_the_same_arguments(self):
+        self.allowed = True
+        (self.root / "code.py").write_text("right")
+        await self.engine.dispatch("file_changed", ["code.py"])
+        first, = await self.engine.dispatch("edit_batch_completed", ["code.py"])
+        self.assertEqual(self.engine.state.results[first].status, "passed")
+        config = self.root / ".cipher/feedback.toml"
+        config.write_text(config.read_text() + "# new settings\n")
+        await self.engine.dispatch("file_changed", [".cipher/feedback.toml"])
+        self.assertEqual(self.engine.state.results[first].status, "stale")
+        second, = await self.engine.dispatch("completion_requested")
+        self.assertNotEqual(first.definition, second.definition)
+        self.assertEqual(self.engine.state.results[second].status, "passed")
+        self.assertEqual(len(self.approvals), 2)
+
+    async def test_completion_rechecks_a_replaced_checker_without_a_source_edit(self):
+        self.allowed = True
+        (self.root / "code.py").write_text("right")
+        first, = await self.engine.dispatch("edit_batch_completed", ["code.py"])
+        self.assertEqual(self.engine.state.results[first].status, "passed")
+        (self.root / "check.py").write_text("raise SystemExit(1)")
+        second, = await self.engine.dispatch("completion_requested", ["code.py"])
+        self.assertEqual(self.engine.state.results[second].status, "failed")
+        self.assertEqual(self.engine.state.results[first].status, "stale")
+        self.assertEqual(len(self.approvals), 2)
+
+    async def test_invalid_config_file_cannot_run_or_block_the_edit_that_fixes_it(self):
+        (self.root / "pytest.ini").symlink_to(self.root.parent / "other-project.ini")
+        check, = await self.engine.dispatch("edit_batch_completed", ["code.py"])
+        self.assertEqual(self.engine.state.results[check].status, "unavailable")
+        self.assertEqual(self.approvals, [])
+        await self.engine.before_tool("edit", {"path": "code.py"})
+
+    async def test_workspace_executable_invalidates_the_pass_in_flight(self):
+        executable = self.root / "run-check"
+        executable.write_text("#!/bin/sh\necho '1 passed in 0.1s'")
+        executable.chmod(0o700)
+        config = self.root / ".cipher/feedback.toml"
+        config.write_text(config.read_text().replace(f'"{sys.executable}", "check.py"', '"./run-check"'))
+        check, = self.session.provider.checks("edit_batch_completed", frozenset({"code.py"}))
+        run = self.engine.state.begin(check)
+        await self.engine.dispatch("file_changed", ["other.rs"])
+        self.assertEqual(self.engine.state.results[check].status, "running")
+        executable.write_text("#!/bin/sh\nexit 1")
+        await self.engine.dispatch("file_changed", ["run-check"])
+        self.assertEqual(self.engine.state.results[check].status, "stale")
+        self.assertFalse(self.engine.state.finish(run, CheckResult("passed")))
 
     async def test_an_approved_script_cannot_be_swapped_before_execution(self):
         self.allowed = True

@@ -29,6 +29,7 @@ class Check:
     definition: str
     files: frozenset[str]
     required: bool = True
+    dependencies: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -64,10 +65,13 @@ class Evidence:
         self.changed_files.update(changed)
         self.revision += 1
         for check, result in self.results.items():
-            if not check.files or changed.intersection(check.files):
+            if not check.files or changed.intersection(check.files) or changed.intersection(check.dependencies):
                 self.results[check] = replace(result, status="stale")
 
     def begin(self, check: Check) -> Run:
+        for previous, result in self.results.items():
+            if previous.name == check.name and previous.files == check.files and previous.definition != check.definition:
+                self.results[previous] = replace(result, status="stale")
         run = Run(self.workspace, self.environment, check, self.revision)
         self.runs[check] = run
         self.results[check] = CheckResult("running")
