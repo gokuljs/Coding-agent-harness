@@ -82,8 +82,10 @@ _WORKSPACE_TOOLS = {
 
 def workspace_tool_definitions() -> list[ToolDefinition]:
     """Describe the tool catalog without accessing a workspace."""
+    from .feedback.providers.runtime import RUNTIME_TOOLS
+
     definitions = []
-    for name, (schema, description, _) in _WORKSPACE_TOOLS.items():
+    for name, (schema, description, *_) in {**_WORKSPACE_TOOLS, **RUNTIME_TOOLS}.items():
         parameters = schema.model_json_schema()
         parameters.pop("title", None)
         for field in parameters["properties"].values():
@@ -163,11 +165,11 @@ class _ProcessRunner(Protocol):
 
 
 class WorkspaceTools:
-    private_tool_names = frozenset({"bash", "command_output"})
+    private_tool_names = frozenset({"bash", "command_output", "service", "verify_http", "browser", "terminal"})
 
     def __init__(
         self, root: Path, *, process_runner: _ProcessRunner | None = None,
-        file_owner: tuple[int, int] | None = None,
+        file_owner: tuple[int, int] | None = None, runtime=None,
     ):
         self._run_process = process_runner or _run
         self._logs: dict[str, str] = {}
@@ -177,16 +179,24 @@ class WorkspaceTools:
         if not stat.S_ISDIR(info.st_mode):
             raise WorkspaceToolError("Workspace must be a directory.")
         self._identity = (info.st_dev, info.st_ino)
+        from .feedback.providers.runtime import RuntimeTools
+        from .feedback.execution.processes import ProcessManager
+
+        self.runtime = runtime or RuntimeTools(ProcessManager(self.root))
 
     @property
     def definitions(self) -> list[ToolDefinition]:
         return workspace_tool_definitions()
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> PreparedTool:
-        if name not in _WORKSPACE_TOOLS:
-            raise WorkspaceToolError(f"Unknown tool {name!r}.")
-        schema, _, method = _WORKSPACE_TOOLS[name]
+        from .feedback.providers.runtime import RUNTIME_TOOLS
+
         try:
+            if name in RUNTIME_TOOLS:
+                return self.runtime.prepare(name, arguments)
+            if name not in _WORKSPACE_TOOLS:
+                raise WorkspaceToolError(f"Unknown tool {name!r}.")
+            schema, _, method = _WORKSPACE_TOOLS[name]
             prepare = getattr(self, method)
             return prepare(schema.model_validate(arguments))
         except ValidationError as exc:

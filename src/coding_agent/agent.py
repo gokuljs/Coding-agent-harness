@@ -433,6 +433,8 @@ class AgentSession:
             await asyncio.gather(self._task, return_exceptions=True)
         if clear_logs := getattr(self._tools, "clear_logs", None):
             clear_logs()
+        if runtime := getattr(self._tools, "runtime", None):
+            await runtime.close()
         if self.feedback:
             await self.feedback.close()
         if self.verification:

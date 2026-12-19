@@ -25,6 +25,8 @@ from time import monotonic_ns
 from typing import Any
 
 from coding_agent.feedback.execution.guest import GuestSession
+from coding_agent.feedback.execution.processes import ProcessManager
+from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
 from coding_agent.tools import _ProcessOutput, _capture, _kill_group
 
@@ -272,7 +274,10 @@ class Runner:
                 _seed_workspace(self.root, files, self.owner)
                 self.included = {str(part) for file in files for part in _path_chain(file.path)}
                 self.session = GuestSession(self.root, self.account)
-                self.tools = WorkspaceTools(self.root, process_runner=self._guest_process, file_owner=self.owner)
+                self.tools = WorkspaceTools(
+                    self.root, process_runner=self._guest_process, file_owner=self.owner,
+                    runtime=RuntimeTools(ProcessManager(self.root, account=self.account), guest=True),
+                )
                 self.token = token
             else:
                 self._authorize(token)
@@ -354,7 +359,7 @@ class Runner:
 
     def _execute(self, call: Call) -> None:
         started_at = monotonic_ns()
-        mutates = call.name in {"bash", "edit", "write"}
+        mutates = call.name in {"bash", "edit", "write"} or call.name in RUNTIME_TOOLS
         before = None
         outcome: dict[str, Any]
         try:
@@ -468,6 +473,8 @@ class RunnerServer(ThreadingHTTPServer):
 
     def server_close(self):
         if self.runner.session:
+            if self.runner.tools:
+                self.runner.session.run(self.runner.tools.runtime.close())
             self.runner.session.close()
         super().server_close()
 

@@ -1,0 +1,143 @@
+"""Model-callable checks with session-owned services and bounded output."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from typing import Literal
+
+from pydantic import Field
+
+from ...tools import PreparedTool, WorkspaceToolError, _Arguments
+from ..execution.processes import ProcessManager
+
+
+class Service(_Arguments):
+    action: Literal["start", "status", "stop"]
+    name: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    argv: list[str] = Field(default_factory=list, max_length=128)
+    cwd: str = "."
+    ready_text: str = Field(default="", max_length=256)
+    ready_port: int | None = Field(default=None, gt=0, le=65535)
+    timeout_seconds: float = Field(default=10, ge=.1, le=60)
+
+
+def redact(text: str) -> str:
+    text = re.sub(r"(?i)\bbearer\s+[^\s,\"]+", "Bearer [redacted]", text)
+    return re.sub(
+        r"""(?ix)(?<![\w-])(["']?(?:[\w-]*(?:token|password|secret|api[_-]?key)|authorization|cookie)["']?\s*[:=]\s*)
+            (?:"(?:\\.|[^"])*"|'(?:\\.|[^'])*'|[^\s,;&]+)""",
+        r"\1[redacted]", text,
+    )
+
+
+class _Service:
+    def __init__(self, process, args):
+        self.process = process
+        self.logs = bytearray()
+        self.marker = args.ready_text.encode()
+        self.found = not self.marker
+        self.ready = False
+        self.tasks = [asyncio.create_task(self._read(pipe)) for pipe in (process.stdout, process.stderr)]
+
+    async def _read(self, pipe):
+        while data := await pipe.read(4096):
+            self.logs.extend(data)
+            self.found |= self.marker in self.logs
+            del self.logs[:-8192]
+
+    async def status(self):
+        code = self.process.returncode
+        if code is not None:
+            await asyncio.wait(self.tasks, timeout=.2)
+            state = "crashed" if code else "exited"
+        else:
+            state = "ready" if self.ready else "running"
+        return dict(status=state, exit_code=code, logs=redact(self.logs.decode("utf8", "replace")))
+
+    async def wait(self, port):
+        while self.process.returncode is None:
+            if self.found:
+                if port:
+                    try:
+                        _, writer = await asyncio.open_connection("127.0.0.1", port)
+                    except OSError:
+                        await asyncio.sleep(.05)
+                        continue
+                    writer.close()
+                    await writer.wait_closed()
+                self.ready = bool(self.marker or port)
+                break
+            await asyncio.sleep(.02)
+        return await self.status()
+
+
+RUNTIME_TOOLS = {
+    "service": (Service, "Start an approved development service, inspect logs and exit status, or stop it. "
+                 "Supply argv and a readiness marker or loopback port when starting."),
+}
+
+
+class RuntimeTools:
+    def __init__(self, processes: ProcessManager, *, guest=False):
+        self.processes = processes
+        self.guest = guest
+        self.services: dict[str, _Service] = {}
+
+    def prepare(self, name, arguments):
+        schema, _ = RUNTIME_TOOLS[name]
+        args = schema.model_validate(arguments)
+        approval = None
+        if args.action == "start":
+            if not args.argv:
+                raise WorkspaceToolError("Provide the executable and its arguments.")
+            if self.guest and args.ready_port == 8080:
+                raise WorkspaceToolError("Port 8080 is reserved for the guest runner.")
+            approval = self.preview(name, args)
+
+        async def execute():
+            try:
+                result = await self.service(args)
+            except ValueError as exc:
+                raise WorkspaceToolError(str(exc)) from exc
+            return json.dumps(result, ensure_ascii=False)
+
+        return PreparedTool(approval, execute)
+
+    def preview(self, name, args):
+        location = "Sandbox" if self.guest else "Host"
+        return f"{location} {name}\n{args.model_dump_json(indent=2)}"
+
+    async def service(self, args: Service):
+        key = args.name
+        if args.action != "start":
+            if key not in self.services:
+                raise ValueError("Unknown service.")
+            if args.action == "status":
+                return await self.services[key].status()
+            await self._stop(key)
+            return {"status": "stopped"}
+        if key in self.services:
+            raise ValueError("Stop the current service before reusing its name.")
+        process = await self.processes.start(key, args.argv, self.processes.root / args.cwd)
+        service = self.services[key] = _Service(process, args)
+        try:
+            async with asyncio.timeout(args.timeout_seconds):
+                return await service.wait(args.ready_port)
+        except TimeoutError:
+            await self._stop(key)
+            return {**await service.status(), "status": "timeout"}
+        except BaseException:
+            await self._stop(key)
+            raise
+
+    async def _stop(self, key):
+        service = self.services.pop(key)
+        await self.processes.stop(key)
+        await asyncio.gather(*service.tasks, return_exceptions=True)
+
+    async def close(self):
+        for name in list(self.services):
+            await self._stop(name)
+        await self.processes.close()

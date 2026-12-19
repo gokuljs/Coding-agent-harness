@@ -47,6 +47,7 @@ class SocratiCodeTools:
     def __init__(self, tools: WorkspaceTools, server: Server):
         self.root = tools.root
         self.tools = tools
+        self.runtime = tools.runtime
         self.server = server
 
     def clear_logs(self) -> None:

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -98,6 +99,21 @@ for i, line in enumerate(sys.stdin):
             await self.tools.close()
             with self.assertRaises(ProcessLookupError):
                 os.kill(child.pid, 0)
+
+    async def test_service_checks_remain_in_the_guest_across_calls(self):
+        start = await self.tools.prepare("service", {
+            "action": "start", "name": "web", "ready_text": "started",
+            "argv": [sys.executable, "-u", "-c",
+                     "open('note', 'w').close(); print('started'); import time; time.sleep(30)"],
+        })
+        self.assertIn("Sandbox", start.approval)
+        self.assertFalse((self.guest / "note").exists())
+        self.assertEqual(json.loads(await start.execute())["status"], "ready")
+        self.assertTrue((self.guest / "note").is_file())
+        self.assertFalse((self.tools.root / "note").exists())
+        for action, state in [("status", "ready"), ("stop", "stopped")]:
+            tool = await self.tools.prepare("service", {"action": action, "name": "web"})
+            self.assertEqual(json.loads(await tool.execute())["status"], state)
 
     async def test_absent_binary_allows_fallback_without_swallowing_transport_errors(self):
         with self.assertRaises(FileNotFoundError):
