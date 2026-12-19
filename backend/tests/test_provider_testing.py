@@ -166,3 +166,14 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
         self.result.stdout = "1 failed in 0.1s"
         await engine.dispatch("edit_batch_completed", ["a.py"])
         self.assertFalse(engine.notices)
+
+    async def test_bun_timings_do_not_change_failure_identity(self):
+        (self.root / "package.json").write_text("{}")
+        (self.root / "bun.lock").touch()
+        self.result.exit_code = 1
+        for elapsed in ("0.09ms", "1.17s"):
+            self.result.stderr = f"(fail) login [admin] [{elapsed}]\n 0 pass\n 1 fail\n"
+            result = await self._run_tests("app.ts")
+            finding, = result.findings
+            self.assertEqual(finding.symbol, "login [admin]")
+            self.assertEqual(finding.message, "login [admin]")

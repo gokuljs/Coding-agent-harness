@@ -112,7 +112,10 @@ def _web(text: str, prefix: Path) -> CheckResult | None:
         if row.startswith(("error:", "Expected:", "AssertionError:")):
             detail = row[:1000]
         if match := re.match(r"(?:\(fail\)|FAIL|×|✕|●)\s+(.+)", row):
-            findings.append(Finding(str(prefix), detail or match[1], "test", symbol=match[1]))
+            symbol = match[1]
+            if row.startswith("(fail)"):
+                symbol = re.sub(r"\s+\[\d+(?:\.\d+)?m?s\]$", "", symbol)
+            findings.append(Finding(str(prefix), detail or symbol, "test", symbol=symbol))
             detail = ""
         if row.startswith(("Tests:", "Tests ")):
             counts.update({label: int(n) for n, label in re.findall(r"(\d+) (passed|failed|skipped)\b", row)})
