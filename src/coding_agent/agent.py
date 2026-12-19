@@ -36,6 +36,7 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.feedback.configuration import load_settings as feedback_settings
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.formatting import summary as feedback_summary, with_feedback
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
@@ -620,9 +621,27 @@ class AgentSession:
         engine = self.feedback
         if not engine or not engine.state.changed_files:
             return None
-        checks = await engine.dispatch("completion_requested")
+        try:
+            settings = feedback_settings(engine.root)
+            engine.max_repair_attempts = settings.max_repair_attempts
+            checks = await engine.dispatch("completion_requested")
+        except (ValueError, OSError):
+            return Verdict("unverified", "Check the workspace verification settings.")
         verdict = assess(engine, checks)
+        if verdict.action == "blocked":
+            if engine.repair_attempts >= engine.max_repair_attempts:
+                return Verdict("blocked", f"Stopped after {engine.repair_attempts} repair attempts. {verdict.detail}")
+            if engine.last_request != engine.state.revision:
+                engine.last_request = engine.state.revision
+                engine.notices.append(
+                    f"Repair {engine.repair_attempts + 1} of {engine.max_repair_attempts}. "
+                    "Investigate the failed verification, correct the issue and recheck it."
+                )
+                return Verdict("retry", verdict.detail)
         return verdict if verdict.detail else None
+
+    def _repair_stop(self) -> bool:
+        return bool(self.feedback and self.feedback.exhausted)
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
@@ -652,6 +671,12 @@ class AgentSession:
                     if verdict:
                         self._private = True
                         self._record("verification", {"action": verdict.action})
+                        if verdict.action == "retry":
+                            # Keep the last genuine tool results as the next request.
+                            self._history.pop()
+                            if self._meter:
+                                self._meter.reset()
+                            continue
                         if verdict.action != "pass":
                             text = f"Unverified · {verdict.detail}"
                             self._history[-1] = ModelResponse(parts=[TextPart(text)])
@@ -680,6 +705,13 @@ class AgentSession:
                 await self.feedback.finish_batch()
             if self._steering:
                 self._apply_steering()
+            elif self._repair_stop():
+                self._private = True
+                self._record("verification_stop", {})
+                attempts = self.feedback.repair_attempts if self.feedback else 0
+                detail = feedback_summary(self.feedback) if self.feedback else ""
+                self._message("assistant", f"Unverified after {attempts} repair attempts.\n{detail}")
+                return "failed", "VerificationIncomplete"
 
         self._error(f"The run reached its limit of {self._max_model_calls} model calls.")
         return "failed", "ModelCallLimitReached"

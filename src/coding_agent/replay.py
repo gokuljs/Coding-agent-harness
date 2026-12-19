@@ -290,10 +290,13 @@ async def replay(events: list[dict[str, Any]]) -> None:
         definitions.append(LANGUAGE_TOOL)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     class ReplaySession(AgentSession):
+        def _repair_stop(self) -> bool:
+            return bool(cursor.next and cursor.next["kind"] == "verification_stop")
+
         async def _verify_completion(self) -> Verdict | None:
             if cursor.next and cursor.next["kind"] == "verification":
                 action = cursor.next["data"].get("action")
-                if action in {"pass", "blocked", "unverified"}:
+                if action in {"pass", "blocked", "unverified", "retry"}:
                     # The terminal summary was private and is compared as a placeholder.
                     return Verdict(action, "Recorded verification")
                 cursor.fail("invalid recorded verification")

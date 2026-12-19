@@ -8,6 +8,7 @@ from typing import Protocol
 
 from .baseline import Comparison, compare
 from .changes import Snapshot, difference, snapshot
+from .configuration import load_settings
 from .state import Check, CheckResult, Evidence, Run
 
 
@@ -30,8 +31,16 @@ class FeedbackEngine:
         self._jobs: dict[Check, asyncio.Task] = {}
         # Approvals and the guest runner each handle one request at a time.
         self._slot = asyncio.Lock()
+        self.max_repair_attempts = 3
+        self.repair_attempts = 0
+        self._failed: dict[str, int] = {}
+        self._last_cycle = -1
+        self.last_request = -1
 
     def begin_turn(self) -> None:
+        self.repair_attempts = 0
+        self._failed.clear()
+        self._last_cycle = self.last_request = -1
         self.state.changed_files.clear()
         self.state.results.clear()
         self.state.runs.clear()
@@ -52,6 +61,7 @@ class FeedbackEngine:
     async def before_tool(self, name: str, arguments: dict) -> Snapshot | None:
         if self.refresh:
             await self.refresh()
+        self.max_repair_attempts = load_settings(self.root).max_repair_attempts
         targets = frozenset([str(Path(arguments["path"]))]) if name in {"write", "edit"} else frozenset()
         for provider in self.providers:
             for check in provider.checks("before_mutation", targets):
@@ -136,10 +146,26 @@ class FeedbackEngine:
         except Exception as error:
             result = CheckResult("unavailable", summary=type(error).__name__)
         if self.state.finish(run, result):
+            self._observe_cycle(run, result)
             for observer in self.providers:
                 if callback := getattr(observer, "on_result", None):
                     if notice := callback(run, result):
                         self.notices.append(notice[:512])
+
+    def _observe_cycle(self, run: Run, result: CheckResult) -> None:
+        if not run.check.required or result.status not in ("passed", "failed", "unknown"):
+            return
+        previous = self._failed.pop(run.check.name, None)
+        if previous is not None and previous < run.revision and self._last_cycle != run.revision:
+            self.repair_attempts += 1
+            self._last_cycle = run.revision
+        diff = self.comparison(run.check)
+        if result.status != "passed" and (not diff.existing or diff.new or diff.unknown):
+            self._failed[run.check.name] = run.revision
+
+    @property
+    def exhausted(self) -> bool:
+        return bool(self._failed) and self.repair_attempts >= self.max_repair_attempts
 
     async def close(self) -> None:
         jobs = list(self._jobs.values())

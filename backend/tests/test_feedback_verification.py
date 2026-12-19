@@ -69,3 +69,60 @@ class CompletionTests(SessionCase):
         self.assertEqual(assess(engine, {check}).action, "pass")
         engine.state.change({"app.py"})
         self.assertEqual(assess(engine, {check}).action, "blocked")
+
+
+class RepairTests(SessionCase):
+    async def exercise(self, success, *, max_calls=40):
+        provider = Fixture("failed")
+        engine = FeedbackEngine(self.root, providers=[provider])
+        read = ModelResponse([ToolCallPart("read", {"path": "app.py"})])
+        self.start(
+            write(), answer("False success"), read, read,
+            write("one"), answer("False success"),
+            write("two"), answer("False success"),
+            write("three"), answer("Final answer"),
+            feedback=engine, max_model_calls=max_calls,
+        )
+        await self.session.handle({"type": "prompt", "text": "fix"})
+        for attempt in range(4):
+            if max_calls < 10 and attempt > 0:
+                break
+            await self.decision("write", approved=True)
+            if success and attempt == 3:
+                provider.status = "passed"
+        await self.session._task
+        self.assertNotIn("False success", str(self.events))
+        if max_calls >= 10:
+            self.assertEqual(engine.repair_attempts, 3)
+            self.assertEqual(provider.calls, 4)
+            self.assertIn("Repair", str(self.model.request.await_args_list[2]))
+            await self.session.close()
+            await replay(self.tape)
+
+    async def test_third_correction_can_still_pass(self):
+        await self.exercise(True)
+        self.assertIn("Final answer", str(self.events))
+
+    async def test_third_failed_repair_stops_the_run(self):
+        await self.exercise(False)
+        self.assertNotIn("Final answer", str(self.events))
+        self.assertIn("3 repair attempts", str(self.events))
+
+    async def test_model_call_limit_also_applies_during_recovery(self):
+        await self.exercise(False, max_calls=3)
+        self.assertEqual(self.model.request.await_count, 3)
+        self.assertIn("3 model calls", str(self.events))
+
+    async def test_steering_before_another_repair_preserves_the_instruction(self):
+        provider = Fixture("failed")
+        engine = FeedbackEngine(self.root, providers=[provider])
+        self.start(write(), answer("Premature"), write("one"), answer("Now ready"), feedback=engine)
+        await self.session.handle({"type": "prompt", "text": "fix"})
+        await self.decision("write", approved=True)
+        await self.decision("write", approved=True)
+        provider.status = "passed"
+        await self.session.handle({"type": "steer", "text": "keep the tests"})
+        await self.session._task
+        self.assertIn("keep the tests", str(self.model.request.await_args))
+        self.assertEqual(engine.repair_attempts, 1)
+        self.assertIn("Now ready", str(self.events))

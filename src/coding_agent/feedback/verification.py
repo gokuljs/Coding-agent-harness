@@ -13,7 +13,7 @@ _BUILD = {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "tsconfig.js
 
 @dataclass(frozen=True)
 class Verdict:
-    action: Literal["pass", "blocked", "unverified"]
+    action: Literal["pass", "blocked", "unverified", "retry"]
     detail: str = ""
 
 
