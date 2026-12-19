@@ -35,6 +35,8 @@ class Settings:
     options: dict = field(default_factory=dict)
 
     def active(self, name: str) -> bool:
+        if name in {"lsp", "lint", "tests", "build"} and not self.active("verification"):
+            return False
         return self.enabled and self.options.get(name, {}).get("enabled", True)
 
     def command(self, name: str) -> tuple[str, ...] | None:

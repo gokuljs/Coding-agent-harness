@@ -662,8 +662,10 @@ class AgentSession:
             await engine.refresh_changes()
             if not engine.state.changed_files:
                 return None
-            await engine.finish_batch()
             settings = feedback_settings(engine.root)
+            if not settings.active("verification"):
+                return Verdict("unverified", "Verification is disabled in .cipher/feedback.toml.")
+            await engine.finish_batch()
             engine.max_repair_attempts = settings.max_repair_attempts
             checks = await engine.dispatch("completion_requested")
             if checks and await engine.refresh_changes():

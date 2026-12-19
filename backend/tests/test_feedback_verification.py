@@ -25,6 +25,22 @@ def write(value="broken"):
 
 
 class CompletionTests(SessionCase):
+    async def test_disabling_verification_cannot_approve_a_success_claim(self):
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text("[verification]\nenabled=false")
+        provider = Fixture("passed")
+        engine = FeedbackEngine(self.root, providers=[provider])
+        self.start(write(), answer("Everything passed"), feedback=engine)
+        await self.session.handle({"type": "prompt", "text": "edit"})
+        await self.decision("write", approved=True)
+        await self.session._task
+        self.assertNotIn("Everything passed", str(self.events))
+        self.assertIn("Unverified", str(self.events))
+        self.assertIn("disabled", str(self.events))
+        self.assertEqual(provider.calls, 0)
+        await self.send(type="command", name="verify")
+        self.assertEqual(provider.calls, 0)
+
     def test_one_checked_package_cannot_cover_an_unchecked_source_file(self):
         from coding_agent.feedback.verification import assess
 

@@ -166,6 +166,8 @@ class FeedbackEngine:
         """An explicit request may retry a denied or unavailable check with new approval."""
         if self.refresh:
             await self.refresh()
+        if not load_settings(self.root).active("verification"):
+            raise ValueError("Verification is disabled in .cipher/feedback.toml.")
         scope = set(self.state.changed_files if files is None else files)
         if not scope:
             packages = await asyncio.to_thread(discover, self.root)

@@ -70,6 +70,14 @@ raise SystemExit(0 if ok else 1)
         self.assertEqual(self.engine.state.results[second].status, "passed")
         self.assertEqual(len(self.approvals), 2)
 
+    async def test_disabling_verification_suppresses_automatic_commands(self):
+        config = self.root / ".cipher/feedback.toml"
+        config.write_text(config.read_text() + "[verification]\nenabled=false\n")
+        await self.engine.before_tool("edit", {"path": "code.py"})
+        await self.engine.dispatch("file_changed", ["code.py"])
+        await self.engine.dispatch("edit_batch_completed", ["code.py"])
+        self.assertFalse(self.approvals)
+
     async def test_completion_rechecks_a_replaced_checker_without_a_source_edit(self):
         self.allowed = True
         (self.root / "code.py").write_text("right")
