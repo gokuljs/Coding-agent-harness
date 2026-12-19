@@ -6,6 +6,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Protocol
 
+from .baseline import Comparison, compare
 from .changes import Snapshot, difference, snapshot
 from .state import Check, CheckResult, Evidence, Run
 
@@ -21,6 +22,8 @@ class FeedbackEngine:
         self.root = root.resolve()
         self.state = Evidence(str(self.root), environment)
         self.providers = list(providers)
+        self.baselines: dict[Check, CheckResult] = {}
+        self._declined: set[str] = set()
         self.refresh: Callable[[], Awaitable[None]] | None = None
         self.batch: set[str] = set()
         self.notices: deque[str] = deque(maxlen=5)
@@ -30,6 +33,8 @@ class FeedbackEngine:
 
     def begin_turn(self) -> None:
         self.state.changed_files.clear()
+        self.baselines.clear()
+        self._declined.clear()
         self.batch.clear()
         self.notices.clear()
         for provider in self.providers:
@@ -45,6 +50,22 @@ class FeedbackEngine:
     async def before_tool(self, name: str, arguments: dict) -> Snapshot | None:
         if self.refresh:
             await self.refresh()
+        targets = frozenset([str(Path(arguments["path"]))]) if name in {"write", "edit"} else frozenset()
+        for provider in self.providers:
+            for check in provider.checks("before_mutation", targets):
+                if check in self.baselines or check.name in self._declined:
+                    continue
+                if self.state.changed_files and (not check.files or check.files & self.state.changed_files):
+                    # Never substitute a post-edit result for the original state.
+                    continue
+                try:
+                    async with self._slot:
+                        baseline = await provider.run(check)
+                except Exception as error:
+                    baseline = CheckResult("unknown", summary=type(error).__name__)
+                self.baselines[check] = baseline
+                if baseline.status in {"denied", "cancelled"}:
+                    self._declined.add(check.name)
         if name not in {"write", "edit"} and self.state.environment == "local":
             return await asyncio.to_thread(snapshot, self.root)
         return None
@@ -62,6 +83,9 @@ class FeedbackEngine:
         if changed:
             self.batch.update(changed)
             await self.dispatch("file_changed", changed)
+
+    def comparison(self, check: Check) -> Comparison:
+        return compare(self.baselines.get(check), self.state.results[check])
 
     async def finish_batch(self) -> None:
         if self.batch:
@@ -97,8 +121,13 @@ class FeedbackEngine:
 
     async def _run(self, provider: Provider, run: Run) -> None:
         try:
-            async with self._slot:
-                result = await provider.run(run.check)
+            if run.check.name in self._declined:
+                result = CheckResult("denied")
+            else:
+                async with self._slot:
+                    result = await provider.run(run.check)
+                if result.status in {"denied", "cancelled"}:
+                    self._declined.add(run.check.name)
         except asyncio.CancelledError:
             self.state.finish(run, CheckResult("cancelled"))
             raise
