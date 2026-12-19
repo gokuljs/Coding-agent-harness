@@ -1,5 +1,6 @@
 """Select tests within a package and require positive evidence of execution."""
 
+import json
 import re
 from pathlib import Path
 
@@ -95,11 +96,44 @@ def _python(text: str, exit_code: int, prefix: Path) -> CheckResult | None:
     return _counts(counts.get("passed", 0), failed, counts.get("skipped", 0), tuple(findings))
 
 
+def _web(text: str, prefix: Path) -> CheckResult | None:
+    if text.lstrip().startswith("{"):
+        try:
+            report = json.loads(text)
+            return _counts(int(report["numPassedTests"]), int(report["numFailedTests"]),
+                           int(report.get("numPendingTests", 0)))
+        except (ValueError, TypeError, KeyError):
+            pass  # Try console summaries when the test runner also wrote logs.
+    findings = []
+    detail = ""
+    counts = {}
+    for raw in text.splitlines():
+        row = raw.strip()
+        if row.startswith(("error:", "Expected:", "AssertionError:")):
+            detail = row[:1000]
+        if match := re.match(r"(?:\(fail\)|FAIL|×|✕|●)\s+(.+)", row):
+            findings.append(Finding(str(prefix), detail or match[1], "test", symbol=match[1]))
+            detail = ""
+        if row.startswith(("Tests:", "Tests ")):
+            counts.update({label: int(n) for n, label in re.findall(r"(\d+) (passed|failed|skipped)\b", row)})
+        elif match := re.fullmatch(r"(\d+) (pass|fail|skip)", row):
+            label = {"pass": "passed", "fail": "failed", "skip": "skipped"}[match[2]]
+            counts[label] = int(match[1])
+        elif match := re.fullmatch(r"# (pass|fail|skipped) (\d+)", row):
+            label = {"pass": "passed", "fail": "failed", "skipped": "skipped"}[match[1]]
+            counts[label] = int(match[2])
+    if counts or findings:
+        return _counts(counts.get("passed", 0), counts.get("failed", 0), counts.get("skipped", 0), tuple(findings))
+    return None
+
+
 def report(language: str, output, prefix: Path) -> CheckResult:
     text = re.sub(r"\x1b\[[0-9;]*m", "", output.stdout + "\n" + output.stderr)
     result = None
     if language == "python":
         result = _python(text, output.exit_code, prefix)
+    elif language in {"javascript", "typescript"}:
+        result = _web(text, prefix)
     if output.exit_code and (not result or result.status == "passed"):
         return CheckResult("failed", summary=text.strip()[-1500:])
     return result or CheckResult("unknown", summary="No executed tests confirmed.")

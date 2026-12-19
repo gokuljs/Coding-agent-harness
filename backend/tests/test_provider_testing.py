@@ -79,3 +79,27 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
                                    ("Ran 3 tests in 0.120s\n\nOK (skipped=1)", 0, "passed")):
             self.result.stdout, self.result.exit_code = text, code
             self.assertEqual((await self._run_tests("app.py")).status, status, text)
+
+    async def test_web_test_summaries_need_real_passes(self):
+        (self.root / "package.json").write_text('{"scripts":{"test":"vitest run"}}')
+        for text, status in (("Tests: 1 skipped, 2 passed, 3 total", "passed"),
+                             ("Tests  2 passed (2)", "passed"),
+                             (" 0 pass\n 0 fail\nRan 0 tests across 0 files.", "unknown"),
+                             ("# tests 2\n# pass 2\n# fail 0", "passed"),
+                             ("No test files found", "unknown"),
+                             ("Tests: 1 failed, 1 passed, 2 total", "failed")):
+            self.result.stdout = text
+            self.assertEqual((await self._run_tests("app.ts")).status, status, text)
+        self.assertEqual(self.commands[0][0], ("npm", "run", "test"))
+
+    async def test_bun_failure_retains_assertion_after_large_output(self):
+        (self.root / "package.json").write_text("{}")
+        (self.root / "bun.lock").touch()
+        self.result.stderr = "x" * 40000 + "\nerror: expected 401, received 200\n(fail) login\n 1 pass\n 1 fail\n"
+        self.result.exit_code = 1
+        self.result.truncated = True
+        result = await self._run_tests("app.ts")
+        self.assertEqual(self.commands[0][0], ("bun", "test"))
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.findings[0].symbol, "login")
+        self.assertIn("expected 401", result.findings[0].message)
