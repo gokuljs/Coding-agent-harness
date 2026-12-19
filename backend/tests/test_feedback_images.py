@@ -51,6 +51,14 @@ runpy.run_module("coding_agent.microvm_image", run_name="__main__")
     def test_web_bundle_selects_the_browser_probe_without_python_project_tools(self):
         self.assertEqual(self.manifest("cipher-web")["layers"], ["web"])
 
+    def test_playwright_driver_dependencies_precede_the_browser_download(self):
+        # Playwright's bundled Node needs libatomic.so.1 on AL2023 arm64.
+        for profile in ("cipher-web", "cipher-fullstack"):
+            with ZipFile(self.bundle(profile)) as archive:
+                steps = archive.read("Dockerfile").decode().split("python3.12 -m playwright install")
+                self.assertEqual(len(steps), 2)
+                self.assertIn("libatomic", steps[0].split())
+
     def test_go_bundle_selects_its_toolchains(self):
         self.assertEqual(self.manifest("cipher-go")["layers"], ["go"])
 

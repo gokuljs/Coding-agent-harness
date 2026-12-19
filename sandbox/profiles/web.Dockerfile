@@ -1,4 +1,4 @@
-RUN dnf install -y nss nspr atk at-spi2-atk cups-libs libdrm libXcomposite libXdamage libXrandr \
+RUN dnf install -y libatomic nss nspr atk at-spi2-atk cups-libs libdrm libXcomposite libXdamage libXrandr \
         libXfixes libxkbcommon mesa-libgbm alsa-lib cairo pango dejavu-sans-fonts \
     && dnf clean all \
     && npm-22 install --global --prefix /usr/local typescript@5.9.3 typescript-language-server@4.3.4 eslint@9.39.1 \
