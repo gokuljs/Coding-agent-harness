@@ -122,3 +122,9 @@ test("trust controls stay local and reject ambiguous revocations", () => {
   })
   expect(() => parseSubmission("/trust revoke all")).toThrow("Use /trust")
 })
+
+test("verification events carry bounded counts and no raw output", () => {
+  const event: WorkerEvent = { type: "verification", name: "tests", status: "passed", duration_ms: 1, existing: 0, repairs: 0 }
+  expect(parseWorkerEvent(JSON.stringify({ ...event, stdout: "private" }))).toEqual(event)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, existing: -1 }))).toThrow()
+})

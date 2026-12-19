@@ -568,3 +568,30 @@ test("persistent trust takes an explicit extra step during verification", async 
     await terminal.renderer.closed
   }
 })
+
+test("verification progress keeps composer focus at compact and standard widths", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "model" }))
+    await terminal.waitForFrame((frame) => frame.includes("Model running"))
+    await terminal.mockInput.typeText("keep")
+    const check = {
+      type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0,
+    } as const
+    act(() => emit(check))
+    await terminal.waitForFrame((frame) => frame.includes("tests running"))
+    act(() => emit({ ...check, status: "failed", duration_ms: 450, existing: 2, repairs: 1 }))
+    const frame = await terminal.waitForFrame((frame) => frame.includes("tests failed"))
+    expect(frame).toContain("450ms")
+    expect(frame).toContain("2 existing")
+    expect(frame).toContain("1 repair")
+    act(() => terminal.resize(48, 12))
+    await terminal.waitForFrame((frame) => frame.includes("tests failed") && frame.includes("keep"))
+    await terminal.mockInput.typeText(" going")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "keep going" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

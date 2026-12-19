@@ -42,7 +42,17 @@ export type ContextUsage = {
   breakdown: Record<string, number>
 }
 
+export type Verification = {
+  type: "verification"
+  name: string
+  status: string
+  duration_ms: number
+  existing: number
+  repairs: number
+}
+
 export type WorkerEvent =
+  | Verification
   | ContextUsage
   | { type: "cleared" }
   | { type: "memory_pending"; count: number }
@@ -84,6 +94,14 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "verification":
+      if (count(data.duration_ms) && count(data.existing) && count(data.repairs)) {
+        return {
+          type: data.type, name: string("name").slice(0, 32), status: string("status").slice(0, 16),
+          duration_ms: data.duration_ms, existing: data.existing, repairs: data.repairs,
+        }
+      }
+      break
     case "memory_pending":
       if (count(data.count)) return { type: data.type, count: data.count }
       break

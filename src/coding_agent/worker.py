@@ -20,6 +20,7 @@ from coding_agent.context.project import ProjectContext
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.providers.review import ReviewProvider
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
@@ -124,6 +125,17 @@ async def _serve(
         active = recording.path.with_suffix(".partial").resolve()
         if active.is_relative_to(feedback.root):
             feedback.recording_path = str(active.relative_to(feedback.root))
+
+    def report_check(run: Run, result: CheckResult) -> None:
+        # Terminal-only progress excludes raw output, filenames and command arguments.
+        _emit({
+            "type": "verification", "name": run.check.name.partition(":")[0][:32],
+            "status": result.status, "duration_ms": result.duration_ms,
+            "existing": len(feedback.comparison(run.check).existing),
+            "repairs": feedback.repair_attempts,
+        })
+
+    feedback.on_result = report_check
     session = AgentSession(
         model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,

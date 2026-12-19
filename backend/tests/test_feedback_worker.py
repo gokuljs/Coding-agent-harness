@@ -71,6 +71,7 @@ class WorkerRepairTests(unittest.IsolatedAsyncioTestCase):
             patch.object(worker, "FeedbackEngine", return_value=engine),
         ):
             task = asyncio.create_task(worker._serve(model, WorkspaceTools(root)))
+            progress = []
             messages = []
             try:
                 send(type="prompt", text="Fix the answer")
@@ -80,6 +81,8 @@ class WorkerRepairTests(unittest.IsolatedAsyncioTestCase):
                         if event["type"] == "approval_required":
                             self.assertEqual(event["name"], "write")
                             send(type="approval", approval_id=event["approval_id"], approved=True)
+                        if event["type"] == "verification":
+                            progress.append(event)
                         if event.get("role") == "assistant":
                             messages.append(event["text"])
                         if messages and event.get("phase") == "idle":
@@ -87,6 +90,11 @@ class WorkerRepairTests(unittest.IsolatedAsyncioTestCase):
             finally:
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
+        self.assertTrue(any(e["status"] == "running" for e in progress))
+        self.assertEqual(progress[-1]["status"], "passed")
+        self.assertGreaterEqual(progress[-1]["duration_ms"], 0)
+        self.assertNotIn("Expected 42", str(progress))
+        self.assertGreater(progress[-1]["repairs"], 0)
         self.assertEqual(len(messages), 1)
         self.assertIn("Finished on call 8", messages[0])
         self.assertIn("Undefined symbol", model.requests[1])

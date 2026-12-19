@@ -3,7 +3,7 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
 import { contextDetails, contextMeter } from "./context"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
 const phaseLabels: Record<Phase, string> = {
@@ -58,6 +58,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     : [])
   const [status, setStatus] = useState("Starting worker")
   const [context, setContext] = useState<ContextUsage | null>(null)
+  const [verification, setVerification] = useState<Verification | null>(null)
   const [pending, setPending] = useState(0)
   const [exitChoice, setExitChoice] = useState<number | null>(null)
   const choosingExit = exitChoice !== null
@@ -70,7 +71,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [focus, setFocus] = useState<Focus>("composer")
 
   const reviewSpace = height - (width < 80 ? 10 : 9) - (context ? 1 : 0)
-  const reviewRows = Math.max(1, Math.min(10, reviewSpace))
+  const reviewRows = Math.max(1, Math.min(10, reviewSpace - (verification ? 1 : 0)))
   const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
   const activeFocus = surfaces.includes(focus) ? focus : "composer"
 
@@ -88,6 +89,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "verification":
+          setVerification(event)
+          break
         case "memory_pending":
           setPending(event.count)
           if (!event.count) setExitChoice(null)
@@ -97,6 +101,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "cleared":
           setEntries([])
+          setVerification(null)
           setPending(0)
           setExitChoice(null)
           setFocus("composer")
@@ -109,7 +114,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
           break
         case "message":
-          if (event.role === "user") addEntry("You", event.text, colors.accent)
+          if (event.role === "user") {
+            setVerification(null)
+            addEntry("You", event.text, colors.accent)
+          }
           else addEntry("Agent", event.text, colors.text)
           break
         case "status":
@@ -424,6 +432,14 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
                 {approval.name === "verification" && reviewButton("trust")}
               </box>}
         </box>
+      )}
+      {verification && (
+        <text paddingX={1} fg={verification.status === "failed" ? colors.error : colors.muted} truncate flexShrink={0}>
+          {width >= 72 ? "Verification · " : ""}{visibleText(verification.name)} {visibleText(verification.status)}
+          {verification.status !== "running" && ` · ${verification.duration_ms}ms`}
+          {verification.existing > 0 && ` · ${verification.existing} existing`}
+          {verification.repairs > 0 && ` · ${verification.repairs} repair${verification.repairs === 1 ? "" : "s"}`}
+        </text>
       )}
       {context && (
         <text paddingX={1} fg={colors.accent} truncate flexShrink={0}>

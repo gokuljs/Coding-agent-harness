@@ -3,7 +3,9 @@
 import asyncio
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import replace
 from pathlib import Path
+from time import monotonic_ns
 from typing import Protocol
 
 from .baseline import Comparison, compare
@@ -28,6 +30,7 @@ class FeedbackEngine:
         self.refresh: Callable[[], Awaitable[Snapshot]] | None = None
         self._observed: Snapshot | None = None
         self.recording_path: str | None = None
+        self.on_result: Callable[[Run, CheckResult], None] | None = None
         self.batch: set[str] = set()
         self.notices: deque[str] = deque(maxlen=5)
         self._jobs: dict[Check, asyncio.Task] = {}
@@ -165,21 +168,31 @@ class FeedbackEngine:
         return set(selected)
 
     async def _run(self, provider: Provider, run: Run) -> None:
+        started = monotonic_ns()
         try:
             if run.check.name in self._declined:
                 result = CheckResult("denied")
             else:
                 async with self._slot:
+                    if self.on_result:
+                        self.on_result(run, CheckResult("running"))
+                    started = monotonic_ns()
                     result = await provider.run(run.check)
                 if result.status in {"denied", "cancelled"}:
                     self._declined.add(run.check.name)
         except asyncio.CancelledError:
-            self.state.finish(run, CheckResult("cancelled"))
+            result = CheckResult("cancelled", duration_ms=(monotonic_ns() - started) // 1_000_000)
+            if self.state.finish(run, result) and self.on_result:
+                self.on_result(run, result)
             raise
         except Exception as error:
             result = CheckResult("unavailable", summary=type(error).__name__)
+        if not result.duration_ms:
+            result = replace(result, duration_ms=(monotonic_ns() - started) // 1_000_000)
         if self.state.finish(run, result):
             self._observe_cycle(run, result)
+            if self.on_result:
+                self.on_result(run, result)
             for observer in self.providers:
                 if callback := getattr(observer, "on_result", None):
                     if notice := callback(run, result):
