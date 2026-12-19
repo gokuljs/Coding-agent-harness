@@ -44,6 +44,12 @@ class VerificationCommand:
         if not executable:
             raise FileNotFoundError("Verification executable unavailable.")
         paths = {root / item for item in definitions}
+        # Bind interpreter scripts and configuration arguments, even when the
+        # project did not list them as manifests.
+        for arg in argv[1:]:
+            candidate = cwd / arg
+            if not arg.startswith("-") and len(arg) < 256 and candidate.is_file():
+                paths.add(candidate)
         paths.add(root / ".cipher/feedback.toml")
         for directory in (cwd, *cwd.parents):
             paths.add(directory / "package.json")

@@ -496,10 +496,10 @@ def _host_executable(name: str) -> str:
     return executable
 
 
-def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool, log: bytearray) -> bool:
+def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool, log: bytearray | None = None) -> bool:
     """Keep search prefixes intact and retain the most recent command output."""
     buffer.extend(chunk)
-    if not prefix_only and len(log) < MAX_LOG_BYTES:
+    if not prefix_only and log is not None and len(log) < MAX_LOG_BYTES:
         log.extend(chunk[:MAX_LOG_BYTES - len(log)])
     if len(buffer) <= MAX_OUTPUT_BYTES:
         return False

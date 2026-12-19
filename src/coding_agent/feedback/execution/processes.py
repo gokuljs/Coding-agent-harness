@@ -32,7 +32,9 @@ class ProcessManager:
             "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR",
             "VIRTUAL_ENV", "GOROOT", "GOPATH", "CARGO_HOME", "RUSTUP_HOME", "SDKROOT",
         )
-        return {"env": {key: os.environ[key] for key in names if key in os.environ}}
+        env = {key: os.environ[key] for key in names if key in os.environ}
+        env["PATH"] = os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
+        return {"env": env}
 
     async def start(
         self, key: str, argv: Sequence[str], cwd: Path | None = None,
