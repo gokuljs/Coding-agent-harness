@@ -251,7 +251,10 @@ class _ReplayPreparedTool:
         if isinstance(result, str):
             if "command" in data:
                 facts = data["command"]
-                if isinstance(facts, dict) and set(facts) == {"exit_code", "duration_ms", "timed_out", "truncated"}:
+                if (isinstance(facts, dict) and set(facts) == {"exit_code", "duration_ms", "timed_out", "truncated"}
+                        and (facts["exit_code"] is None or type(facts["exit_code"]) is int)
+                        and type(facts["duration_ms"]) is int and facts["duration_ms"] >= 0
+                        and type(facts["timed_out"]) is bool and type(facts["truncated"]) is bool):
                     return CommandResult(result, _ProcessOutput(stdout="", **facts))
                 self.cursor.fail("invalid command status")
                 raise asyncio.CancelledError
