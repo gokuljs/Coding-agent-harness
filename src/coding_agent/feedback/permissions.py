@@ -4,10 +4,12 @@ import hashlib
 import json
 import os
 import pwd
+import re
 import shlex
 import shutil
 from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
+from importlib.machinery import all_suffixes
 from pathlib import Path
 
 _CONFIGS = {
@@ -36,6 +38,39 @@ def _script_words(manifest: Path) -> Iterable[str]:
                     yield f"node_modules/.bin/{token}"
 
 
+def _python_module_inputs(cwd: Path, argv: Sequence[str]) -> Iterable[Path]:
+    """Track local -m entry points without importing the package or running Python."""
+    if not argv or not re.fullmatch(r"(?:pythonw?|pypy)[0-9.]*[dt]*", Path(argv[0]).name):
+        return
+    options = iter(argv[1:])
+    for option in options:
+        if not option.startswith("-") or option in ("-", "--") or option.startswith("-c"):
+            return
+        if option in ("-W", "-X", "--check-hash-based-pycs"):
+            next(options, None)
+            continue
+        match = re.fullmatch(r"-[bBdEiIOPqRsStuvVx]*m(.*)", option)
+        if not match:
+            continue
+        module = match[1] or next(options, "")
+        parts = module.split(".")
+        # Bound the number of candidate paths derived from a single argument.
+        if len(parts) > 128 or "/" in module or "\\" in module or not all(parts):
+            raise ValueError("Expected a dotted Python module name.")
+        # Include absent candidates so a new module shadowing an installed
+        # checker also invalidates an in-flight run and its approval.
+        path = cwd
+        suffixes = all_suffixes()
+        for part in parts:
+            path /= part
+            for suffix in suffixes:
+                yield path.with_suffix(suffix)
+                yield path / ("__init__" + suffix)
+        for suffix in suffixes:
+            yield path / ("__main__" + suffix)
+        return
+
+
 def project_inputs(root: Path, cwd: Path, argv: Sequence[str], definitions: Iterable[Path]) -> set[Path]:
     """Find file arguments and implicit settings again at each approval and launch."""
     paths = {root / item for item in definitions}
@@ -58,6 +93,7 @@ def project_inputs(root: Path, cwd: Path, argv: Sequence[str], definitions: Iter
                 paths.add(candidate)
 
     include(cwd, argv[1:])
+    paths.update(_python_module_inputs(cwd, argv))
     if argv and Path(argv[0]).name in {"npm", "bun", "pnpm", "yarn"}:
         for manifest in tuple(paths):
             if manifest.name == "package.json" and manifest.is_file():
@@ -115,7 +151,7 @@ class VerificationCommand:
                     raise ValueError("Expected a regular verification definition.")
                 with resolved.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            except FileNotFoundError:
+            except (FileNotFoundError, NotADirectoryError):
                 resolved = path
                 digest = "missing"
             identity.update(json.dumps([str(path), str(resolved), digest]).encode())

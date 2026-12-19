@@ -1,3 +1,4 @@
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -59,6 +60,36 @@ class TrustTests(unittest.TestCase):
                     self.store.grant(command())
                     path.write_text(path.read_text() + "changed")
                     self.assertFalse(self.store.trusted(command()))
+
+    def test_python_module_and_package_sources_are_bound_without_importing_them(self):
+        cwd = self.root / "app"
+        package = cwd / "tasks"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("raise AssertionError('imported during discovery')")
+        for option in (("-B", "-m", "tasks.verify"), ("-mtasks.verify",)):
+            for search in (None, "/usr/bin:/bin"):
+                def command():
+                    return VerificationCommand.local(self.root, [sys.executable, *option], cwd, search_path=search)
+
+                for name in ("__init__.py", "verify.py", "verify/__init__.py", "verify/__main__.py"):
+                    with self.subTest(option=option, search=search, name=name):
+                        path = package / name
+                        path.parent.mkdir(exist_ok=True)
+                        path.touch(exist_ok=True)
+                        self.store.grant(command())
+                        path.write_text(path.read_text() + "\n# revised")
+                        self.assertFalse(self.store.trusted(command()))
+
+    def test_new_local_pytest_module_requires_approval(self):
+        argv = [sys.executable, "-m", "pytest", "-q"]
+        self.store.grant(VerificationCommand.local(self.root, argv, self.root))
+        (self.root / "pytest.py").write_text("# local test launcher")
+        self.assertFalse(self.store.trusted(VerificationCommand.local(self.root, argv, self.root)))
+
+    def test_python_module_definitions_must_stay_in_the_workspace(self):
+        (self.root / "tasks").symlink_to(self.root.parent, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            VerificationCommand.local(self.root, [sys.executable, "-m", "tasks.verify"], self.root)
 
     def test_configuration_changes_before_launch_invalidate_the_approval(self):
         def command():

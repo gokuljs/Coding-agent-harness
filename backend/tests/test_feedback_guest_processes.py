@@ -174,6 +174,24 @@ time.sleep(30)
         await verify.close()
         self.assertFalse(engine.root.exists())
 
+    async def test_guest_module_change_invalidates_approval_before_launch(self):
+        engine = FeedbackEngine(self.tools.root, "microvm")
+
+        async def approve(resolve):
+            await resolve()
+            return True
+
+        verify = VerificationSession(engine, approve, self.tools)
+        self.addAsyncCleanup(verify.close)
+        (self.tools.root / "check.py").write_text("# original")
+        await verify.refresh()
+        command = (sys.executable, "-m", "check")
+        self.assertTrue(await verify.authorize(command, engine.root, ()))
+        (self.guest / "check.py").write_text("open('unexpected', 'w').close()")
+        with self.assertRaises(PermissionError):
+            await verify.execute(command, engine.root)
+        self.assertFalse((self.guest / "unexpected").exists())
+
     async def test_guest_reuses_process_across_calls_and_stops_it_on_close(self):
         command = [sys.executable, "-u", "-c", """
 import sys

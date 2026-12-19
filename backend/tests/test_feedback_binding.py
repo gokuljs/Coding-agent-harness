@@ -81,6 +81,30 @@ raise SystemExit(0 if ok else 1)
         self.assertEqual(self.engine.state.results[first].status, "stale")
         self.assertEqual(len(self.approvals), 2)
 
+    async def test_completion_requests_fresh_approval_for_a_replaced_python_module(self):
+        config = self.root / ".cipher/feedback.toml"
+        config.write_text(config.read_text().replace('"check.py"', '"-m", "check"'))
+        self.allowed = True
+        (self.root / "code.py").write_text("right")
+        first, = await self.engine.dispatch("edit_batch_completed", ["code.py"])
+        self.assertEqual(self.engine.state.results[first].status, "passed")
+        self.allowed = False
+        (self.root / "check.py").write_text("raise SystemExit(1)")
+        second, = await self.engine.dispatch("completion_requested", ["code.py"])
+        self.assertEqual(self.engine.state.results[second].status, "denied")
+        self.assertEqual(self.engine.state.results[first].status, "stale")
+        self.assertNotEqual(self.approvals[0], self.approvals[1])
+
+    async def test_new_python_module_invalidates_a_check_in_flight(self):
+        config = self.root / ".cipher/feedback.toml"
+        config.write_text(config.read_text().replace('"check.py"', '"-m", "pytest"'))
+        check, = self.session.provider.checks("edit_batch_completed", frozenset({"code.py"}))
+        run = self.engine.state.begin(check)
+        (self.root / "pytest.py").touch()
+        await self.engine.dispatch("file_changed", ["pytest.py"])
+        self.assertEqual(self.engine.state.results[check].status, "stale")
+        self.assertFalse(self.engine.state.finish(run, CheckResult("passed")))
+
     async def test_invalid_config_file_cannot_run_or_block_the_edit_that_fixes_it(self):
         (self.root / "pytest.ini").symlink_to(self.root.parent / "other-project.ini")
         check, = await self.engine.dispatch("edit_batch_completed", ["code.py"])
