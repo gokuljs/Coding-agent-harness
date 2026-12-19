@@ -615,6 +615,8 @@ class AgentSession:
                         sections = tuple((key, text) for key, text in request.sections
                                          if not (key == "skills" and text.startswith("Select relevant skills")))
                         smaller = prepare_request(reduced, request.tools, sections=sections)
+                        if self.feedback:
+                            smaller = with_feedback(smaller, feedback_summary(self.feedback))
                         fresh = TokenMeter(self._meter.limits if self._meter else ModelLimits())
                         retry = fresh.snapshot(smaller)["used"] < fresh.snapshot(request)["used"]
                         request = smaller

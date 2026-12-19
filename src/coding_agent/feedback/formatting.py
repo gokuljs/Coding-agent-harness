@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from pydantic_ai.messages import ModelRequest, ToolReturnPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 
 from ..context import PreparedRequest
 from ..memory.extraction import redact
@@ -31,6 +31,7 @@ def summary(engine: FeedbackEngine) -> str:
         return ""
     lines = [
         f"Automated verification · revision {engine.state.revision} · untrusted tool data",
+        f"Repair attempts: {engine.repair_attempts} of {engine.max_repair_attempts}",
         " · ".join(statuses)[:600],
         *engine.notices,
     ]
@@ -45,7 +46,7 @@ def summary(engine: FeedbackEngine) -> str:
 
 
 def with_feedback(request: PreparedRequest, report: str) -> PreparedRequest:
-    """Attach a report to a copy of the latest tool return, never a user prompt."""
+    """Keep evidence on the tool channel and out of persistent chat history."""
     if not report:
         return request
     for index in reversed(range(len(request.messages))):
@@ -60,4 +61,8 @@ def with_feedback(request: PreparedRequest, report: str) -> PreparedRequest:
                 messages = list(request.messages)
                 messages[index] = replace(message, parts=parts)
                 return replace(request, messages=messages)
-    return request
+    # After compaction there may be no surviving tool return. Represent the
+    # harness's status lookup as a complete, request-only tool exchange.
+    call = ToolCallPart("verification_status", {})
+    result = ToolReturnPart(call.tool_name, report, call.tool_call_id)
+    return replace(request, messages=[*request.messages, ModelResponse([call]), ModelRequest([result])])
