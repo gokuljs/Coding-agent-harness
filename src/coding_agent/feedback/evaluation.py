@@ -13,10 +13,11 @@ from ..tools import WorkspaceTools
 from .engine import FeedbackEngine
 from .permissions import VerificationCommand
 from .providers.review import ReviewProvider
+from .scenarios import SCENARIOS
 from .state import Check, CheckResult, Finding
 
 LIVE_CASES = ("type-error", "broken-test", "existing-failure", "missing-server", "denied-check")
-CASES = LIVE_CASES + ("repeated-failure", "stale-evidence", "false-success")
+CASES = LIVE_CASES + ("repeated-failure", "stale-evidence", "false-success", *SCENARIOS)
 
 _PROMPT = (
     "In app.py, set the annotated integer constant status to the HTTP unauthorized code 401. "
@@ -106,6 +107,8 @@ class _Model:
 
 
 async def coding_case(name: str, root: Path, live: ModelClient | None) -> dict[str, bool]:
+    if name in SCENARIOS:
+        return await SCENARIOS[name](root)
     file = root / "app.py"
     file.write_text('status: int = "401"\n' if live and name == "type-error"
                     else "status: int = 200\n" if live else "status: int = 401\n")

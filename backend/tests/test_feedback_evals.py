@@ -15,6 +15,9 @@ class FeedbackEvalTests(unittest.IsolatedAsyncioTestCase):
         cases = {c.name: c for c in report.cases}
         self.assertTrue({"type-error", "broken-test", "existing-failure", "missing-server",
                          "denied-check", "repeated-failure", "stale-evidence", "false-success"} <= cases.keys())
+        self.assertTrue({"unexpected-deletion", "broken-api", "visual-interaction", "context-compaction",
+                         "human-correction", "sandbox-execution", "interrupted-check"} <= cases.keys())
+        self.assertEqual(len(cases), 15)
         for case in cases.values():
             self.assertTrue(case.assertions)
             for key, check in case.assertions.items():
