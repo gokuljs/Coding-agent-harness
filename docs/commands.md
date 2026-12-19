@@ -48,7 +48,7 @@ If `/clear` cannot extract new suggestions, retry, skip extraction or cancel. Sk
 
 ## Browser checks
 
-Run `uv sync --locked --extra browser` and `uv run --locked --extra browser playwright install --no-shell chromium` in the harness checkout. Keep the browser extra enabled when launching the worker. Run `uv run --locked --extra browser python -m coding_agent.feedback.providers.browser_probe` to check a local installation. For the sandbox, test the built image with `sandbox/check-browser.sh cipher-web`.
+Run `uv sync --locked --extra browser` and `uv run --locked --extra browser playwright install --no-shell chromium` in the harness checkout. Start the terminal with `CIPHER_BROWSER=1 ./start.sh` to keep the browser dependency enabled for local checks. Run `uv run --locked --extra browser python -m coding_agent.feedback.providers.browser_probe` to check a local installation. For the sandbox, test the built image with `sandbox/check-browser.sh cipher-web`.
 
 Ask Cipher to inspect an approved URL. The preview lists the URL, extra origins, viewport and actions. Browser output includes visible text, accessibility information, console errors and network failures. A reference screenshot digest checks for exact changes at the chosen viewport. Capture a new reference when an intentional change affects the image.
 
