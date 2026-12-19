@@ -24,3 +24,18 @@ variable "operator_role_name" {
   type        = string
   default     = null
 }
+
+variable "profile_artifacts" {
+  description = "Optional profile names mapped to locally built runner ZIPs. artifact_zip remains the base image."
+  type        = map(string)
+  default     = {}
+
+  validation {
+    condition = alltrue([
+      for profile, path in var.profile_artifacts :
+      contains(["cipher-python", "cipher-web", "cipher-go", "cipher-rust", "cipher-fullstack"], profile) &&
+      length(trimspace(path)) > 0 && length(var.image_name) + length(trimprefix(profile, "cipher-")) < 64
+    ])
+    error_message = "Choose supported profiles, nonempty ZIP paths and an image name that fits the profile suffix."
+  }
+}

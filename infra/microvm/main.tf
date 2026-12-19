@@ -7,8 +7,13 @@ data "aws_caller_identity" "current" {}
 
 locals {
   artifact_digest = filesha256(var.artifact_zip)
-  build_log_group = "/aws/lambda-microvms/${var.image_name}"
-  build_logs_arn  = "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:${local.build_log_group}"
+  profile_names = {
+    for name in keys(var.profile_artifacts) : name => "${var.image_name}-${trimprefix(name, "cipher-")}"
+  }
+  build_logs = [
+    for name in concat([var.image_name], values(local.profile_names)) :
+    "arn:${data.aws_partition.current.partition}:logs:${var.aws_region}:${data.aws_caller_identity.current.account_id}:log-group:/aws/lambda-microvms/${name}"
+  ]
 }
 
 resource "aws_s3_bucket" "artifacts" {
@@ -68,17 +73,17 @@ resource "aws_iam_role_policy" "build" {
       {
         Effect   = "Allow"
         Action   = "s3:GetObject"
-        Resource = aws_s3_object.runner.arn
+        Resource = concat([aws_s3_object.runner.arn], [for artifact in aws_s3_object.profile : artifact.arn])
       },
       {
         Effect   = "Allow"
         Action   = "logs:CreateLogGroup"
-        Resource = local.build_logs_arn
+        Resource = local.build_logs
       },
       {
         Effect   = "Allow"
         Action   = ["logs:CreateLogStream", "logs:PutLogEvents"]
-        Resource = "${local.build_logs_arn}:log-stream:*"
+        Resource = [for group in local.build_logs : "${group}:log-stream:*"]
       },
     ]
   })
@@ -109,7 +114,7 @@ resource "aws_iam_policy" "operator" {
           "lambda:RunMicrovm",
           "lambda:TerminateMicrovm",
         ]
-        Resource = aws_lambdamicrovms_image.cipher.arn
+        Resource = concat([aws_lambdamicrovms_image.cipher.arn], [for profile in aws_lambdamicrovms_image.profile : profile.arn])
       },
       {
         Effect   = "Allow"
@@ -127,4 +132,35 @@ resource "aws_iam_role_policy_attachment" "operator" {
   count      = var.operator_role_name == null ? 0 : 1
   role       = var.operator_role_name
   policy_arn = aws_iam_policy.operator.arn
+}
+
+resource "aws_s3_object" "profile" {
+  for_each               = var.profile_artifacts
+  bucket                 = aws_s3_bucket.artifacts.id
+  key                    = "runners/${each.key}/${filesha256(each.value)}.zip"
+  source                 = each.value
+  source_hash            = filesha256(each.value)
+  server_side_encryption = "AES256"
+
+  depends_on = [
+    aws_s3_bucket_public_access_block.artifacts,
+    aws_s3_bucket_ownership_controls.artifacts,
+  ]
+
+  lifecycle {
+    create_before_destroy = true
+  }
+}
+
+resource "aws_lambdamicrovms_image" "profile" {
+  for_each       = var.profile_artifacts
+  name           = local.profile_names[each.key]
+  base_image_arn = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:aws:microvm-image:al2023-1"
+  build_role_arn = aws_iam_role.build.arn
+
+  code_artifact {
+    uri = "s3://${aws_s3_bucket.artifacts.id}/${aws_s3_object.profile[each.key].key}"
+  }
+
+  depends_on = [aws_iam_role_policy.build]
 }

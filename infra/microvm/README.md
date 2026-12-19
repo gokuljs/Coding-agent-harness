@@ -25,3 +25,23 @@ terraform test
 ```
 
 The test uses a mocked AWS provider and exercises the artifact key, private bucket, operator policy, and image outputs.
+
+## Optional toolchains
+
+Build the default ZIP for `artifact_zip` and any additional profiles needed. The CLI accepts `cipher-base`, `cipher-python`, `cipher-web`, `cipher-go`, `cipher-rust` and `cipher-fullstack`. Each image build runs its toolchain checks as the unprivileged `cipher` user. Web and fullstack builds require a working Chromium launch and screenshot.
+
+```sh
+python3 sandbox/package.py /tmp/cipher-base.zip --profile cipher-base
+python3 sandbox/package.py /tmp/cipher-python.zip --profile cipher-python
+```
+
+Supply the additional ZIPs using the optional Terraform variable.
+
+```hcl
+artifact_zip = "/tmp/cipher-base.zip"
+profile_artifacts = {
+  cipher-python = "/tmp/cipher-python.zip"
+}
+```
+
+The existing base resource and single-image outputs remain in place. Review the ARN and active version for each intended profile with `terraform output -json microvm_profiles`. Mocked Terraform tests cover the mapping and policy, while guest checks require actual image builds.
