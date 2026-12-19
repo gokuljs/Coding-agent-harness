@@ -14,6 +14,7 @@ from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
 from ..state import Check, CheckResult, Finding
+from . import lint
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
 
 Command = tuple[str, ...]
@@ -162,6 +163,13 @@ class ProviderSet:
                 continue
             if event in {"before_mutation", "file_changed", "completion_requested"}:
                 yield from self._documents(package, settings, affected)
+            if event not in {"before_mutation", "edit_batch_completed", "completion_requested"}:
+                continue
+            scope = f"{package.language}:{package.root.relative_to(self.root)}"
+            if settings.active("lint") and settings.options.get("lint", {}).get("automatic", True):
+                argv = settings.command("lint") or lint.command(package)
+                if argv:
+                    yield self._register("lint:" + scope, _Action(package, argv), affected)
 
     def _definitions(self, package: Package) -> tuple[Path, ...]:
         config = self.root / ".cipher" / "feedback.toml"
@@ -172,12 +180,17 @@ class ProviderSet:
         path = self.effective_root / action.document
         return action.argv, cwd, path, _LANGUAGES[path.suffix], _source(self.root, action.document)
 
-    async def _command(self, package: Package, argv: Command) -> CheckResult:
+    async def _command(self, package: Package, argv: Command, kind: str = "") -> CheckResult:
+        if kind == "lint" and lint.writes_files(argv):
+            return CheckResult("denied", summary="Run fixes through the ordinary edit approval flow.")
         if not await self.authorize(argv, package.root, self._definitions(package)):
             return CheckResult("denied")
         output = await self.execute(argv, package.root)
         if output.timed_out or output.exit_code is None:
             return CheckResult("unknown", summary="Command did not complete.")
+        if kind == "lint":
+            cwd = self.effective_root / package.root.relative_to(self.root)
+            return lint.report(argv, self.effective_root, cwd, output)
         if output.exit_code != 0:
             return CheckResult("failed", summary=(output.stderr or output.stdout)[-1500:])
         return CheckResult("passed")
@@ -187,7 +200,7 @@ class ProviderSet:
         package = action.package
         try:
             if not action.document:
-                return await self._command(package, action.argv)
+                return await self._command(package, action.argv, check.name.partition(":")[0])
             location = self._location(action)
             try:
                 if not await self.authorize(action.argv, package.root, self._definitions(package)):
