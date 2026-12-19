@@ -133,8 +133,9 @@ class SessionTrace:
         payload_chunks: Callable[[dict[str, Any]], Sequence[str]] | None = None,
         session_envelope: bool = True,
         requested_model: str | None = None,
+        tracer: trace.Tracer | None = None,
     ) -> None:
-        self._tracer = trace.get_tracer("cipher")
+        self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
         self._session_id = session_id
         self._payload_chunks = payload_chunks
         self._session_envelope = session_envelope

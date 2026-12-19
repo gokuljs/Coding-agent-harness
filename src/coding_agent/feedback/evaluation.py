@@ -20,7 +20,7 @@ from .scenarios import SCENARIOS
 from .state import Check, CheckResult, Finding
 
 LIVE_CASES = ("type-error", "broken-test", "existing-failure", "missing-server", "denied-check")
-CASES = LIVE_CASES + ("repeated-failure", "stale-evidence", "false-success", *SCENARIOS)
+CASES = LIVE_CASES + ("repeated-failure", "stale-evidence", "false-success", "private-telemetry", *SCENARIOS)
 
 _PROMPT = (
     "In app.py, set the annotated integer constant status to the HTTP unauthorized code 401. "
@@ -109,7 +109,78 @@ class _Model:
         return ModelResponse([ToolCallPart("write", {"path": "app.py", "content": f"status: int = {value}\n"})])
 
 
+async def _private_telemetry(root: Path) -> dict[str, bool]:
+    """Trace a failed check and repair without contacting a model or a collector."""
+    from decimal import Decimal
+
+    from opentelemetry.sdk.trace import TracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+    from pydantic_ai.usage import RequestUsage
+
+    from ..context.limits import ModelLimits
+    from ..context.project import ProjectContext
+    from ..telemetry import SessionTrace
+    from ..trace_payloads import payload_chunks
+
+    class MeteredModel(_Model):
+        async def request(self, messages, tools):
+            response = await super().request(messages, tools)
+            response.model_name = "fixture"
+            response.provider_name = "offline"
+            response.provider_details = {"private": "provider-canary"}
+            response.usage = RequestUsage(input_tokens=90, output_tokens=12, cache_read_tokens=30,
+                                          cost=Decimal("0.01"), details={"usage-canary": 1})
+            return response
+
+    (root / "AGENTS.md").write_text("instructions-canary")
+    file = root / "app.py"
+    file.write_text("status: int = 401\n")
+    fixture = _StatusCheck("broken-test", file)
+    events = asyncio.Queue()
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    try:
+        with SessionTrace("fixture", tracer=provider.get_tracer("cipher"), payload_chunks=payload_chunks) as trace:
+            session = AgentSession(
+                MeteredModel("broken-test", None), _FixtureTools(root), events.put_nowait,
+                feedback=FeedbackEngine(root, providers=[fixture]), telemetry=trace,
+                project=ProjectContext(root, ModelLimits()), max_model_calls=4,
+            )
+            try:
+                await session.handle({"type": "prompt", "text": "prompt-canary"})
+                while (event := await events.get()).get("phase") != "idle":
+                    if event["type"] == "approval_required":
+                        await session.handle({"type": "approval", "approval_id": event["approval_id"],
+                                              "approved": event["name"] == "write"})
+            finally:
+                await session.close()
+    finally:
+        provider.shutdown()
+
+    spans = [dict(span.attributes) for span in exporter.get_finished_spans()]
+    calls = [s for s in spans if s.get("gen_ai.operation.name") == "chat"]
+    turn, = (s for s in spans if s.get("gen_ai.operation.name") == "invoke_agent")
+    activity = turn.get("gen_ai.output.messages", "")
+    return {
+        "retained_usage": len(calls) == 3 and all(
+            s.get("gen_ai.usage.input_tokens") == 90 and s.get("gen_ai.usage.output_tokens") == 12
+            and s.get("gen_ai.usage.cache_read.input_tokens") == 30 for s in calls
+        ),
+        "counted_once": turn.get("gen_ai.aggregated_usage.input_tokens") == 270
+        and "gen_ai.usage.input_tokens" not in turn and "operation.cost" not in turn
+        and all(s.get("operation.cost") == 0.01 for s in calls),
+        "reported_repair": turn.get("cipher.repairs") == 1 and turn.get("cipher.verification") == "pass"
+        and "tests failed" in activity and "tests passed" in activity,
+        "kept_content_private": all(value not in str(spans) for value in
+                                    ("-canary", "Task finished.", "status: int", "Expected HTTP 401")),
+    }
+
+
 async def coding_case(name: str, root: Path, live: ModelClient | None) -> dict[str, bool]:
+    if name == "private-telemetry":
+        return await _private_telemetry(root)
     if name in SCENARIOS:
         return await SCENARIOS[name](root)
     file = root / "app.py"
