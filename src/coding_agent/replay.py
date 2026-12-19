@@ -17,6 +17,7 @@ from coding_agent.agent import AgentSession
 from coding_agent.context.privacy import private_event
 from coding_agent.context.project import PROJECT_TOOLS
 from coding_agent.context.recovery import RecordedOverflow
+from coding_agent.feedback.verification import Verdict
 from coding_agent.recording import load_recording
 from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
@@ -289,6 +290,15 @@ async def replay(events: list[dict[str, Any]]) -> None:
         definitions.append(LANGUAGE_TOOL)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     class ReplaySession(AgentSession):
+        async def _verify_completion(self) -> Verdict | None:
+            if cursor.next and cursor.next["kind"] == "verification":
+                action = cursor.next["data"].get("action")
+                if action in {"pass", "blocked", "unverified"}:
+                    # The terminal summary was private and is compared as a placeholder.
+                    return Verdict(action, "Recorded verification")
+                cursor.fail("invalid recorded verification")
+            return None
+
         async def _before_request(self) -> None:
             # A real summary can take time. Accept steering and queued prompts
             # recorded during that pause before advancing to the next model call.

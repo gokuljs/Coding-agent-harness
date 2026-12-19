@@ -41,6 +41,7 @@ from coding_agent.feedback.formatting import summary as feedback_summary, with_f
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
 from coding_agent.tools import PreparedTool as LocalTool
@@ -615,6 +616,14 @@ class AgentSession:
         elif action == "microcompact" and self._fresh_results:
             self._trim()
 
+    async def _verify_completion(self) -> Verdict | None:
+        engine = self.feedback
+        if not engine or not engine.state.changed_files:
+            return None
+        checks = await engine.dispatch("completion_requested")
+        verdict = assess(engine, checks)
+        return verdict if verdict.detail else None
+
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
@@ -636,6 +645,19 @@ class AgentSession:
                     part.content for part in response.parts if isinstance(part, TextPart)
                 )
                 if text.strip():
+                    verdict = await self._verify_completion()
+                    if self._steering:
+                        self._apply_steering()
+                        continue
+                    if verdict:
+                        self._private = True
+                        self._record("verification", {"action": verdict.action})
+                        if verdict.action != "pass":
+                            text = f"Unverified · {verdict.detail}"
+                            self._history[-1] = ModelResponse(parts=[TextPart(text)])
+                            self._message("assistant", text)
+                            return "failed", "VerificationIncomplete"
+                        text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
                     return "completed", None
                 self._error("The model returned no text or tool calls.")
