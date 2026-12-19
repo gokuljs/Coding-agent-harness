@@ -11,6 +11,8 @@ from pydantic import Field
 
 from ...tools import PreparedTool, WorkspaceToolError, _Arguments
 from ..execution.processes import ProcessManager
+from .destinations import Destinations
+from .http import HttpRequest, verify
 
 
 class Service(_Arguments):
@@ -74,6 +76,7 @@ class _Service:
 
 
 RUNTIME_TOOLS = {
+    "verify_http": (HttpRequest, "Check the HTTP status and response text at an approved origin."),
     "service": (Service, "Start an approved development service, inspect logs and exit status, or stop it. "
                  "Supply argv and a readiness marker or loopback port when starting."),
 }
@@ -89,7 +92,13 @@ class RuntimeTools:
         schema, _ = RUNTIME_TOOLS[name]
         args = schema.model_validate(arguments)
         approval = None
-        if args.action == "start":
+        if name == "verify_http":
+            try:
+                policy = Destinations((args.url,), guest=self.guest)
+            except ValueError as exc:
+                raise WorkspaceToolError(str(exc)) from exc
+            approval = self.preview(name, args)
+        elif args.action == "start":
             if not args.argv:
                 raise WorkspaceToolError("Provide the executable and its arguments.")
             if self.guest and args.ready_port == 8080:
@@ -98,7 +107,10 @@ class RuntimeTools:
 
         async def execute():
             try:
-                result = await self.service(args)
+                if name == "verify_http":
+                    result = await verify(args, policy, redact)
+                else:
+                    result = await self.service(args)
             except ValueError as exc:
                 raise WorkspaceToolError(str(exc)) from exc
             return json.dumps(result, ensure_ascii=False)
