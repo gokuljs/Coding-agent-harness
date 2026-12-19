@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
@@ -10,6 +11,8 @@ from uuid import uuid4
 
 from ..microvm_workspace import decode_manifest, exportable, path_parts
 from ..tools import _ProcessOutput, _capture
+from .changes import Snapshot
+from .discovery import IGNORED
 from .engine import FeedbackEngine
 from .execution.processes import ProcessManager
 from .permissions import VerificationCommand
@@ -35,7 +38,7 @@ class VerificationSession:
         self._pending = None
         engine.providers.append(self.provider)
 
-    def _materialize(self, files):
+    def _materialize(self, files) -> Snapshot:
         # Only source data enters this private directory. No guest executable
         # or symlink is installed or invoked on the host.
         import shutil
@@ -43,16 +46,20 @@ class VerificationSession:
         entries = decode_manifest([f for f in files if exportable(path_parts(f["path"]))])
         shutil.rmtree(self.root)
         self.root.mkdir(mode=0o700)
+        observed: Snapshot = {}
         for path, entry in entries.items():
+            if not IGNORED.intersection(Path(path).parts[:-1]):
+                observed[path] = entry.mode, hashlib.sha256(entry.data).digest()
             if entry.kind == "file":
                 destination = self.root / path
                 destination.parent.mkdir(parents=True, exist_ok=True)
                 destination.write_bytes(entry.data)
+        return observed
 
-    async def refresh(self):
+    async def refresh(self) -> Snapshot:
         await self.remote.ensure_started()
         snapshot = await self.remote._send("/workspace")
-        await asyncio.to_thread(self._materialize, snapshot["files"])
+        return await asyncio.to_thread(self._materialize, snapshot["files"])
 
     async def query(self, arguments):
         if self.remote:

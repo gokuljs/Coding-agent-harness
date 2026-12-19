@@ -7,7 +7,11 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from coding_agent.agent import AgentSession
+from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.session import VerificationSession
 from coding_agent.microvm import MicroVMTools, RemoteHTTPError, _request
 from coding_agent.microvm_runner import RunnerServer
 
@@ -44,9 +48,71 @@ class GuestProcessTests(unittest.IsolatedAsyncioTestCase):
         self.tools = MicroVMTools(local, "us-east-1", "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher", "1", aws=AWS(), request=bridge)
         self.addAsyncCleanup(self.tools.close)
 
+    def monitored_session(self):
+        engine = FeedbackEngine(self.tools.root, "microvm")
+
+        async def decline(resolve):
+            return False
+
+        verify = VerificationSession(engine, decline, self.tools)
+        self.addAsyncCleanup(verify.close)
+        return AgentSession(None, self.tools, lambda event: None, feedback=engine)
+
+    async def test_guest_service_writes_before_and_after_readiness_are_verified(self):
+        (self.tools.root / "untouched.py").touch()
+        session = self.monitored_session()
+        engine = session.feedback
+        self.assertIsNone(await session._verify_completion())
+        self.assertFalse(self.guest.exists())
+        arguments = {
+            "action": "start", "name": "writer", "ready_text": "started",
+            "argv": [sys.executable, "-u", "-c", """
+from pathlib import Path
+import time
+Path("early.txt").touch()
+print("started")
+while not Path("../release").exists():
+    time.sleep(.01)
+Path("late.py").write_text("x = 1")
+time.sleep(30)
+"""],
+        }
+        tool = await self.tools.prepare("service", arguments)
+        before = await engine.before_tool("service", arguments)
+        result = await tool.execute()
+        self.assertEqual(json.loads(result)["status"], "ready")
+        await engine.after_tool("service", arguments, before, result)
+        self.assertEqual(engine.state.changed_files, {"early.txt"})
+        await engine.finish_batch()
+        (self.guest.parent / "release").touch()
+        async with asyncio.timeout(5):
+            while not (self.guest / "late.py").exists():
+                await asyncio.sleep(.01)
+        self.assertEqual((await session._verify_completion()).action, "unverified")
+        self.assertEqual(engine.state.changed_files, {"early.txt", "late.py"})
+        self.assertEqual((engine.root / "late.py").read_text(), "x = 1")
+        self.assertFalse((self.tools.root / "late.py").exists())
+        await session._verify_completion()
+        self.assertEqual(engine.state.revision, 2)
+
+    async def test_guest_refresh_failure_blocks_completion_until_the_workspace_is_read(self):
+        session = self.monitored_session()
+        engine = session.feedback
+        before = await engine.before_tool("service", {})
+        (self.guest / "late.py").touch()
+        with patch.object(self.tools, "_send", side_effect=RemoteHTTPError(503, "unavailable")):
+            with self.assertRaises(RemoteHTTPError):
+                await engine.after_tool("service", {}, before, None)
+            self.assertFalse(engine.state.changed_files)
+            self.assertEqual((await session._verify_completion()).action, "unverified")
+        self.assertEqual((await session._verify_completion()).action, "unverified")
+        self.assertEqual(engine.state.changed_files, {"late.py"})
+        engine.begin_turn()
+        with patch.object(self.tools, "_send") as send:
+            self.assertIsNone(await session._verify_completion())
+            send.assert_not_awaited()
+
     async def test_verification_uses_the_guest_and_a_disposable_source_mirror(self):
-        from coding_agent.feedback.engine import FeedbackEngine
-        from coding_agent.feedback.session import VerificationSession
         engine = FeedbackEngine(self.tools.root, "microvm")
         grants = []
 

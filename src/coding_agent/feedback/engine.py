@@ -25,7 +25,8 @@ class FeedbackEngine:
         self.providers = list(providers)
         self.baselines: dict[Check, CheckResult] = {}
         self._declined: set[str] = set()
-        self.refresh: Callable[[], Awaitable[None]] | None = None
+        self.refresh: Callable[[], Awaitable[Snapshot]] | None = None
+        self._observed: Snapshot | None = None
         self.batch: set[str] = set()
         self.notices: deque[str] = deque(maxlen=5)
         self._jobs: dict[Check, asyncio.Task] = {}
@@ -47,6 +48,7 @@ class FeedbackEngine:
         self.baselines.clear()
         self._declined.clear()
         self.batch.clear()
+        self._observed = None
         self.notices.clear()
         for provider in self.providers:
             if reset := getattr(provider, "begin_turn", None):
@@ -65,8 +67,8 @@ class FeedbackEngine:
                     self.notices.append(notice[:512])
 
     async def before_tool(self, name: str, arguments: dict) -> Snapshot | None:
-        if self.refresh:
-            await self.refresh()
+        if self.refresh or self.state.environment == "local":
+            await self._observe(self._observed)
         self.max_repair_attempts = load_settings(self.root).max_repair_attempts
         targets = frozenset([str(Path(arguments["path"]))]) if name in {"write", "edit"} else frozenset()
         for provider in self.providers:
@@ -84,20 +86,34 @@ class FeedbackEngine:
                 self.baselines[check] = baseline
                 if baseline.status in {"denied", "cancelled"}:
                     self._declined.add(check.name)
-        if name not in {"write", "edit"} and self.state.environment == "local":
-            return await asyncio.to_thread(snapshot, self.root)
-        return None
+        return self._observed
+
+    async def _observe(self, previous: Snapshot | None, known: Iterable[str] = ()) -> bool:
+        # Keep the last successful observation if a post-execution read fails.
+        current = await self.refresh() if self.refresh else await asyncio.to_thread(snapshot, self.root)
+        self._observed = current
+        changed = difference(previous, current) if previous is not None else set()
+        changed.update(known)
+        await self._record_changes(changed)
+        return bool(changed)
+
+    async def refresh_changes(self) -> bool:
+        # Text-only turns should never start or contact a guest.
+        return self._observed is not None and await self._observe(self._observed)
 
     async def after_tool(self, name: str, arguments: dict, before: Snapshot | None, result: object) -> None:
-        if self.refresh:
-            await self.refresh()
         if name in {"write", "edit"}:
             changed = {str(Path(arguments["path"]))} if result is not None else set()
-        elif before is not None:
-            changed = difference(before, await asyncio.to_thread(snapshot, self.root))
         else:
             changed = {item["path"] for item in getattr(result, "changes", ())
                        if isinstance(item, dict) and isinstance(item.get("path"), str)}
+        previous = before if before is not None else self._observed
+        if previous is None:
+            await self._record_changes(changed)
+        else:
+            await self._observe(previous, changed)
+
+    async def _record_changes(self, changed: set[str]) -> None:
         if changed:
             self.batch.update(changed)
             await self.dispatch("file_changed", changed)

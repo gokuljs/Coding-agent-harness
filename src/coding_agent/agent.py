@@ -621,14 +621,22 @@ class AgentSession:
 
     async def _verify_completion(self) -> Verdict | None:
         engine = self.feedback
-        if not engine or not engine.state.changed_files:
+        if not engine:
             return None
         try:
+            await engine.refresh_changes()
+            if not engine.state.changed_files:
+                return None
+            await engine.finish_batch()
             settings = feedback_settings(engine.root)
             engine.max_repair_attempts = settings.max_repair_attempts
             checks = await engine.dispatch("completion_requested")
+            if checks and await engine.refresh_changes():
+                return Verdict("unverified", "The workspace changed during verification.")
         except (ValueError, OSError):
-            return Verdict("unverified", "Check the workspace verification settings.")
+            return Verdict("unverified", "Check the workspace and its verification settings.")
+        except (RuntimeError, KeyError, TypeError):
+            return Verdict("unverified", "Could not confirm the current workspace contents.")
         verdict = assess(engine, checks)
         if verdict.action == "blocked":
             if engine.repair_attempts >= engine.max_repair_attempts:

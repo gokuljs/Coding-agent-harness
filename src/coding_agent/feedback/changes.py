@@ -5,11 +5,13 @@ from pathlib import Path
 
 from .discovery import IGNORED
 
-Snapshot = dict[str, tuple[int, ...]]
+# Local files use stat metadata. Guest files use mode and a content digest
+# because the mirror has fresh inodes and timestamps after every refresh.
+Snapshot = dict[str, tuple[int, ...] | tuple[int, bytes]]
 
 
 def snapshot(root: Path) -> Snapshot:
-    files = {}
+    files: Snapshot = {}
     for folder, dirs, names, directory in os.fwalk(root, follow_symlinks=False):
         dirs[:] = sorted(set(dirs) - IGNORED)
         prefix = Path(folder).relative_to(root)
