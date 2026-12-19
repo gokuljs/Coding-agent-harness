@@ -10,7 +10,7 @@ from pathlib import Path
 
 from ...microvm_workspace import MAX_WORKSPACE_BYTES, exportable, path_parts
 from ..changes import snapshot
-from ..state import Check, CheckResult, Finding
+from ..state import Check, CheckResult, Finding, Run
 from . import _source
 
 
@@ -86,6 +86,41 @@ class ReviewProvider:
     def begin_turn(self) -> None:
         self.original: dict[str, _File | None] | None = None
         self.planned: set[str] = set()
+        self._tools: dict[str, bytes] = {}
+        self._failures: dict[str, list[bytes]] = {}
+
+    def on_tool(self, name: str, outcome: str, content: str) -> str | None:
+        if outcome != "failed":
+            self._tools.pop(name, None)
+            return None
+        digest = hashlib.sha256(content.encode()).digest()
+        previous = self._tools.get(name)
+        self._tools[name] = digest
+        if previous == digest:
+            return "The same tool error repeated. Inspect its cause or try a different command."
+        return None
+
+    def on_result(self, run: Run, result: CheckResult) -> str | None:
+        name = run.check.name
+        if result.status != "failed":
+            self._failures.pop(name, None)
+            return None
+        # Compare failures, not the file name or the number of edits. Do not
+        # keep failure text or log output in the progress tracker.
+        errors = sorted((f.path, f.code, f.symbol, f.message) for f in result.findings if f.severity == "error")
+        digest = hashlib.sha256(repr(errors or result.summary).encode()).digest()
+        recent = self._failures.get(name, [])
+        self._failures[name] = [*recent[-1:], digest]
+        if recent and recent[-1] == digest:
+            return "The same failure persists. Inspect the failing input and try a different hypothesis."
+        if len(recent) == 2 and recent[0] == digest:
+            return "Two failures are alternating. Compare both revisions before editing again."
+        return None
+
+    def on_budget(self, remaining: int) -> str | None:
+        if remaining <= 3 and (self._tools or self._failures):
+            return f"Only {remaining} model calls remain. Prioritize one focused check or disclose the blocker."
+        return None
 
     def checks(self, event: str, files: frozenset[str]) -> Iterable[Check]:
         if event == "before_mutation":

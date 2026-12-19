@@ -647,6 +647,8 @@ class AgentSession:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
+            if self.feedback:
+                self.feedback.on_budget(self._max_model_calls - index)
             self._status("model")
             await self._before_request()
             if self._steering:

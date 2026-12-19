@@ -84,3 +84,38 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("already-private", repr(self.provider.original))
         finding, = result.findings
         self.assertEqual((finding.code, finding.line), ("sensitive-value", 2))
+
+    async def test_repeated_tool_errors_are_grouped_without_echoing_content(self):
+        self.engine.on_tool("bash", "failed", "private details")
+        self.engine.on_tool("edit", "success", "edited api.py")
+        self.engine.on_tool("bash", "failed", "private details")
+        self.assertIn("different", self.engine.notices[-1])
+        self.assertNotIn("private details", repr(self.engine.notices))
+
+    async def test_persistent_failures_and_alternation_are_distinct_from_progress(self):
+        from coding_agent.feedback.state import Check, CheckResult, Finding, Run
+
+        check = Check("tests:python:.", "definition", frozenset({"test.py"}))
+
+        def observe(revision, *symbols):
+            run = Run(str(self.root), "local", check, revision)
+            issues = tuple(Finding("test.py", "bad", symbol=s) for s in symbols)
+            return self.provider.on_result(run, CheckResult("failed" if symbols else "passed", issues))
+
+        self.assertIsNone(observe(1, "a", "b"))
+        self.assertIsNone(observe(2, "b"))
+        self.assertIsNone(observe(3))
+        self.assertIsNone(observe(4, "a"))
+        self.assertIn("same", observe(5, "a"))
+        self.assertIsNone(observe(6, "b"))
+        self.assertIn("alternating", observe(7, "a"))
+        self.engine.begin_turn()
+        self.assertIsNone(observe(8, "a"))
+
+    async def test_budget_notice_only_when_failures_persist(self):
+        self.assertIsNone(self.provider.on_budget(2))
+        self.engine.on_tool("edit", "failed", "no unique match")
+        self.assertIsNone(self.provider.on_budget(30))
+        self.assertIn("2", self.provider.on_budget(2))
+        self.engine.on_budget(2)
+        self.assertIn("2 model calls", self.engine.notices[-1])

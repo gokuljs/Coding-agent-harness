@@ -52,6 +52,12 @@ class FeedbackEngine:
             if reset := getattr(provider, "begin_turn", None):
                 reset()
 
+    def on_budget(self, remaining: int) -> None:
+        for provider in self.providers:
+            if callback := getattr(provider, "on_budget", None):
+                if notice := callback(remaining):
+                    self.notices.append(notice[:512])
+
     def on_tool(self, name: str, outcome: str, content: str) -> None:
         for provider in self.providers:
             if callback := getattr(provider, "on_tool", None):
