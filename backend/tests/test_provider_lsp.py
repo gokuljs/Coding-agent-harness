@@ -72,14 +72,14 @@ class LanguageServerTests(unittest.IsolatedAsyncioTestCase):
         log = self.root / "launches"
         self.assertFalse(log.exists())
         for text, count in (("bad ☃", 1), ("corrected", 0), ("bad", 1)):
-            result = await self.servers.diagnostics(argv, self.root, self.root / "file.py", "python", text)
+            result = await self.servers.diagnostics(argv, self.root, self.root / "file.py", "python", text, grant="test")
             self.assertEqual(len(result), count)
         self.assertEqual(log.read_text(), "start\n")
         await self.servers.close()
 
     async def test_missing_server_is_not_a_clean_result(self):
         with self.assertRaises(FileNotFoundError):
-            await self.servers.diagnostics(("missing",), self.root, self.root / "a", "test", "")
+            await self.servers.diagnostics(("missing",), self.root, self.root / "a", "test", "", grant="test")
 
 
 class ProviderTests(unittest.IsolatedAsyncioTestCase):
@@ -101,7 +101,7 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.approvals.append((argv, cwd, definitions))
         if self.use_fallback and argv[0] == "pyright-langserver":
             raise FileNotFoundError
-        return self.allowed
+        return "test" if self.allowed else None
 
     async def execute(self, argv, cwd):
         from types import SimpleNamespace
@@ -202,3 +202,35 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises((ValueError, FileNotFoundError)):
                 await self.providers.query("definition", path, 1, 1)
         self.assertEqual(self.approvals, [])
+
+    async def test_restarts_running_server_when_approved_script_changes(self):
+        from coding_agent.feedback.engine import FeedbackEngine
+        from coding_agent.feedback.session import VerificationSession
+
+        async def approve(resolve):
+            self.approvals.append((await resolve()).fingerprint)
+            return True
+
+        (self.root / "pyproject.toml").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text(
+            f'[lsp]\ncommand = ["{sys.executable}", "server.py"]\n'
+        )
+        script = self.root / "server.py"
+        script.write_text(SERVER)
+        session = VerificationSession(FeedbackEngine(self.root), approve)
+        self.addAsyncCleanup(session.close)
+        self.providers = session.provider
+        first = await self.check("file.py", "bad")
+        self.assertEqual(first.findings[0].message, "Wrong type")
+        await self.providers.query("hover", "file.py", 1, 2)
+        self.assertEqual(self.approvals[0], self.approvals[1])
+        self.assertEqual((self.root / "launches").read_text(), "start\n")
+
+        script.write_text(SERVER.replace("Wrong type", "New diagnostic"))
+        second = await self.check("file.py", "bad")
+        self.assertNotEqual(self.approvals[1], self.approvals[2])
+        self.assertEqual(second.findings[0].message, "New diagnostic")
+        script.write_text(SERVER.replace('{"method": method}', '{"method": "new hover"}'))
+        self.assertIn("new hover", await self.providers.query("hover", "file.py", 1, 2))
+        self.assertEqual((self.root / "launches").read_text(), "start\n" * 3)

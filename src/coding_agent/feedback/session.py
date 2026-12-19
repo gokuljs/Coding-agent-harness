@@ -72,7 +72,7 @@ class VerificationSession:
             )
         return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions)
 
-    async def authorize(self, argv, cwd, definitions):
+    async def authorize(self, argv, cwd, definitions) -> str | None:
         self._pending = None
         approved = None
 
@@ -82,9 +82,9 @@ class VerificationSession:
             return approved
 
         if not await self.approve(resolve) or approved is None:
-            return False
+            return None
         self._pending = approved, definitions
-        return True
+        return approved.fingerprint
 
     async def start(self, key, argv, cwd):
         if self._pending is None:

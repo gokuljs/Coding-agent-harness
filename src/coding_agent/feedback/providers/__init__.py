@@ -18,7 +18,7 @@ from . import build, lint, testing
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
 
 Command = tuple[str, ...]
-Authorize = Callable[[Command, Path, tuple[Path, ...]], Awaitable[bool]]
+Authorize = Callable[[Command, Path, tuple[Path, ...]], Awaitable[str | None]]
 
 
 class Output(Protocol):
@@ -242,9 +242,10 @@ class ProviderSet:
                 return await self._command(package, action.argv, check.name.partition(":")[0])
             location = self._location(action)
             try:
-                if not await self.authorize(action.argv, package.root, self._definitions(package)):
+                grant = await self.authorize(action.argv, package.root, self._definitions(package))
+                if not grant:
                     return CheckResult("denied")
-                report = await self.servers.diagnostics(*location)
+                report = await self.servers.diagnostics(*location, grant=grant)
             except (OSError, TimeoutError, EOFError, LanguageServerError):
                 if action.fallback:
                     return await self._command(package, action.fallback)
@@ -262,9 +263,10 @@ class ProviderSet:
                 continue
             target = self._actions[check]
             location = self._location(target)
-            if not await self.authorize(target.argv, target.package.root, self._definitions(target.package)):
+            grant = await self.authorize(target.argv, target.package.root, self._definitions(target.package))
+            if not grant:
                 return "Language server use denied."
-            return await self.servers.query(request, *location)
+            return await self.servers.query(request, *location, grant=grant)
         raise ValueError("No language server configured for this document.")
 
     async def close(self) -> None:

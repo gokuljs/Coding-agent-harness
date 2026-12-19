@@ -45,7 +45,8 @@ async def _discard(stream) -> None:
 class _Client:
     """Serialize requests and handle server requests while awaiting results."""
 
-    def __init__(self, process, root: Path):
+    def __init__(self, process, root: Path, grant: str):
+        self.grant = grant
         self.process = process
         self.workspace = {"uri": root.as_uri(), "name": root.name}
         self.versions: dict[str, int] = {}
@@ -154,15 +155,20 @@ class LanguageServers:
         self._locks: dict[str, asyncio.Lock] = {}
 
     @asynccontextmanager
-    async def _document(self, argv: tuple[str, ...], cwd: Path, path: Path, language: str, text: str):
+    async def _document(self, argv: tuple[str, ...], cwd: Path, path: Path, language: str, text: str, grant: str):
         key = "lsp-" + hashlib.sha256(json.dumps([str(cwd), *argv]).encode()).hexdigest()[:24]
         async with self._locks.setdefault(key, asyncio.Lock()):
             try:
                 async with asyncio.timeout(self.timeout):
                     client = self._clients.get(key)
+                    # An identical argv can point to a different executable,
+                    # script or project configuration after an edit.
+                    if client is not None and client.grant != grant:
+                        await self._stop(key)
+                        client = None
                     if client is None:
                         process = await self.manager.start(key, argv, cwd=cwd)
-                        self._clients[key] = client = _Client(process, cwd)
+                        self._clients[key] = client = _Client(process, cwd, grant)
                         await client.initialize()
                     await client.sync(path.as_uri(), language, text)
                     yield client
@@ -172,18 +178,20 @@ class LanguageServers:
 
     async def diagnostics(
         self, argv: tuple[str, ...], cwd: Path, path: Path, language: str, text: str,
+        *, grant: str,
     ) -> list[dict]:
         try:
-            async with self._document(argv, cwd, path, language, text) as client:
+            async with self._document(argv, cwd, path, language, text, grant) as client:
                 return await client.diagnostics(path.as_uri())
         except _Unversioned:
             # A push without a version could be a delayed result from any
             # previous edit. Ask a fresh process about this revision alone.
-            async with self._document(argv, cwd, path, language, text) as client:
+            async with self._document(argv, cwd, path, language, text, grant) as client:
                 return await client.diagnostics(path.as_uri())
 
     async def query(
         self, query: SymbolQuery, argv: tuple[str, ...], cwd: Path, path: Path, language: str, text: str,
+        *, grant: str,
     ) -> str:
         method = "signatureHelp" if query.action == "signature" else query.action
         params = {
@@ -192,7 +200,7 @@ class LanguageServers:
         }
         if method == "references":
             params["context"] = {"includeDeclaration": True}
-        async with self._document(argv, cwd, path, language, text) as client:
+        async with self._document(argv, cwd, path, language, text, grant) as client:
             result = await client.request("textDocument/" + method, **params)
         rendered = json.dumps(result, ensure_ascii=False)
         return rendered if len(rendered) <= 8192 else rendered[:8192] + "\n[Results truncated]"
