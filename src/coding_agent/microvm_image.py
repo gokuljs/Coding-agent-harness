@@ -95,7 +95,19 @@ async def go_checks(root):
     )
 
 
-CHECKS = {"python": python_checks, "web": web_checks, "go": go_checks}
+async def rust_checks(root):
+    (root / "Cargo.toml").write_text('[package]\nname="smoke"\nversion="0.1.0"\nedition="2021"\n')
+    (root / "src").mkdir()
+    (root / "src/lib.rs").write_text(
+        "pub fn value() -> usize { 42 }\n#[test] fn check() { assert_eq!(value(), 42); }\n"
+    )
+    return await commands(
+        root, ["rust-analyzer", "--version"], ["cargo", "check", "--offline"],
+        ["cargo", "clippy", "--offline"], ["cargo", "test", "--offline"],
+    )
+
+
+CHECKS = {"python": python_checks, "web": web_checks, "go": go_checks, "rust": rust_checks}
 
 
 if __name__ == "__main__":

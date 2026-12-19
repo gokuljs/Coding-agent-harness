@@ -53,3 +53,6 @@ runpy.run_module("coding_agent.microvm_image", run_name="__main__")
 
     def test_go_bundle_selects_its_toolchains(self):
         self.assertEqual(self.manifest("cipher-go")["layers"], ["go"])
+
+    def test_rust_bundle_selects_its_toolchains(self):
+        self.assertEqual(self.manifest("cipher-rust")["layers"], ["rust"])
