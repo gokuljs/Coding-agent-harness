@@ -136,3 +136,27 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sent, "text view")
             wire = serialize_model_request(request, [])
             self.assertEqual(wire["messages"][0]["parts"][0]["content"], "text view")
+
+    async def test_active_verification_preserves_an_approved_image_for_one_request(self):
+        from pydantic_ai.messages import BinaryContent, ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
+        from coding_agent.context import prepare_request
+        from coding_agent.feedback.formatting import with_feedback
+        from coding_agent.feedback.providers.browser import BrowserResult
+        from coding_agent.providers import PydanticModelClient
+        from unittest.mock import Mock
+
+        client = PydanticModelClient(Mock(model_name="test"))
+        client._vision = True
+        result = BrowserResult("view", b"\x89PNG\r\n\x1a\ncanary")
+        history = [
+            ModelResponse([ToolCallPart("browser", {}, "capture")]),
+            ModelRequest([ToolReturnPart("browser", result, "capture")]),
+        ]
+        for expected in (1, 0):
+            request = with_feedback(prepare_request(history, []), "tests failed")
+            messages = client._with_screenshots(request.messages)
+            self.assertIn("tests failed", str(messages[-1].parts))
+            images = [item for part in messages[-1].parts if isinstance(part.content, list)
+                      for item in part.content if isinstance(item, BinaryContent)]
+            self.assertEqual(len(images), expected)
+        self.assertNotIn("tests failed", str(history))

@@ -57,8 +57,16 @@ def with_feedback(request: PreparedRequest, report: str) -> PreparedRequest:
         for offset in reversed(range(len(parts))):
             part = parts[offset]
             if isinstance(part, ToolReturnPart) and isinstance(part.content, str):
-                parts[offset] = replace(part, content=f"{part.content}\n\n{report}")
                 messages = list(request.messages)
+                if (getattr(part.content, "png", None) and index > 0
+                        and isinstance(previous := messages[index - 1], ModelResponse)):
+                    # Converting an approved browser result to text would lose
+                    # the single-use image before the model client sees it.
+                    call = ToolCallPart("verification_status", {})
+                    messages[index - 1] = replace(previous, parts=[*previous.parts, call])
+                    parts.append(ToolReturnPart(call.tool_name, report, call.tool_call_id))
+                else:
+                    parts[offset] = replace(part, content=f"{part.content}\n\n{report}")
                 messages[index] = replace(message, parts=parts)
                 return replace(request, messages=messages)
     # After compaction there may be no surviving tool return. Represent the
