@@ -105,6 +105,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, "Test success: Updated note.txt (12 bytes).")
         self.assertIn("review passed", report)
         self.assertIn("modified note.txt", report)
+        self.assertNotIn("test-recordings/", report)
         await self.event("message", role="user", text="First follow-up")
         await self.event("message", role="assistant", text="Test: First follow-up")
         await self.event("message", role="user", text="Second follow-up")

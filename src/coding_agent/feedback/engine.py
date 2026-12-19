@@ -27,6 +27,7 @@ class FeedbackEngine:
         self._declined: set[str] = set()
         self.refresh: Callable[[], Awaitable[Snapshot]] | None = None
         self._observed: Snapshot | None = None
+        self.recording_path: str | None = None
         self.batch: set[str] = set()
         self.notices: deque[str] = deque(maxlen=5)
         self._jobs: dict[Check, asyncio.Task] = {}
@@ -95,6 +96,8 @@ class FeedbackEngine:
         current = await self.refresh() if self.refresh else await asyncio.to_thread(snapshot, self.root)
         self._observed = current
         changed = difference(previous, current) if previous is not None else set()
+        if self.recording_path:
+            changed.discard(self.recording_path)
         changed.update(known)
         await self._record_changes(changed)
         return bool(changed)

@@ -120,6 +120,10 @@ async def _serve(
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
     feedback = FeedbackEngine(tools.root, "microvm" if remote else "local")
+    if recording is not None and remote is None:
+        active = recording.path.with_suffix(".partial").resolve()
+        if active.is_relative_to(feedback.root):
+            feedback.recording_path = str(active.relative_to(feedback.root))
     session = AgentSession(
         model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
