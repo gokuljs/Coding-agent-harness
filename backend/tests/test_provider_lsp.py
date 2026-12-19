@@ -167,3 +167,13 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(error.status, "failed")
         self.assertEqual(error.findings[0].path, "inner/main.go")
         self.assertEqual((await self.check("inner/main.go", "package test\nvar value int = 1")).status, "passed")
+
+    async def test_rust_repair_ignores_diagnostics_for_previous_version(self):
+        (self.root / "Cargo.toml").write_text('[package]\nname="test"\nversion="1.0.0"\n')
+        (self.root / "src").mkdir()
+        self.install("rust-analyzer")
+        result = await self.check("src/lib.rs", 'fn number() -> i32 { "bad" }')
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(self.approvals[0][0], ("rust-analyzer",))
+        result = await self.check("src/lib.rs", "fn number() -> i32 { 1 }")
+        self.assertEqual(result.status, "passed")
