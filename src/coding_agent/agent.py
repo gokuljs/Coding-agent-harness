@@ -280,7 +280,7 @@ class AgentSession:
                 self._private |= project.private
                 self._message("assistant", result)
                 return
-            if name == "clear":
+            if name == "clear" or (name == "exit" and not project.memory.pending_count):
                 self._status("model")
                 if not await self._extract(clearing=True):
                     return

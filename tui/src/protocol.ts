@@ -1,7 +1,7 @@
-export const commands = ["context", "trust", "memory", "skills", "microcompact", "compact", "clear"] as const
+export const commands = ["context", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
-  | { type: "command"; name: typeof commands[number] | "exit"; argument?: string }
+  | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt" | "steer"; text: string }
   | { type: "approval"; approval_id: string; approved: boolean; trust?: boolean; cancelled?: boolean }
   | { type: "apply_patch" }

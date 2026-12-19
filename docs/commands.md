@@ -20,6 +20,7 @@ Enter a command on its own line and press **Enter**. You can check `/context` du
 | `/skills` | Lists available skills, their sources and which are active. Use `/skills code-review` to activate one, or include `$code-review` in your prompt. |
 | `/microcompact` | Trims older tool results without calling the model or changing project memory. |
 | `/compact` | Asks the model to summarize the conversation and queues useful project facts for review. You can continue the current task. |
+| `/exit` | Reviews pending suggestions before closing. With an empty queue, asks the model to extract lasting facts first. This can incur provider costs. |
 | `/clear` | Reviews pending and newly extracted suggestions before clearing the conversation. Saved project memory remains available. |
 
 Use `/steer <message>` to redirect an active run. In MicroVM mode, use `/apply` to review sandbox changes before copying them to the local project.
@@ -37,6 +38,8 @@ The meter compares input tokens with the usable input budget after reserving rep
 If the limit is unknown, Cipher shows the token count without a percentage. You can still use both manual compaction commands. If the provider rejects an oversized request, Cipher tries to shorten the input and retry once.
 
 ## Review memory changes
+
+Direct corrections guide the current session. Lasting preferences and recurring verified fixes may produce suggestions. Temporary requests stay in this session, and raw tool output is excluded from memory extraction.
 
 When queued work finishes, Cipher tells you how many suggestions are waiting. Press **Tab** to focus a review, **PgUp/PgDn** to read the preview, **←/→** to choose and **Enter** to confirm. **Esc** cancels a focused memory review and keeps undecided suggestions pending.
 

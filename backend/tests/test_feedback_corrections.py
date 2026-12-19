@@ -82,3 +82,25 @@ class CorrectionTests(SessionCase):
             self.project.memory.propose_lessons(state.history)
             self.assertEqual(self.project.memory.pending_count, iteration)
         self.assertNotIn("raw output", str(self.project.memory._pending))
+
+    async def test_normal_exit_reviews_extracted_facts_and_rejection_does_not_save(self):
+        from test_context_session import MEMORIES
+        self.start(answer("ok"), answer(MEMORIES))
+        await self.send(type="prompt", text="the check here is python -m unittest")
+        await self.session.handle({"type": "command", "name": "exit"})
+        self.assertFalse(any(e["type"] == "exit_ready" for e in self.events))
+        await self.decision("save_memory", approved=False)
+        await self.session._task
+        self.assertTrue(any(e["type"] == "exit_ready" for e in self.events))
+        self.assertFalse((self.root / ".cipher").exists())
+
+    async def test_interrupted_exit_never_writes_a_pending_correction(self):
+        self.start(answer("ok"))
+        await self.send(type="prompt", text="Always validate API responses")
+        await self.session.handle({"type": "command", "name": "exit"})
+        await self.decision("save_memory", cancelled=True)
+        await self.session._task
+        self.assertFalse(any(e["type"] == "exit_ready" for e in self.events))
+        self.assertEqual(self.project.memory.pending_count, 1)
+        await self.session.close()
+        self.assertFalse((self.root / ".cipher").exists())

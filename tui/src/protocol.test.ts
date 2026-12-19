@@ -103,7 +103,7 @@ test("/apply opens patch review without sending a model prompt", () => {
 })
 
 test("context, memory, skills and compaction commands stay out of model prompts", () => {
-  for (const name of ["context", "memory", "skills", "clear", "microcompact", "compact"] as const) {
+  for (const name of ["context", "memory", "skills", "clear", "microcompact", "compact", "exit"] as const) {
     expect(parseSubmission(` /${name} `)).toEqual({ type: "command", name })
   }
   expect(parseSubmission("/memory review")).toEqual({ type: "command", name: "memory", argument: "review" })
