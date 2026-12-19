@@ -18,9 +18,15 @@ Create `.env` from [`.env.example`](.env.example) and set `OPENAI_API_KEY` for t
 - **Tab** moves focus. In an approval prompt, use **←/→** to choose and **Enter** to confirm.
 - `/steer <message>` redirects the active run. **Ctrl+C** copies selected text or exits.
 
+## Verification
+
+Use `/feedback` to see which packages and checks Cipher found. After an edit, `/checks` shows what ran and `/diagnostics` lists the findings. Run `/verify` to check again. Press **Esc** to interrupt verification.
+
+See [workspace settings](docs/commands.md#configure-project-checks) to select commands, [approval controls](docs/commands.md#approve-a-verification-command) to review trust, and [feedback evaluations](docs/feedback-evals.md) to reproduce the test scenarios.
+
 ## Context, memory and skills
 
-See the [command guide](docs/commands.md) for workspace selection, the six context commands, review controls and recovery. Starting in a Git subfolder without `--workspace` lets you choose whether to open that folder or the whole checkout.
+See the [command guide](docs/commands.md) for workspace selection, context commands, review controls and recovery. Starting in a Git subfolder without `--workspace` lets you choose whether to open that folder or the whole checkout.
 
 Use `/context` to inspect usage. Cipher uses the configured provider's model profile when available. For self-hosted models, set the actual loaded window in the shell or Cipher's `.env`. These settings leave 12,000 tokens for input.
 

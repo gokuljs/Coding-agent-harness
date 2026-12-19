@@ -35,6 +35,33 @@ Press **Tab** to focus the preview. Check the command, directory, execution envi
 
 Trust applies to that command and its definitions in this workspace. A changed script needs fresh approval. Cipher stores grants outside the project and identifies them by a short ID. Model requests to run Bash, edit files or apply a sandbox patch still need their own approval.
 
+## Configure project checks
+
+Cipher reads manifests in the selected workspace to find Python, JavaScript, TypeScript, Go and Rust packages. Use `/feedback` to inspect discovery before approving a command. If the project already has a test command, put its executable and arguments in `.cipher/feedback.toml`. This example uses Python's built-in test runner.
+
+```toml
+[feedback]
+discovery = "auto"
+max_repair_attempts = 3
+
+[tests]
+command = ["python", "-m", "unittest", "discover", "-s", "tests"]
+
+[lint]
+automatic = true
+
+[build]
+trigger = "structural_changes"
+```
+
+Each configured command runs in the matching package directory and still needs approval. In a MicroVM it runs in the guest. Use `discovery = "manual"` to select only explicitly configured automatic checks. You can set `enabled = false` in `[lsp]`, `[lint]`, `[tests]` or `[build]` to disable one.
+
+Omit `tests.command` to let Cipher choose tests. The default `strategy = "targeted"` looks for tests related to changed files. Use `"integration"` or `"full"` for a different scope. The default `full_suite = "when_required"` allows a broader run if the mapping is unclear.
+
+Before the first relevant edit, Cipher tries to establish a baseline. A later edit can make a result stale. Denied or unavailable checks and test runs that execute zero tests cannot establish a pass. One correction and its recheck count as one repair attempt. Set the limit from zero to three.
+
+Use **Approve once** for commands that load changing dependencies. Cipher checks direct script and configuration inputs, but cannot predict every file that a command will import or generate.
+
 ## Read the context meter
 
 The meter compares input tokens with the usable input budget after reserving reply space. For example, `~7,200 / 12,000 · 60%` means Cipher estimates that you have used 60% of the input budget. At 60% Cipher trims older tool results. At 80% it summarizes the conversation.
