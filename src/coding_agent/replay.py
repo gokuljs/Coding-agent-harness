@@ -18,7 +18,7 @@ from coding_agent.context.privacy import private_event
 from coding_agent.context.project import PROJECT_TOOLS
 from coding_agent.context.recovery import RecordedOverflow
 from coding_agent.recording import load_recording
-from coding_agent.tools import workspace_tool_definitions
+from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
 _REPLAY_INPUTS = frozenset({"input", "session_close"})
@@ -248,6 +248,12 @@ class _ReplayPreparedTool:
         data = await self.cursor.result("tool_executed", "tool_execute_error")
         result = data.get("result")
         if isinstance(result, str):
+            if "command" in data:
+                facts = data["command"]
+                if isinstance(facts, dict) and set(facts) == {"exit_code", "duration_ms", "timed_out", "truncated"}:
+                    return CommandResult(result, _ProcessOutput(stdout="", **facts))
+                self.cursor.fail("invalid command status")
+                raise asyncio.CancelledError
             return result
         self.cursor.fail("invalid recorded tool result")
         raise asyncio.CancelledError

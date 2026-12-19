@@ -155,6 +155,8 @@ class _ProcessRunner(Protocol):
 
 
 class WorkspaceTools:
+    private_tool_names = frozenset({"bash"})
+
     def __init__(
         self, root: Path, *, process_runner: _ProcessRunner | None = None,
         file_owner: tuple[int, int] | None = None,

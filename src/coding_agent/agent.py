@@ -36,6 +36,7 @@ from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
 from coding_agent.recording import serialize_model_request, serialize_model_response
+from coding_agent.tools import CommandResult
 
 
 class InputLimitExceeded(ValueError):
@@ -527,8 +528,11 @@ class AgentSession:
                 continue
             if reduced is not None and reduced != self._history:
                 self._replace_history(reduced, "recovery")
-            if self._project and any(
-                isinstance(part, ToolCallPart) and part.tool_name in {tool.name for tool in PROJECT_TOOLS}
+            private_names = set(getattr(self._tools, "private_tool_names", ()))
+            if self._project:
+                private_names.update(tool.name for tool in PROJECT_TOOLS)
+            if any(
+                isinstance(part, ToolCallPart) and part.tool_name in private_names
                 for part in response.parts
             ):
                 self._private = True
@@ -704,9 +708,21 @@ class AgentSession:
                         "type": type(error).__name__, "message": str(error),
                     }, tool_call_id=call_id)
                     raise
-                self._record("tool_executed", {"result": result}, tool_call_id=call_id)
+                payload = {"result": str(result)}
+                if isinstance(result, CommandResult):
+                    self._private = True
+                    payload["command"] = {
+                        "exit_code": result.exit_code, "duration_ms": result.duration_ms,
+                        "truncated": result.truncated, "timed_out": result.timed_out,
+                    }
+                self._record("tool_executed", payload, tool_call_id=call_id)
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
+        if isinstance(result, CommandResult):
+            # Report the process outcome. A verification provider interprets it in context.
+            outcome = "failed" if result.timed_out or result.exit_code != 0 else "success"
+            self._emit({"type": "tool", "name": name, "phase": "finished", "text": ""})
+            return self._result(call, str(result), outcome)
         return self._finish_tool(call, result)
 
     async def _request_approval(self, name: str, details: str, *, tool_call_id: str) -> ApprovalDecision:

@@ -129,6 +129,21 @@ class AgentTests(unittest.IsolatedAsyncioTestCase):
             {"type": "approval", "approval_id": approval_id, "approved": approved}
         )
 
+    async def test_command_failure_preserves_exit_status_without_a_tool_exception(self) -> None:
+        from coding_agent.tools import CommandResult, _ProcessOutput
+
+        await self.send("check")
+        await self.request()
+        self.respond(ToolCallPart("bash", {"command": "exit 3"}, tool_call_id="b1"))
+        approval = await self.event("approval_required")
+        await self.approve(approval["approval_id"], True)
+        self.tools.results.put_nowait(CommandResult("Exit code 3", _ProcessOutput("", 3, False, False)))
+        result, = tool_results(await self.request())
+        self.assertEqual((result.outcome, result.content), ("failed", "Exit code 3"))
+        self.assertFalse(any(e["type"] == "error" for e in self.events))
+        self.respond(TextPart("Command failed"))
+        await self.event("status", phase="idle")
+
     async def test_patch_only_applies_after_explicit_approval(self) -> None:
         applied = asyncio.Event()
 

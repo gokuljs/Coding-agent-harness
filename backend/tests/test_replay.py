@@ -94,6 +94,22 @@ class ReplayTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(sentinel, str(trace.mock_calls))
         await replay(events)
 
+    async def test_command_replays_status_without_recording_output(self):
+        await self.session.handle({"type": "prompt", "text": "check"})
+        self.model.responses.put_nowait(ModelResponse(parts=[ToolCallPart(
+            "bash", {"command": "printf secret-canary; exit 3"}, tool_call_id="b1",
+        )]))
+        approval = await self._wait_for("approval_required")
+        await self.session.handle({"type": "approval", "approval_id": approval["approval_id"], "approved": True})
+        self.model.responses.put_nowait(ModelResponse(parts=[TextPart("Failed.")]))
+        await self._wait_for("status", phase="idle")
+        events = await self._events()
+        data = next(e["data"] for e in events if e["kind"] == "tool_executed")
+        self.assertEqual(data["command"]["exit_code"], 3)
+        self.assertNotIn("secret-canary", self.recording.path.read_text())
+        with patch("asyncio.create_subprocess_exec", side_effect=AssertionError):
+            await replay(events)
+
     async def test_denial_replays_without_workspace_and_model(self) -> None:
         await self.session.handle({"type": "prompt", "text": "Edit the fixture. " * 500})
         self._propose_edit()
