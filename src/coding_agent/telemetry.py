@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from time import time_ns
@@ -96,6 +97,7 @@ class _Turn:
     history_start: int | None = None
     last_response_index: int | None = None
     answer: str | None = None
+    usage: Counter[str] = field(default_factory=Counter)
 
 
 class SessionTrace:
@@ -174,6 +176,8 @@ class SessionTrace:
             turn.span.end()
 
     def _finish_turn_span(self, turn: _Turn, outcome: str, error_type: str | None) -> None:
+        # Keep totals separate from the per-call usage that Logfire sums for billing.
+        turn.span.set_attributes(turn.usage)
         messages = turn.messages
         if turn.answer is not None and turn.last_response_index is not None:
             messages = messages[:turn.last_response_index]
@@ -280,6 +284,9 @@ class SessionTrace:
             if kind == "model_response":
                 attributes = trace_payloads.native_response_attributes(data)
                 span.set_attributes(attributes)
+                for key, value in attributes.items():
+                    if key.startswith("gen_ai.usage.") and isinstance(value, int):
+                        self._turn.usage[key.replace("gen_ai.usage.", "gen_ai.aggregated_usage.", 1)] += value
                 self._turn.last_response_index = len(self._turn.messages)
                 output = attributes.get(_OUTPUT_MESSAGES)
                 if isinstance(output, str):
