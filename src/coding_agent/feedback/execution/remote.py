@@ -93,12 +93,23 @@ class RemoteProcesses:
         self.send = send
         self.keys = set()
 
-    async def start(self, key, argv, cwd=None):
+    async def fingerprint(self, argv, cwd, definitions):
+        await self.launch()
+        response = await self.send("/process", dict(
+            action="fingerprint", id="verification", argv=list(argv), cwd=str(cwd), definitions=definitions,
+        ))
+        if response.get("unavailable"):
+            raise FileNotFoundError("The guest checker is unavailable.")
+        return response["digest"]
+
+    async def start(self, key, argv, cwd=None, *, digest=None, definitions=()):
         path = (self.root / (cwd or ".")).relative_to(self.root)
         if ".." in path.parts:
             raise ValueError("Process directory must be inside the guest workspace.")
         await self.launch()
         body = dict(action="start", id=key, argv=list(argv), cwd=str(path))
+        if digest is not None:
+            body.update(digest=digest, definitions=definitions)
         self.keys.add(key)
         start = asyncio.create_task(self.send("/process", body))
         try:

@@ -34,12 +34,13 @@ class VerificationCommand:
         )
 
     @classmethod
-    def local(cls, root: Path, argv: Sequence[str], cwd: Path, definitions: Iterable[Path] = ()):
+    def local(cls, root: Path, argv: Sequence[str], cwd: Path, definitions: Iterable[Path] = (), *,
+              search_path: str | None = None):
         root = root.resolve(strict=True)
         cwd = (root / cwd).resolve(strict=True)
         if not cwd.is_relative_to(root) or not cwd.is_dir() or not argv:
             raise ValueError("Select a verification command inside this workspace.")
-        search = os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
+        search = search_path or os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
         executable = shutil.which(str(cwd / argv[0]) if "/" in argv[0] else argv[0], path=search)
         if not executable:
             raise FileNotFoundError("Verification executable unavailable.")
@@ -57,7 +58,7 @@ class VerificationCommand:
                 break
         paths.add(Path(executable))
         identity = hashlib.sha256()
-        for folder in (root, cwd):
+        for folder in (() if search_path else (root, cwd)):
             info = folder.stat()
             identity.update(f"{info.st_dev}:{info.st_ino}\n".encode())
         for path in sorted(paths):

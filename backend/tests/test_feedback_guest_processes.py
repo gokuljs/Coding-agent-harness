@@ -43,6 +43,39 @@ class GuestProcessTests(unittest.IsolatedAsyncioTestCase):
         self.tools = MicroVMTools(local, "us-east-1", "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher", "1", aws=AWS(), request=bridge)
         self.addAsyncCleanup(self.tools.close)
 
+    async def test_verification_uses_the_guest_and_a_disposable_source_mirror(self):
+        from coding_agent.feedback.engine import FeedbackEngine
+        from coding_agent.feedback.session import VerificationSession
+        engine = FeedbackEngine(self.tools.root, "microvm")
+        grants = []
+
+        async def approve(resolve):
+            grants.append(await resolve())
+            return True
+
+        verify = VerificationSession(engine, approve, self.tools)
+        self.addAsyncCleanup(verify.close)
+        self.assertFalse(self.guest.exists())
+        (self.tools.root / "check.py").write_text("raise AssertionError('host copy ran')")
+        await self.tools.ensure_started()
+        (self.guest / "check.py").write_text("open('guest-only', 'w').close(); print('1 passed in 0.1s')")
+        await engine.refresh()
+        self.assertIn("guest-only", (engine.root / "check.py").read_text())
+        command = (sys.executable, "check.py")
+        self.assertTrue(await verify.authorize(command, engine.root, ()))
+        self.assertEqual(grants[-1].environment, "microvm")
+        self.assertIn(self.tools.image, grants[-1].image_version)
+        result = await verify.execute(command, engine.root)
+        self.assertEqual(result.exit_code, 0)
+        self.assertTrue((self.guest / "guest-only").is_file())
+        self.assertFalse((self.tools.root / "guest-only").exists())
+        self.assertTrue(await verify.authorize(command, engine.root, ()))
+        (self.guest / "check.py").write_text("raise AssertionError('changed')")
+        with self.assertRaises(PermissionError):
+            await verify.execute(command, engine.root)
+        await verify.close()
+        self.assertFalse(engine.root.exists())
+
     async def test_guest_reuses_process_across_calls_and_stops_it_on_close(self):
         command = [sys.executable, "-u", "-c", """
 import sys

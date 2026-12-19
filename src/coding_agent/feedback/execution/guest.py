@@ -5,6 +5,7 @@ import base64
 import concurrent.futures
 import threading
 
+from ..permissions import VerificationCommand
 from .processes import ProcessManager
 
 
@@ -28,14 +29,27 @@ class GuestSession:
         action = body.get("action")
         if not isinstance(key, str) or not 1 <= len(key) <= 512:
             raise ValueError("Invalid process ID.")
-        if action == "start":
+        if action in ("start", "fingerprint"):
             args = body.get("argv")
             cwd = body.get("cwd")
             if (not isinstance(args, list) or not all(isinstance(s, str) for s in args)
                     or not isinstance(cwd, str)):
                 raise ValueError("Invalid process arguments.")
             try:
-                child = await self.manager.start(key, args, self.manager.root / cwd)
+                root = self.manager.root
+                if action == "fingerprint" or "digest" in body:
+                    paths = [root / item for item in body["definitions"]]
+                    if any(not path.resolve().is_relative_to(root) for path in paths):
+                        raise ValueError("Definition outside the guest workspace.")
+                    command = await asyncio.to_thread(
+                        VerificationCommand.local, root, args, root / cwd, paths,
+                        search_path=self.manager._options()["env"]["PATH"],
+                    )
+                    if action == "fingerprint":
+                        return {"digest": command.definition_digest}
+                    if body["digest"] != command.definition_digest:
+                        raise ValueError("Guest command changed before launch.")
+                child = await self.manager.start(key, args, root / cwd)
             except FileNotFoundError:
                 return {"unavailable": True}
             self.children[key] = child
@@ -47,7 +61,9 @@ class GuestSession:
         child = self.children.get(key)
         if child is None:
             raise ValueError("No matching process in this session.")
-        if action == "write" and isinstance(body.get("data"), str):
+        if action == "eof":
+            child.stdin.close()
+        elif action == "write" and isinstance(body.get("data"), str):
             child.stdin.write(base64.b64decode(body["data"], validate=True))
             async with asyncio.timeout(5):
                 await child.stdin.drain()

@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic_ns
 from uuid import uuid4
 
+from ..microvm_workspace import decode_manifest, exportable, path_parts
 from ..tools import _ProcessOutput, _capture
 from .engine import FeedbackEngine
 from .execution.processes import ProcessManager
@@ -17,16 +19,52 @@ from .providers import ProviderSet
 class VerificationSession:
     """The scheduler serializes launches so only one approval can be pending."""
 
-    def __init__(self, engine: FeedbackEngine, approve):
+    def __init__(self, engine: FeedbackEngine, approve, remote=None):
         self.engine = engine
         self.approve = approve
+        self.remote = remote
+        self.mirror = None
+        if remote is not None:
+            self.mirror = TemporaryDirectory(prefix="cipher-source-")
+            engine.root = Path(self.mirror.name).resolve() / "workspace"
+            engine.root.mkdir()
+            engine.refresh = self.refresh
         self.root = engine.root
-        self.manager = ProcessManager(self.root)
-        self.provider = ProviderSet(self.root, self, self.authorize, self.execute)
+        self.manager = remote.processes if remote else ProcessManager(self.root)
+        self.provider = ProviderSet(self.root, self, self.authorize, self.execute, effective_root=self.manager.root)
         self._pending = None
         engine.providers.append(self.provider)
 
+    def _materialize(self, files):
+        # Only source data enters this private directory. No guest executable
+        # or symlink is installed or invoked on the host.
+        import shutil
+
+        entries = decode_manifest([f for f in files if exportable(path_parts(f["path"]))])
+        shutil.rmtree(self.root)
+        self.root.mkdir(mode=0o700)
+        for path, entry in entries.items():
+            if entry.kind == "file":
+                destination = self.root / path
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(entry.data)
+
+    async def refresh(self):
+        await self.remote.ensure_started()
+        snapshot = await self.remote._send("/workspace")
+        await asyncio.to_thread(self._materialize, snapshot["files"])
+
+    def _relative(self, definitions):
+        return [str(path.relative_to(self.root)) for path in definitions]
+
     async def _resolve(self, argv, cwd, definitions):
+        if self.remote:
+            directory = cwd.relative_to(self.root)
+            digest = await self.manager.fingerprint(argv, directory, self._relative(definitions))
+            return VerificationCommand(
+                str(self.remote.root), tuple(argv), str(self.manager.root / directory), "microvm",
+                f"{self.remote.image}@{self.remote.version}", digest,
+            )
         return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions)
 
     async def authorize(self, argv, cwd, definitions):
@@ -48,6 +86,16 @@ class VerificationSession:
             raise PermissionError("Verification requires approval.")
         approved, definitions = self._pending
         self._pending = None
+        if self.remote:
+            # LSP uses guest absolute paths. Short checks use the discovery mirror.
+            if cwd.is_relative_to(self.manager.root):
+                cwd = self.root / cwd.relative_to(self.manager.root)
+            if approved != await self._resolve(argv, cwd, definitions):
+                raise PermissionError("The approved guest command changed before execution.")
+            return await self.manager.start(
+                key, argv, cwd.relative_to(self.root), digest=approved.definition_digest,
+                definitions=self._relative(definitions),
+            )
         if approved != await self._resolve(argv, cwd, definitions):
             raise PermissionError("The approved command changed before execution.")
         return await self.manager.start(key, argv, cwd)
@@ -69,7 +117,10 @@ class VerificationSession:
 
         try:
             async with asyncio.timeout(120):
-                child.stdin.close()
+                if self.remote:
+                    await child.request("eof")
+                else:
+                    child.stdin.close()
                 async with asyncio.TaskGroup() as group:
                     group.create_task(drain(child.stdout, stdout))
                     group.create_task(drain(child.stderr, stderr))
@@ -87,4 +138,7 @@ class VerificationSession:
         try:
             await self.provider.close()
         finally:
-            await self.manager.close()
+            if self.mirror:
+                self.mirror.cleanup()
+            else:
+                await self.manager.close()
