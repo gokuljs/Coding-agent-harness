@@ -58,6 +58,38 @@ class ManualTests(SessionCase):
         await self.send(type="prompt", text="continue")
         self.assertEqual(self.model.request.await_count, 1)
 
+    async def test_interrupt_cancels_queued_baselines_and_automatic_rechecks(self):
+        other = Check("lint", "ruff", self.check.files)
+        calls = []
+
+        async def run(check):
+            calls.append(check)
+            if len(calls) == 1:
+                self.started.set()
+                await asyncio.Event().wait()
+            return CheckResult("passed")
+
+        self.engine.providers = [
+            SimpleNamespace(checks=lambda event, files: [self.check], run=run),
+            SimpleNamespace(checks=lambda event, files: [other], run=run),
+        ]
+        arguments = {"path": "app.py"}
+        task = asyncio.create_task(self.engine.before_tool("edit", arguments))
+        await asyncio.wait_for(self.started.wait(), 1)
+        await self.send(type="cancel_verification")
+        await asyncio.wait_for(task, 1)
+        await self.engine.after_tool("edit", arguments, None, "saved")
+        await self.engine.finish_batch()
+        await self.engine.dispatch("completion_requested")
+        self.assertEqual(calls, [self.check])
+        self.assertEqual(self.engine.state.changed_files, self.check.files)
+        for check in (self.check, other):
+            self.assertEqual(self.engine.state.results[check].status, "cancelled")
+
+        await self.send(type="command", name="verify")
+        self.assertEqual(calls, [self.check, self.check, other])
+        self.assertEqual(self.engine.state.results[other].status, "passed")
+
     async def test_interrupt_baseline_keeps_the_parent_tool_alive(self):
         self.wait = True
         self.engine.providers[0].checks = lambda event, files: [self.check]

@@ -36,6 +36,7 @@ class FeedbackEngine:
         self.notices: deque[str] = deque(maxlen=5)
         self._jobs: dict[Check, asyncio.Task] = {}
         self._baseline_job: asyncio.Task | None = None
+        self._cancelled = False
         # Approvals and the guest runner each handle one request at a time.
         self._slot = asyncio.Lock()
         self.max_repair_attempts = 3
@@ -55,6 +56,7 @@ class FeedbackEngine:
         self.state.runs.clear()
         self.baselines.clear()
         self._declined.clear()
+        self._cancelled = False
         self.batch.clear()
         self._observed = None
         self.notices.clear()
@@ -81,7 +83,7 @@ class FeedbackEngine:
         targets = frozenset([str(Path(arguments["path"]))]) if name in {"write", "edit"} else frozenset()
         for provider in self.providers:
             for check in provider.checks("before_mutation", targets):
-                if check in self.baselines or check.name in self._declined:
+                if self._cancelled or check in self.baselines or check.name in self._declined:
                     continue
                 if self.state.changed_files and (not check.files or check.files & self.state.changed_files):
                     # Never substitute a post-edit result for the original state.
@@ -169,6 +171,7 @@ class FeedbackEngine:
             packages = await asyncio.to_thread(discover, self.root)
             scope = {str(path.relative_to(self.root)) for pkg in packages for path in pkg.manifests}
         self._declined.clear()
+        self._cancelled = False
         return await self.dispatch("completion_requested", scope, force=True)
 
     async def dispatch(
@@ -203,7 +206,9 @@ class FeedbackEngine:
     async def _run(self, provider: Provider, run: Run) -> None:
         started = monotonic_ns()
         try:
-            if run.check.name in self._declined:
+            if self._cancelled:
+                result = CheckResult("cancelled")
+            elif run.check.name in self._declined:
                 result = CheckResult("denied")
             else:
                 async with self._slot:
@@ -250,22 +255,23 @@ class FeedbackEngine:
         return bool(self._failed) and self.repair_attempts >= self.max_repair_attempts
 
     async def cancel(self) -> bool:
+        runs = {job: self.state.runs[check] for check, job in self._jobs.items() if not job.done()}
+        active = list(runs)
         if self._baseline_job is not None:
-            job = self._baseline_job
+            active.append(self._baseline_job)
+        if not active:
+            return False
+        # Stop the whole queue, including baselines and any automatic checks
+        # scheduled by the approved edit. A new prompt or /verify can resume.
+        self._cancelled = True
+        for job in active:
             job.cancel()
-            await asyncio.gather(job, return_exceptions=True)
-            return True
-        jobs = dict(self._jobs)
-        for check, job in jobs.items():
-            if not job.done():
-                self._declined.add(check.name)
-                job.cancel()
-        await asyncio.gather(*jobs.values(), return_exceptions=True)
-        for check, job in jobs.items():
-            if job.cancelled() and self.state.results[check].status == "running":
+        await asyncio.gather(*active, return_exceptions=True)
+        for job, run in runs.items():
+            if job.cancelled():
                 # A queued task might never have entered its coroutine.
-                self.state.finish(self.state.runs[check], CheckResult("cancelled"))
-        return bool(jobs)
+                self.state.finish(run, CheckResult("cancelled"))
+        return True
 
     async def close(self) -> None:
         await self.cancel()
