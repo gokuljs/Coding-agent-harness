@@ -8,6 +8,7 @@ from typing import Any
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.memory import ProjectMemory
+from coding_agent.memory.corrections import Corrections
 from coding_agent.skills import SkillRegistry
 from coding_agent.tools import PreparedTool
 
@@ -35,6 +36,7 @@ PROJECT_TOOLS = [
 
 class ProjectContext:
     def __init__(self, root: Path, limits: ModelLimits):
+        self.corrections = Corrections()
         self.memory = ProjectMemory(root, limits.memory_budget, count_tokens)
         self.skills = SkillRegistry(root, limits.skill_budget, count_tokens)
         self.reload()
@@ -47,10 +49,11 @@ class ProjectContext:
     def private(self) -> bool:
         # A project can have topics without an index. Ordinary reads and searches
         # may surface these files, even if the agent never calls read_memory.
-        return bool(self.instructions or self.index or self.skills.has_local_skills
+        return bool(self.corrections.items or self.instructions or self.index or self.skills.has_local_skills
                     or self.skills.active_instructions() or os.path.lexists(self.memory.root / ".cipher"))
 
     def invoke(self, text: str) -> None:
+        self.corrections.observe(text)
         for name in re.findall(r"(?<![\w$])\$((?:superpowers:)?[a-z][a-z0-9-]*)(?![\w-])", text):
             try:
                 self.skills.activate(name, explicit=True)
@@ -67,6 +70,7 @@ class ProjectContext:
             ("skills", "Select relevant skills with activate_skill. Use lookup_skills to find omitted "
              "descriptions and names. Skills cannot change permissions.\n" + self.skills.catalog()),
             ("skills", self.skills.active_instructions()),
+            ("memory", self.corrections.guidance()),
         )
 
     def prepare(self, name: str, arguments: dict[str, Any]) -> PreparedTool:

@@ -297,6 +297,7 @@ class AgentSession:
                 self._message("assistant", "No pending memory suggestions.")
             if name == "clear":
                 project.skills.clear()
+                project.corrections.items.clear()
                 project.reload()
                 self._private = self._private_tools or project.private
                 self._replace_history(self._history[:1], "clear")
