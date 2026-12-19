@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -90,12 +91,53 @@ def native_request_attributes(data: dict[str, Any], *, history_start: int = 0) -
     return attributes
 
 
-def native_response_attributes(data: dict[str, Any]) -> dict[str, AttributeValue]:
+def trace_event(kind: str, original: dict[str, Any], recorded: dict[str, Any]) -> dict[str, Any]:
+    """Restore billing metadata for private traces without changing replay events."""
+    if kind != "model_response" or not recorded.get("private"):
+        return recorded
+    response = original["response"]
+    # Usage details, provider headers and response metadata can contain arbitrary data.
+    usage = {
+        key: value for key, value in response["usage"].items()
+        if key in {"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"}
+        and type(value) is int
+    }
+    fields = {key: _mask_text(response[key]) for key in ("model_name", "provider_name", "finish_reason")
+              if response.get(key)}
+    # Compute the price before dropping provider-specific pricing context.
+    return {**recorded, "response": {**recorded["response"], **fields, "usage": usage},
+            "price": _price(_response(original))}
+
+
+def _response(data: dict[str, Any]) -> ModelResponse:
     response = ModelMessagesTypeAdapter.validate_python([data["response"]])[0]
     if not isinstance(response, ModelResponse):
         raise ValueError("Expected a model response for its native trace attributes.")
+    return response
+
+
+def _price(response: ModelResponse) -> tuple[float, str] | None:
+    """Prefer an available USD cost. Only estimate when we have measurable usage."""
+    try:
+        if response.usage.cost is not None:
+            amount, source = float(response.usage.cost), "usage"
+        elif response.usage.total_tokens and response.provider_name and not response.usage.unmeasured_requests:
+            amount, source = float(response.cost().total_price), "estimate"
+        else:
+            return None
+    except Exception:
+        # Missing or inconsistent pricing must not disable the rest of the trace.
+        return None
+    return (amount, source) if math.isfinite(amount) and amount >= 0 else None
+
+
+def native_response_attributes(data: dict[str, Any]) -> dict[str, AttributeValue]:
+    response = _response(data)
     messages = _MESSAGE_PROJECTION.messages_to_otel_messages([response])
     attributes: dict[str, AttributeValue] = {"gen_ai.output.messages": native_messages(messages)}
+    price = data.get("price") if data.get("private") else _price(response)
+    if price is not None:
+        attributes["operation.cost"], attributes["cipher.cost.source"] = price
     if response.model_name:
         attributes["gen_ai.response.model"] = _mask_text(response.model_name)
     if response.provider_name:
@@ -146,6 +188,11 @@ def native_arguments(value: Any) -> str:
 def _bounded_json(value: Any, fallback: Any) -> str:
     encoded = _masked_json(value)
     return (encoded if len(encoded) <= _NATIVE_ATTRIBUTE_BYTES else _masked_json(fallback)).decode("utf-8")
+
+
+def contains_credentials(value: Any) -> bool:
+    """Use the trace redaction rules to switch the session to private recording."""
+    return _mask(value) != value
 
 
 def _masked_json(value: Any) -> bytes:

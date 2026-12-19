@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
+import os
+import re
 import secrets
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -16,9 +19,10 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
+from coding_agent.feedback.execution.remote import RemoteProcesses
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, managed_memory, path_parts
-from coding_agent.tools import workspace_tool_definitions
+from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
 _RUNNER_PORT = 8080
@@ -95,9 +99,10 @@ class RemoteTool:
     call_id: str
     approval: str | None
     label: str
+    share_screenshot: bool = False
 
     async def execute(self) -> str:
-        return await self.registry.execute(self.call_id, self.label)
+        return await self.registry.execute(self.call_id, self.label, share_screenshot=self.share_screenshot)
 
 
 @dataclass
@@ -121,6 +126,29 @@ class RemotePatch:
         self.registry.baseline = self.snapshot
 
 
+def _approved_image(root: Path, raw: str):
+    from .feedback.discovery import discover
+
+    profiles = json.loads(raw)
+    if not isinstance(profiles, dict):
+        raise ValueError("Expected a map of approved MicroVM profiles.")
+    languages = {"web" if p.language in {"javascript", "typescript"} else p.language for p in discover(root)}
+    preferred = "cipher-" + next(iter(languages), "base") if len(languages) <= 1 else "cipher-fullstack"
+    name = os.environ.get("CIPHER_MICROVM_PROFILE", preferred)
+    if name not in profiles and "CIPHER_MICROVM_PROFILE" not in os.environ and "cipher-fullstack" in profiles:
+        name = "cipher-fullstack"
+    selected = profiles.get(name)
+    if not isinstance(selected, dict) or name not in {
+        "cipher-base", "cipher-python", "cipher-web", "cipher-go", "cipher-rust", "cipher-fullstack",
+    }:
+        raise ValueError(f"No approved MicroVM profile for {name}.")
+    image, version = selected.get("image"), selected.get("version")
+    if (not isinstance(image, str) or not isinstance(version, str)
+            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version)):
+        raise ValueError("Each approved profile must identify an image and a pinned version.")
+    return name, image, version
+
+
 class MicroVMTools:
     def __init__(
         self, root: Path, region: str, image: str, version: str, *,
@@ -133,7 +161,9 @@ class MicroVMTools:
         self.region = region
         self.image = image
         self.version = version
+        self.profile = None
         self.vm_id: str | None = None
+        self.original_upload: list[dict[str, Any]] = []
         self.baseline: list[dict[str, Any]] = []
         self._aws = aws
         self.activity = activity
@@ -147,6 +177,7 @@ class MicroVMTools:
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._closed = False
         self._launch_token = uuid4().hex
+        self.processes = RemoteProcesses(self.ensure_started, self._send)
 
     @classmethod
     def configured(
@@ -154,13 +185,21 @@ class MicroVMTools:
     ) -> MicroVMTools:
         image = settings.get("CIPHER_MICROVM_IMAGE_ARN", "")
         version = settings.get("CIPHER_MICROVM_IMAGE_VERSION", "")
+        # Project .env files may never grant trust to a profile.
+        profile = None
+        if "CIPHER_MICROVM_PROFILES" in os.environ:
+            profile, image, version = _approved_image(root, os.environ["CIPHER_MICROVM_PROFILES"])
+        elif "CIPHER_MICROVM_PROFILE" in os.environ:
+            raise ValueError("Set CIPHER_MICROVM_PROFILES to the approved image versions.")
         parts = image.split(":", 5)
         if len(parts) != 6 or parts[0] != "arn" or parts[2] != "lambda" or not parts[5].startswith("microvm-image:"):
             raise ValueError("Set CIPHER_MICROVM_IMAGE_ARN to the deployed Lambda MicroVM image ARN.")
         region = settings.get("CIPHER_MICROVM_REGION") or parts[3]
         if not region or region != parts[3] or not version:
             raise ValueError("Set CIPHER_MICROVM_IMAGE_VERSION and use the image's AWS region.")
-        return cls(root, region, image, version, activity=activity)
+        tools = cls(root, region, image, version, activity=activity)
+        tools.profile = profile
+        return tools
 
     def report(self, label: str, text: str) -> None:
         if self.activity is not None:
@@ -211,7 +250,9 @@ class MicroVMTools:
     async def _start(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
-        self.baseline = await asyncio.to_thread(collect_workspace, self.root)
+        self.original_upload = await asyncio.to_thread(collect_workspace, self.root)
+        # /apply advances the local patch baseline, never the original review snapshot.
+        self.baseline = [dict(item) for item in self.original_upload]
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         prefix = f"arn:{self.image.split(':')[1]}:lambda:{self.region}:aws:network-connector:aws-network-connector:"
@@ -236,13 +277,22 @@ class MicroVMTools:
         deadline = monotonic() + 45
         while not self._closed and monotonic() < deadline:
             try:
-                if (await self._send("/health")).get("ready") is True:
+                health = await self._send("/health")
+                if health.get("ready") is True:
                     break
             except RemoteError:
                 pass
             await asyncio.sleep(0.5)
         else:
             raise RemoteError("The MicroVM runner did not become ready.")
+        if self.profile:
+            required = {
+                "cipher-base": [], "cipher-fullstack": ["go", "python", "rust", "web"],
+            }.get(self.profile, [self.profile.removeprefix("cipher-")])
+            layers = health.get("layers")
+            if (health.get("profile") != self.profile or not isinstance(layers, list)
+                    or not all(isinstance(name, str) for name in layers) or sorted(layers) != required):
+                raise RemoteError("The guest does not match the approved profile and capabilities.")
         await self._send("/initialize", {"files": self.baseline})
         self.report("Workspace ready", f"{self.vm_id} · {len(self.baseline)} files")
         if not self._closed:
@@ -257,7 +307,7 @@ class MicroVMTools:
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
 
-    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
+    async def ensure_started(self) -> None:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         if self._launch is None:
@@ -267,14 +317,20 @@ class MicroVMTools:
         except Exception:
             await self.close()
             raise
+
+    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
+        await self.ensure_started()
         call_id = uuid4().hex
         response = await self._send("/prepare", {"call_id": call_id, "name": name, "arguments": arguments})
         approval = response.get("approval")
         if approval is not None and not isinstance(approval, str):
             raise RemoteError("The MicroVM runner returned an invalid approval preview.")
-        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}")
+        share = name == "browser" and arguments.get("share_screenshot") is True
+        if share:
+            approval = "Send the guest screenshot to the configured vision model?\n" + (approval or "")
+        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}", share)
 
-    async def execute(self, call_id: str, label: str) -> str:
+    async def execute(self, call_id: str, label: str, *, share_screenshot: bool = False) -> str:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         seen_start = False
@@ -303,7 +359,25 @@ class MicroVMTools:
                 if status.get("state") == "completed":
                     if not isinstance(status.get("result"), str):
                         raise RemoteError("The MicroVM runner returned an invalid tool result.")
-                    return status["result"]
+                    if share_screenshot and isinstance(status.get("screenshot"), str):
+                        from .feedback.providers.browser import BrowserResult
+                        return BrowserResult(status["result"], base64.b64decode(status["screenshot"], validate=True))
+                    if "exit_code" not in status:
+                        return status["result"]
+                    code = status["exit_code"]
+                    if code is not None and type(code) is not int:
+                        raise RemoteError("The MicroVM runner returned an invalid exit status.")
+                    fields = {"stdout": str, "stderr": str, "timed_out": bool,
+                              "output_truncated": bool, "duration_ms": int}
+                    if any(type(status.get(key)) is not kind for key, kind in fields.items()):
+                        raise RemoteError("The MicroVM runner returned invalid command details.")
+                    changes = status.get("changes", [])
+                    if not isinstance(changes, list) or not all(isinstance(c, dict) for c in changes):
+                        raise RemoteError("The MicroVM runner returned invalid file changes.")
+                    return CommandResult(status["result"], _ProcessOutput(
+                        status["stdout"], code, status["output_truncated"], status["timed_out"],
+                        status["stderr"], status["duration_ms"],
+                    ), changes)
                 if status.get("state") == "failed":
                     error = status.get("error")
                     raise RemoteError(error if isinstance(error, str) else "The MicroVM tool failed.")
@@ -371,6 +445,7 @@ class MicroVMTools:
             with suppress(Exception):
                 await asyncio.shield(self._launch)
         if self.vm_id is not None:
+            await self.processes.close()
             self.report("Sandbox termination requested", self.vm_id)
             await self._aws_call("terminate_microvm", microvmIdentifier=self.vm_id)
             if self.activity is not None:

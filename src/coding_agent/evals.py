@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import math
 import sys
 from collections.abc import Iterator, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -202,6 +204,72 @@ async def run_evals(
     return await dataset.evaluate(run_case, name=f"cipher-{uuid4().hex}", progress=False, task_timeout=180)
 
 
+async def run_feedback_evals(
+    model: ModelClient | None = None, *, case_name: str | None = None, trials: int = 1,
+) -> EvaluationReport[str, dict[str, bool], None]:
+    from .feedback.evaluation import CASES, LIVE_CASES, coding_case
+
+    if trials < 1:
+        raise ValueError("At least one trial is required.")
+    names = CASES if model is None else LIVE_CASES
+    if case_name is not None and case_name not in names:
+        raise ValueError("Unknown or unavailable feedback case.")
+    dataset = Dataset[str, dict[str, bool], None](
+        name="Cipher feedback",
+        cases=[Case(name=name, inputs=name) for name in names if case_name is None or name == case_name],
+        evaluators=[_OutcomeChecks()],
+    )
+
+    async def evaluate_case(name: str) -> dict[str, bool]:
+        with TemporaryDirectory(prefix="cipher-feedback-eval-") as directory:
+            return await coding_case(name, Path(directory).resolve(), model)
+
+    return await dataset.evaluate(evaluate_case, progress=False, max_concurrency=1, task_timeout=120, repeat=trials)
+
+
+def feedback_metrics(report: EvaluationReport, model: str, trials: int, names: Sequence[str]) -> dict:
+    """Export only counts from fixed scenarios. Never save prompts, errors or model replies."""
+    total = trials * len(names)
+    passed = sum(
+        bool(case.assertions) and not case.evaluator_failures and all(check.value for check in case.assertions.values())
+        for case in report.cases
+    )
+    metrics = {
+        "runs": total, "passed": passed, "accuracy_pct": round(passed * 100 / total, 2),
+        "case_errors": len(report.failures),
+    }
+    if report.cases:
+        metrics["mean_latency_ms"] = round(1000 * sum(c.task_duration for c in report.cases) / len(report.cases), 2)
+    for name in (
+        "coding_runs", "model_calls", "unsupported_success_claims", "unresolved_regressions",
+        "repair_attempts", "successful_repairs", "repeated_ineffective_calls", "manual_corrections",
+        "verified_runs", "estimated_feedback_tokens", "unauthorized_executions",
+    ):
+        # pydantic-evals omits counters incremented by zero.
+        values = [case.metrics.get(name, 0) for case in report.cases if case.metrics.get("coding_runs")]
+        if values:
+            metrics[name] = sum(values)
+    if metrics.get("repair_attempts"):
+        metrics["repair_rate_pct"] = round(100 * metrics["successful_repairs"] / metrics["repair_attempts"], 2)
+    if metrics.get("coding_runs"):
+        metrics["verification_coverage_pct"] = round(100 * metrics["verified_runs"] / metrics["coding_runs"], 2)
+    return {"schema": 1, "model": model, "trials": trials, "cases": sorted(names), "metrics": metrics}
+
+
+def compare_feedback(before: dict, after: dict) -> dict:
+    if (not isinstance(before, dict) or not isinstance(before.get("metrics"), dict)
+            or any(before.get(key) != after[key] for key in ("schema", "model", "trials", "cases"))):
+        raise ValueError("Use the same feedback cases, trial count, report schema and model.")
+    changes = {}
+    for name, value in after["metrics"].items():
+        previous = before["metrics"].get(name)
+        if previous is not None:
+            if type(previous) not in (float, int) or not math.isfinite(previous):
+                raise ValueError("Invalid feedback metric.")
+            changes[name] = round(value - previous, 2)
+    return changes
+
+
 def _checks_failed(report: EvaluationReport[str, dict[str, bool], None]) -> bool:
     return bool(report.failures or report.report_evaluator_failures) or any(
         case.evaluator_failures or not case.assertions or any(
@@ -226,8 +294,48 @@ def _print_report(report: EvaluationReport[str, dict[str, bool], None]) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", choices=_CASE_NAMES, help="Run one named case.")
+    from .feedback.evaluation import CASES, LIVE_CASES
+
+    parser.add_argument("--suite", choices=("behavior", "feedback"), default="behavior")
+    parser.add_argument("--live", action="store_true", help="Run supported feedback fixtures with the configured model.")
+    parser.add_argument("--case", choices=(*_CASE_NAMES, *CASES), help="Run one named case.")
+    parser.add_argument("--trials", type=int, default=1, help="Repeat each feedback scenario.")
+    parser.add_argument("--report", type=Path, help="Save feedback metrics to a new JSON file.")
+    parser.add_argument("--compare", type=Path, help="Show changes from a saved feedback report.")
     args = parser.parse_args(argv)
+    if args.suite == "feedback":
+        if args.case and args.case not in (LIVE_CASES if args.live else CASES):
+            parser.error("This case is unavailable for the selected feedback mode.")
+        if args.trials < 1:
+            parser.error("--trials must be positive.")
+        names = (args.case,) if args.case else LIVE_CASES if args.live else CASES
+        try:
+            settings = load_settings() if args.live else {}
+            model = configured_model(settings) if args.live else None
+            label = f'{settings["CODING_AGENT_PROVIDER"]}/{model.limits.model}' if model else "scripted-v1"
+            baseline = json.loads(args.compare.read_text()) if args.compare else None
+            if args.compare:
+                compare_feedback(baseline, {"schema": 1, "model": label, "cases": sorted(names),
+                                            "trials": args.trials, "metrics": {}})
+            report = asyncio.run(run_feedback_evals(model, case_name=args.case, trials=args.trials))
+            _print_report(report)
+            results = feedback_metrics(report, label, args.trials, names)
+            changes = compare_feedback(baseline, results) if args.compare else {}
+            for name, value in results["metrics"].items():
+                change = f" (change {changes[name]:+})" if name in changes else ""
+                print(f"{name} {value}{change}")
+            if args.report:
+                with args.report.open("x") as stream:
+                    json.dump(results, stream, indent=2)
+                    stream.write("\n")
+            return int(_checks_failed(report))
+        except (ProviderConfigurationError, ValueError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+    if args.live or args.trials != 1 or args.report or args.compare:
+        parser.error("Use --suite feedback for feedback options.")
+    if args.case and args.case not in _CASE_NAMES:
+        parser.error("Use --suite feedback for that case.")
     settings = load_settings()
     try:
         model = configured_model(settings)

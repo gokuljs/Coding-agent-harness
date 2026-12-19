@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from time import time_ns
@@ -12,6 +13,7 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 
 from coding_agent import trace_payloads
+from coding_agent.context.privacy import PRIVATE
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -26,7 +28,11 @@ _REQUEST_MODEL = "gen_ai.request.model"
 _INPUT_MESSAGES = "gen_ai.input.messages"
 _OUTPUT_MESSAGES = "gen_ai.output.messages"
 _TOOL_CALL_ID = "gen_ai.tool.call.id"
-_TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash"})
+_TOOL_NAMES = frozenset({
+    "read", "grep", "glob", "write", "edit", "bash", "command_output", "service", "terminal",
+    "browser", "verify_http", "code_intelligence", "codebase_search", "codebase_status",
+    "lookup_skills", "activate_skill", "skill_resource", "read_memory",
+})
 _OUTCOMES = frozenset({"approved", "completed", "denied", "failed", "interrupted", "steered", "success"})
 
 _START = {
@@ -96,6 +102,27 @@ class _Turn:
     history_start: int | None = None
     last_response_index: int | None = None
     answer: str | None = None
+    usage: Counter[str] = field(default_factory=Counter)
+    private: bool = False
+    model_calls: int = 0
+    tools: Counter[str] = field(default_factory=Counter)
+    checks: Counter[str] = field(default_factory=Counter)
+    repairs: int = 0
+    verification: str | None = None
+    shared_text: dict[str, str] = field(default_factory=dict)
+
+    def summary(self, outcome: str, error_type: str | None) -> str:
+        parts = [outcome.capitalize()]
+        if error_type and error_type.isidentifier():
+            parts.append(error_type)
+        parts.append(f"{self.model_calls} model call" + ("" if self.model_calls == 1 else "s"))
+        parts.extend(f"{action} ×{count}" for action, count in self.tools.items())
+        parts.extend(f"{check} ×{count}" for check, count in self.checks.items())
+        if self.repairs:
+            parts.append(f"{self.repairs} repair attempt" + ("" if self.repairs == 1 else "s"))
+        if self.verification:
+            parts.append(f"Verification {self.verification}")
+        return " · ".join(parts)
 
 
 class SessionTrace:
@@ -106,8 +133,11 @@ class SessionTrace:
         payload_chunks: Callable[[dict[str, Any]], Sequence[str]] | None = None,
         session_envelope: bool = True,
         requested_model: str | None = None,
+        tracer: trace.Tracer | None = None,
+        share_messages: bool = False,
     ) -> None:
-        self._tracer = trace.get_tracer("cipher")
+        self.share_messages = share_messages
+        self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
         self._session_id = session_id
         self._payload_chunks = payload_chunks
         self._session_envelope = session_envelope
@@ -160,7 +190,7 @@ class SessionTrace:
         context = Context() if self._root is not None else None
         links = [trace.Link(self._root.get_span_context())] if self._root is not None else None
         span = self._tracer.start_span("invoke_agent Cipher", context=context, attributes=attributes, links=links)
-        self._turn = _Turn(span, [self._text_message("user", prompt)])
+        self._turn = _Turn(span, [self._text_message("user", prompt)], private=prompt == PRIVATE)
 
     def finish_turn(self, outcome: str, error_type: str | None = None) -> None:
         turn = self._turn
@@ -174,14 +204,30 @@ class SessionTrace:
             turn.span.end()
 
     def _finish_turn_span(self, turn: _Turn, outcome: str, error_type: str | None) -> None:
+        # Keep totals separate from the per-call usage that Logfire sums for billing.
+        turn.span.set_attributes(turn.usage)
+        if turn.checks or turn.verification:
+            turn.span.set_attribute("cipher.repairs", turn.repairs)
+        if turn.verification:
+            turn.span.set_attribute("cipher.verification", turn.verification)
         messages = turn.messages
-        if turn.answer is not None and turn.last_response_index is not None:
+        answer = turn.answer
+        if turn.private:
+            # A workspace can become private midway through a turn. Rebuild both
+            # fields from known activity instead of quoting earlier message parts.
+            prompt = turn.shared_text.get("user") or f"Private request · Turn {self._turn_number}"
+            messages = [self._text_message("user", prompt)]
+            activity = turn.summary(outcome, error_type)
+            answer = turn.shared_text.get("assistant") or activity
+            turn.span.set_attribute("cipher.private", True)
+            turn.span.set_attribute("cipher.activity", activity)
+        elif answer is not None and turn.last_response_index is not None:
             messages = messages[:turn.last_response_index]
         turn.span.set_attribute(_INPUT_MESSAGES, trace_payloads.native_messages(messages))
-        if turn.answer is not None:
+        if answer is not None:
             turn.span.set_attribute(
                 _OUTPUT_MESSAGES,
-                trace_payloads.native_messages([self._text_message("assistant", turn.answer)]),
+                trace_payloads.native_messages([self._text_message("assistant", answer)]),
             )
         turn.span.set_attribute("cipher.end_sequence", self._end_sequence)
         self._set_outcome(turn.span, outcome)
@@ -202,10 +248,28 @@ class SessionTrace:
         kind = event["kind"]
         data = event["data"]
         self._end_sequence = event["sequence"]
+        if self._turn and data.get("private"):
+            self._turn.private = True
         if kind in _START:
             self._start_step(event, tool_call_id)
         elif kind in _END:
             self._end_step(event, tool_call_id)
+        elif kind == "check_result":
+            # The scheduler reports completed checks, including time spent
+            # waiting for approval. Backdate the span to the measured start.
+            start = event["time_ns"] - data["duration_ms"] * 1_000_000
+            span = self._span("Cipher verification check", {**event, "time_ns": start}, self._parent())
+            span.set_attributes({f"cipher.check.{key}": value for key, value in data.items()})
+            if data["status"] == "failed":
+                span.set_status(trace.StatusCode.ERROR)
+            span.end(end_time=event["time_ns"])
+            if self._turn and not data["baseline"]:
+                self._turn.checks[f"{data['name']} {data['status']}"] += 1
+                self._turn.repairs = data["repairs"]
+        elif self._turn and kind in ("verification", "verification_stop"):
+            self._turn.verification = "blocked" if kind == "verification_stop" else data["action"]
+        elif self._turn and kind == "turn_text":
+            self._turn.shared_text = data
         elif kind == "approval_decision":
             span = self._span("Cipher approval decision", event, self._tool_parent())
             decision = data.get("decision")
@@ -236,6 +300,7 @@ class SessionTrace:
 
         if self._turn is not None:
             if kind == "model_request":
+                self._turn.model_calls += 1
                 span_name = f"chat {self._requested_model}" if self._requested_model else "chat"
                 span_kind = trace.SpanKind.CLIENT
                 parent = self._turn.span
@@ -280,6 +345,9 @@ class SessionTrace:
             if kind == "model_response":
                 attributes = trace_payloads.native_response_attributes(data)
                 span.set_attributes(attributes)
+                for key, value in attributes.items():
+                    if key.startswith("gen_ai.usage.") and isinstance(value, int):
+                        self._turn.usage[key.replace("gen_ai.usage.", "gen_ai.aggregated_usage.", 1)] += value
                 self._turn.last_response_index = len(self._turn.messages)
                 output = attributes.get(_OUTPUT_MESSAGES)
                 if isinstance(output, str):
@@ -293,6 +361,8 @@ class SessionTrace:
                 span.set_attribute("gen_ai.tool.call.result", trace_payloads.native_arguments(data["result"]))
             elif kind == "tool_outcome":
                 self._tool_arguments = None
+                name = data["name"] if data["name"] in _TOOL_NAMES else "other"
+                self._turn.tools[f"{name} {self._outcome_from(data, default)}"] += 1
                 if tool_call_id:
                     self._turn.messages.append({
                         "role": "tool",

@@ -3,7 +3,7 @@ import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
 import { contextDetails, contextMeter } from "./context"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
 const phaseLabels: Record<Phase, string> = {
@@ -52,12 +52,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const connection = useRef<WorkerConnection>(null)
   const awaitingContext = useRef(false)
   const reviewActionSent = useRef<string | null>(null)
-  const pressedChoice = useRef<boolean | null>(null)
+  const pressedChoice = useRef<boolean | "trust" | null>(null)
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
   const [status, setStatus] = useState("Starting worker")
   const [context, setContext] = useState<ContextUsage | null>(null)
+  const [verification, setVerification] = useState<Verification | null>(null)
   const [pending, setPending] = useState(0)
   const [exitChoice, setExitChoice] = useState<number | null>(null)
   const choosingExit = exitChoice !== null
@@ -65,12 +66,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
   const memory = memoryReview(approval?.name)
-  const [approvalChoice, setApprovalChoice] = useState(false)
+  const checking = verification?.status === "running" && !approval && connected
+  const [approvalChoice, setApprovalChoice] = useState<boolean | "trust">(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
 
   const reviewSpace = height - (width < 80 ? 10 : 9) - (context ? 1 : 0)
-  const reviewRows = Math.max(1, Math.min(10, reviewSpace))
+  const reviewRows = Math.max(1, Math.min(10, reviewSpace - (verification ? 1 : 0)))
   const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
   const activeFocus = surfaces.includes(focus) ? focus : "composer"
 
@@ -88,6 +90,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "verification":
+          setVerification(event)
+          break
         case "memory_pending":
           setPending(event.count)
           if (!event.count) setExitChoice(null)
@@ -97,6 +102,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "cleared":
           setEntries([])
+          setVerification(null)
           setPending(0)
           setExitChoice(null)
           setFocus("composer")
@@ -109,7 +115,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
           break
         case "message":
-          if (event.role === "user") addEntry("You", event.text, colors.accent)
+          if (event.role === "user") {
+            setVerification(null)
+            addEntry("You", event.text, colors.accent)
+          }
           else addEntry("Agent", event.text, colors.text)
           break
         case "status":
@@ -245,12 +254,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
   }
 
-  function decide(approved: boolean, cancelled = false) {
+  function decide(choice: boolean | "trust", cancelled = false) {
+    const approved = !!choice
     const worker = connection.current
     if (!approval || !worker || reviewActionSent.current === approval.approval_id) return
     const id = approval.approval_id
     markReviewAction(id, memory ? "Sending decision…" : approved ? "Sending approval…" : "Sending denial…")
-    void worker.send({ type: "approval", approval_id: id, approved, ...(cancelled && { cancelled }) }).catch((error: unknown) => {
+    void worker.send({ type: "approval", approval_id: id, approved, ...(choice === "trust" && { trust: true }), ...(cancelled && { cancelled }) }).catch((error: unknown) => {
       undoReviewAction(id)
       addEntry("Approval could not be sent", errorText(error), colors.error)
     })
@@ -284,6 +294,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       }
       return
     }
+    if (checking && (key.name === "escape" || key.name === "f3")) {
+      key.preventDefault()
+      void connection.current?.send({ type: "cancel_verification" }).catch((error: unknown) => {
+        addEntry("Could not cancel checks", errorText(error), colors.error)
+      })
+      return
+    }
     if (key.name === "pageup" || key.name === "pagedown") {
       key.preventDefault()
       const scrollbox = activeFocus === "review" ? preview.current : transcript.current
@@ -303,8 +320,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       return
     }
     if (reviewFeedback) return
-    if (key.name === "left") setApprovalChoice(false)
-    if (key.name === "right") setApprovalChoice(true)
+    if (key.name === "left") setApprovalChoice(approvalChoice === "trust")
+    if (key.name === "right") {
+      setApprovalChoice(approval?.name === "verification" && approvalChoice ? "trust" : true)
+    }
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
@@ -327,7 +346,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
             ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
             : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
-  function reviewButton(approved: boolean) {
+  function reviewButton(approved: boolean | "trust") {
     const selected = reviewFocused && approvalChoice === approved
     const yes = memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once")
     return (
@@ -347,7 +366,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved ? yes : memory?.no ?? "Deny"}
+        {selected ? "▸ " : "  "}{approved === "trust" ? "Trust command" : approved ? yes : memory?.no ?? "Deny"}
       </text>
     )
   }
@@ -418,8 +437,17 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
             : <box flexDirection="row" gap={2}>
                 {reviewButton(false)}
                 {reviewButton(true)}
+                {approval.name === "verification" && reviewButton("trust")}
               </box>}
         </box>
+      )}
+      {verification && (
+        <text paddingX={1} fg={verification.status === "failed" ? colors.error : colors.muted} truncate flexShrink={0}>
+          {width >= 72 ? "Verification · " : ""}{visibleText(verification.name)} {visibleText(verification.status)}
+          {verification.status !== "running" && ` · ${verification.duration_ms}ms`}
+          {verification.existing > 0 && ` · ${verification.existing} existing`}
+          {verification.repairs > 0 && ` · ${verification.repairs} repair${verification.repairs === 1 ? "" : "s"}`}
+        </text>
       )}
       {context && (
         <text paddingX={1} fg={colors.accent} truncate flexShrink={0}>
@@ -442,7 +470,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           textColor={colors.text}
           placeholderColor={colors.muted}
           placeholder={connected
-            ? width >= composerHint.length + 2 ? composerHint : "Message cipher · /context /memory /skills"
+            ? width >= composerHint.length + 2 ? composerHint
+              : width >= 50 ? "Message cipher · /verify /feedback /checks"
+                : "Message cipher · /feedback /checks"
             : "Waiting for the worker"}
           onSubmit={submit}
           keyBindings={[
@@ -454,7 +484,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         />
       </box>
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
-        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : footer}
+        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : checking ? "Esc stop checks · Tab focus · Enter send" : footer}
       </text>
     </box>
   )

@@ -24,8 +24,13 @@ from pathlib import Path, PurePosixPath
 from time import monotonic_ns
 from typing import Any
 
-from coding_agent.tools import MAX_OUTPUT_BYTES, MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
-from coding_agent.tools import _ProcessOutput, _kill_group
+from coding_agent.feedback.execution.guest import GuestSession
+from coding_agent.microvm_image import health
+from coding_agent.feedback.execution.processes import ProcessManager, guest_environment
+from coding_agent.feedback.providers.browser import BrowserResult
+from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
+from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
+from coding_agent.tools import _ProcessOutput, _capture, _kill_group
 
 MAX_REQUEST_BYTES = 80 * 1024 * 1024
 MAX_WORKSPACE_BYTES = 48 * 1024 * 1024
@@ -34,7 +39,10 @@ MAX_CALLS = 512
 MAX_CHANGES = 512
 CALL_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
 PROTECTED_NAMES = {".git", ".env"}
-GENERATED_NAMES = {"node_modules", ".venv", "__pycache__"}
+GENERATED_NAMES = {
+    "node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
+    "target", "test-results", "playwright-report",
+}
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
 
@@ -258,6 +266,7 @@ class Runner:
         self.included: set[str] = set()
         self.calls: dict[str, Call] = {}
         self.active: Call | None = None
+        self.session: GuestSession | None = None
 
     def _authorize(self, token: str) -> None:
         if self.token is None or not hmac.compare_digest(token, self.token):
@@ -269,11 +278,25 @@ class Runner:
                 files = _upload_files(body.get("files"))
                 _seed_workspace(self.root, files, self.owner)
                 self.included = {str(part) for file in files for part in _path_chain(file.path)}
-                self.tools = WorkspaceTools(self.root, process_runner=self._guest_process, file_owner=self.owner)
+                self.session = GuestSession(self.root, self.account)
+                self.tools = WorkspaceTools(
+                    self.root, process_runner=self._guest_process, file_owner=self.owner,
+                    runtime=RuntimeTools(ProcessManager(self.root, account=self.account), guest=True),
+                )
                 self.token = token
             else:
                 self._authorize(token)
             return {"ready": True}
+
+    def process(self, token: str, body: dict[str, Any]):
+        self._authorize(token)
+        assert self.session is not None
+        try:
+            return self.session.run(self.session.process(body))
+        except ValueError as error:
+            raise RequestError(400, str(error)) from None
+        except OSError:
+            raise RequestError(409, "Guest process unavailable.") from None
 
     def workspace(self, token: str) -> dict[str, list[dict[str, Any]]]:
         with self.lock:
@@ -341,13 +364,16 @@ class Runner:
 
     def _execute(self, call: Call) -> None:
         started_at = monotonic_ns()
-        mutates = call.name in {"bash", "edit", "write"}
+        mutates = call.name in {"bash", "edit", "write"} or call.name in RUNTIME_TOOLS
         before = None
         outcome: dict[str, Any]
         try:
             if mutates:
                 before = _snapshot(self.root, self.included)
-            outcome = {"state": "completed", "result": asyncio.run(self._invoke(call))}
+            result = self.session.run(self._invoke(call))
+            outcome = {"state": "completed", "result": result}
+            if isinstance(result, BrowserResult) and call.arguments.get("share_screenshot") is True:
+                outcome["screenshot"] = base64.b64encode(result.png).decode()
         except asyncio.CancelledError:
             outcome = {"state": "failed", "error": "The tool call was cancelled."}
         except (WorkspaceToolError, RequestError) as error:
@@ -385,7 +411,7 @@ class Runner:
         environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
         credentials = {}
         if self.account:
-            environment.update(HOME=self.account.pw_dir, USER=self.account.pw_name, LOGNAME=self.account.pw_name)
+            environment = guest_environment(self.account.pw_dir, self.account.pw_name)
             credentials = {"user": self.account.pw_uid, "group": self.account.pw_gid, "extra_groups": []}
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
             *argv, cwd=cwd, env=environment, stdin=asyncio.subprocess.DEVNULL,
@@ -408,15 +434,13 @@ class Runner:
                 call.status["started"] = True
 
         assert process.stdout is not None and process.stderr is not None
-        output, errors = bytearray(), bytearray()
+        output, errors, log = bytearray(), bytearray(), bytearray()
         truncated = False
 
         async def read(stream: asyncio.StreamReader, buffer: bytearray) -> None:
             nonlocal truncated
             while chunk := await stream.read(8192):
-                remaining = MAX_OUTPUT_BYTES - len(buffer)
-                buffer.extend(chunk[:remaining])
-                if len(chunk) > remaining:
+                if _capture(buffer, chunk, prefix_only=stop_on_limit, log=log):
                     truncated = True
                     if stop_on_limit:
                         _kill_group(process.pid)
@@ -441,7 +465,8 @@ class Runner:
                         stdout=stdout, stderr=stderr, exit_code=process.returncode,
                         timed_out=timed_out, output_truncated=truncated,
                     )
-        return _ProcessOutput(stdout + stderr, process.returncode or 0, truncated, timed_out)
+        return _ProcessOutput(stdout, process.returncode, truncated, timed_out, stderr,
+                              log=log.decode("utf-8", "replace") if truncated else "")
 
 
 def _path_chain(path: str) -> tuple[PurePosixPath, ...]:
@@ -453,6 +478,13 @@ class RunnerServer(ThreadingHTTPServer):
     def __init__(self, address: tuple[str, int], root: Path, account: pwd.struct_passwd | None = None):
         self.runner = Runner(root, account)
         super().__init__(address, RunnerHandler)
+
+    def server_close(self):
+        if self.runner.session:
+            if self.runner.tools:
+                self.runner.session.run(self.runner.tools.runtime.close())
+            self.runner.session.close()
+        super().server_close()
 
 
 class RunnerHandler(BaseHTTPRequestHandler):
@@ -507,7 +539,7 @@ class RunnerHandler(BaseHTTPRequestHandler):
 
     def _route(self) -> Any:
         if self.command == "GET" and self.path == "/health":
-            return {"ready": True}
+            return health()
         token = self._token()
         runner = self.server.runner
         if self.command == "GET":
@@ -515,13 +547,15 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 return runner.workspace(token)
             if self.path.startswith("/calls/"):
                 return runner.status(token, self._identifier(self.path.removeprefix("/calls/")))
-        elif self.command == "POST" and self.path in {"/initialize", "/prepare", "/execute", "/cancel"}:
+        elif self.command == "POST" and self.path in {"/initialize", "/prepare", "/execute", "/cancel", "/process"}:
             with runner.lock:
                 if self.path != "/initialize" or runner.token is not None:
                     runner._authorize(token)
             body = self._body()
             if self.path == "/initialize":
                 return runner.initialize(token, body)
+            if self.path == "/process":
+                return runner.process(token, body)
             identifier = self._identifier(body.get("call_id"))
             if self.path == "/prepare":
                 return runner.prepare(token, identifier, body)

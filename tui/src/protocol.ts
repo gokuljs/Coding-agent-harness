@@ -1,10 +1,11 @@
-export const commands = ["context", "memory", "skills", "microcompact", "compact", "clear"] as const
+export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
-  | { type: "command"; name: typeof commands[number] | "exit"; argument?: string }
+  | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt" | "steer"; text: string }
-  | { type: "approval"; approval_id: string; approved: boolean; cancelled?: boolean }
+  | { type: "approval"; approval_id: string; approved: boolean; trust?: boolean; cancelled?: boolean }
   | { type: "apply_patch" }
+  | { type: "cancel_verification" }
 
 export type ExecutionMode = "local" | "microvm"
 
@@ -42,7 +43,17 @@ export type ContextUsage = {
   breakdown: Record<string, number>
 }
 
+export type Verification = {
+  type: "verification"
+  name: string
+  status: string
+  duration_ms: number
+  existing: number
+  repairs: number
+}
+
 export type WorkerEvent =
+  | Verification
   | ContextUsage
   | { type: "cleared" }
   | { type: "memory_pending"; count: number }
@@ -84,6 +95,14 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "verification":
+      if (count(data.duration_ms) && count(data.existing) && count(data.repairs)) {
+        return {
+          type: data.type, name: string("name").slice(0, 32), status: string("status").slice(0, 16),
+          duration_ms: data.duration_ms, existing: data.existing, repairs: data.repairs,
+        }
+      }
+      break
     case "memory_pending":
       if (count(data.count)) return { type: data.type, count: data.count }
       break
@@ -167,12 +186,19 @@ function boundText(text: string, limit: number, suffix: string): string {
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
+  if (draft === "/verify cancel") return { type: "cancel_verification" }
   if (draft === "/apply") return { type: "apply_patch" }
   if (draft.startsWith("/")) {
     const [verb, argument, extra] = draft.slice(1).split(/\s+/u, 3)
     const name = commands.find((command) => command === verb)
     if (name) {
       if (!argument) return { type: "command", name }
+      if (name === "trust") {
+        if (!/^\/trust\s+revoke\s+[0-9a-f]{12}$/u.test(draft)) {
+          throw new Error("Use /trust or /trust revoke <id>.")
+        }
+        return { type: "command", name, argument: `revoke ${extra}` }
+      }
       if (name === "skills" && !extra) return { type: "command", name, argument }
       if (name === "memory" && argument === "review" && !extra) return { type: "command", name, argument }
       if (name === "skills") throw new Error("Use /skills or /skills followed by one skill name.")

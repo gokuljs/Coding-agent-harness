@@ -17,8 +17,9 @@ from coding_agent.agent import AgentSession
 from coding_agent.context.privacy import private_event
 from coding_agent.context.project import PROJECT_TOOLS
 from coding_agent.context.recovery import RecordedOverflow
+from coding_agent.feedback.verification import Verdict
 from coding_agent.recording import load_recording
-from coding_agent.tools import workspace_tool_definitions
+from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
 _REPLAY_INPUTS = frozenset({"input", "session_close"})
@@ -195,6 +196,11 @@ class _Cursor:
             message["approval_id"] = self.approval_ids.get(recorded_id, recorded_id)
         return message
 
+    async def wait_for_inputs(self) -> None:
+        # Summaries and private verification approvals may pause for steering.
+        while not self.failure and self.next and self.next["kind"] in _REPLAY_INPUTS:
+            await self.changed.wait()
+
     async def result(self, success: str, failure: str) -> dict[str, Any]:
         while not self.failure:
             event = self.next
@@ -248,6 +254,15 @@ class _ReplayPreparedTool:
         data = await self.cursor.result("tool_executed", "tool_execute_error")
         result = data.get("result")
         if isinstance(result, str):
+            if "command" in data:
+                facts = data["command"]
+                if (isinstance(facts, dict) and set(facts) == {"exit_code", "duration_ms", "timed_out", "truncated"}
+                        and (facts["exit_code"] is None or type(facts["exit_code"]) is int)
+                        and type(facts["duration_ms"]) is int and facts["duration_ms"] >= 0
+                        and type(facts["timed_out"]) is bool and type(facts["truncated"]) is bool):
+                    return CommandResult(result, _ProcessOutput(stdout="", **facts))
+                self.cursor.fail("invalid command status")
+                raise asyncio.CancelledError
             return result
         self.cursor.fail("invalid recorded tool result")
         raise asyncio.CancelledError
@@ -273,17 +288,35 @@ async def replay(events: list[dict[str, Any]]) -> None:
     definitions = workspace_tool_definitions()
     first = next((e["data"] for e in events if e["kind"] == "model_request"), {})
     names = {t.get("name") for t in first.get("tools", [])}
+    definitions = [tool for tool in definitions if tool.name in names]
     if "codebase_status" in names:
         from coding_agent.socraticode import definitions as search_definitions
 
         definitions.extend(tool for tool in search_definitions() if tool.name in names)
+    if "code_intelligence" in names:
+        from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
+        definitions.append(LANGUAGE_TOOL)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     class ReplaySession(AgentSession):
+        def _repair_stop(self) -> bool:
+            return bool(cursor.next and cursor.next["kind"] == "verification_stop")
+
+        async def _verify_completion(self) -> Verdict | None:
+            await cursor.wait_for_inputs()
+            if cursor.next and cursor.next["kind"] == "verification":
+                action = cursor.next["data"].get("action")
+                if action in {"pass", "blocked", "unverified", "retry"}:
+                    # The terminal summary was private and is compared as a placeholder.
+                    return Verdict(action, "Recorded verification")
+                cursor.fail("invalid recorded verification")
+            return None
+
         async def _before_request(self) -> None:
-            # A real summary can take time. Accept steering and queued prompts
-            # recorded during that pause before advancing to the next model call.
-            while not cursor.failure and cursor.next and cursor.next["kind"] in _REPLAY_INPUTS:
-                await cursor.changed.wait()
+            await cursor.wait_for_inputs()
+
+        async def _before_tool(self, name: str, arguments: dict[str, Any]) -> tuple[None, None]:
+            await cursor.wait_for_inputs()
+            return None, None
 
     session = ReplaySession(
         _ReplayModel(cursor), _ReplayTools(cursor, definitions), lambda _: None, observe=cursor.observe

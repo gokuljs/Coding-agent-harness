@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import json
 import os
 import re
 import stat
@@ -13,6 +14,7 @@ from pathlib import Path
 from ..microvm_patch import WorkspacePatch
 from ..microvm_workspace import FileEntry, open_parent, read_entry
 from ..trace_payloads import _mask_text
+from .corrections import temporary, verified_lessons
 from .extraction import Suggestion, prompt_and_exclusions, redact, suggestions
 from .markdown import DIRECTORY, INDEX, MAX_FILE_BYTES, proposal
 
@@ -29,6 +31,7 @@ class ProjectMemory:
         self._count_tokens = count_tokens
         self._pending: dict[tuple[str, str], Suggestion] = {}
         self.last_review = ""
+        self._dismissed: set[Suggestion] = set()
 
     @property
     def pending_count(self) -> int:
@@ -44,7 +47,22 @@ class ProjectMemory:
         except Exception:
             # Provider exceptions and malformed responses can contain private text.
             raise ValueError("Could not extract project memories.") from None
+        self._queue(proposed)
+
+    def propose(self, item: Suggestion) -> None:
+        # Apply the same single-line, secret and transient filters as extraction.
+        data = json.dumps([{"topic": item.topic, "key": item.key, "text": item.text}])
+        if "**" not in item.key and len(item.key) <= 80:
+            self._queue(suggestions(data, set()))
+
+    def propose_lessons(self, history) -> None:
+        for suggestion in verified_lessons(history):
+            self.propose(suggestion)
+
+    def _queue(self, proposed: list[Suggestion]) -> None:
         for item in proposed:
+            if item in self._dismissed or temporary(item.text):
+                continue
             self._pending.pop(item.identity, None)
             patch = self._proposal(item)
             if patch is not None and patch.empty:
@@ -99,6 +117,7 @@ class ProjectMemory:
             if decision not in ("approved", "denied"):
                 break
             if decision == "denied":
+                self._dismissed.add(item)
                 discarded += 1
                 outcomes.append(f"Discarded {label}")
             del self._pending[item.identity]

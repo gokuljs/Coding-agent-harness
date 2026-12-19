@@ -9,6 +9,7 @@ dependencies = [
     "logfire>=6.1,<7",
     "pydantic-ai-slim[anthropic,openai,openrouter]>=2.79,<3",
     "pydantic-evals>=2.79,<3",
+    "pyte>=0.8.2,<0.9",
     "python-dotenv>=1.2,<2",
     "pyyaml>=6,<7",
 ]
@@ -17,6 +18,11 @@ dependencies = [
 coding-agent-eval = "coding_agent.evals:main"
 coding-agent-replay = "coding_agent.replay:main"
 coding-agent-worker = "coding_agent.worker:main"
+
+[project.optional-dependencies]
+browser = [
+    "playwright>=1.60,<2",
+]
 
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]

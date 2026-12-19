@@ -4,7 +4,7 @@ RUN dnf install -y bash git-core nodejs22 nodejs22-npm python3.12 python3.12-pip
     && dnf clean all \
     && npm-22 install --global --prefix /usr/local bun@1.3.14 \
     && npm-22 cache clean --force \
-    && python3.12 -m pip install --no-cache-dir 'pydantic==2.14.4' 'pydantic-ai-slim==2.79.0' \
+    && python3.12 -m pip install --no-cache-dir 'pydantic==2.14.4' 'pydantic-ai-slim==2.79.0' 'pyte==0.8.2' \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python \
     && ln -s /usr/bin/python3.12 /usr/local/bin/python3 \
     && useradd --system --user-group --create-home --shell /bin/bash cipher \
@@ -22,7 +22,12 @@ RUN case "$(uname -m)" in \
     && install -m 0755 "/tmp/$archive/rg" /usr/local/bin/rg \
     && rm -rf "/tmp/$archive" /tmp/ripgrep.tar.gz
 
+# PROFILE_LAYERS
+
 WORKDIR /opt/cipher
 COPY coding_agent/ coding_agent/
+USER cipher
+RUN HOME=/home/cipher python3.12 -m coding_agent.microvm_image
+USER root
 EXPOSE 8080
 CMD ["python3.12", "-m", "coding_agent.microvm_runner"]

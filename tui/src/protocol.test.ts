@@ -103,7 +103,7 @@ test("/apply opens patch review without sending a model prompt", () => {
 })
 
 test("context, memory, skills and compaction commands stay out of model prompts", () => {
-  for (const name of ["context", "memory", "skills", "clear", "microcompact", "compact"] as const) {
+  for (const name of ["context", "feedback", "checks", "diagnostics", "memory", "skills", "clear", "microcompact", "compact", "exit"] as const) {
     expect(parseSubmission(` /${name} `)).toEqual({ type: "command", name })
   }
   expect(parseSubmission("/memory review")).toEqual({ type: "command", name: "memory", argument: "review" })
@@ -113,4 +113,18 @@ test("context, memory, skills and compaction commands stay out of model prompts"
   expect(() => parseSubmission("/skills one two")).toThrow("/skills")
   expect(() => parseSubmission("/clear\nplease wait")).toThrow("/clear")
   expect(() => parseSubmission("/memory delete")).toThrow("/memory")
+})
+
+test("trust controls stay local and reject ambiguous revocations", () => {
+  expect(parseSubmission("/trust")).toEqual({ type: "command", name: "trust" })
+  expect(parseSubmission("/trust revoke abcdef123456")).toEqual({
+    type: "command", name: "trust", argument: "revoke abcdef123456",
+  })
+  expect(() => parseSubmission("/trust revoke all")).toThrow("Use /trust")
+})
+
+test("verification events carry bounded counts and no raw output", () => {
+  const event: WorkerEvent = { type: "verification", name: "tests", status: "passed", duration_ms: 1, existing: 0, repairs: 0 }
+  expect(parseWorkerEvent(JSON.stringify({ ...event, stdout: "private" }))).toEqual(event)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, existing: -1 }))).toThrow()
 })

@@ -1,10 +1,12 @@
 """Configure the provider at startup and expose one model request interface."""
 
+import os
 from collections.abc import Mapping
+from dataclasses import replace
 from urllib.parse import urlsplit
 
 from pydantic_ai.direct import model_request
-from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.messages import BinaryContent, ModelMessage, ModelRequest, ModelResponse, ToolReturnPart
 from pydantic_ai.models import Model, ModelRequestParameters
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
@@ -27,6 +29,26 @@ class PydanticModelClient:
     def __init__(self, model: Model, limits: ModelLimits | None = None):
         self.limits = limits or ModelLimits(model.model_name)
         self._model = model
+        # Provider defaults can be optimistic, especially for a self-hosted alias.
+        self._vision = os.environ.get("CIPHER_MODEL_VISION") == "1" and model.profile.get("supports_image_input", False)
+
+    def _with_screenshots(self, messages):
+        if not messages or not isinstance(messages[-1], ModelRequest):
+            return messages
+        from .feedback.providers.browser import BrowserResult
+
+        parts = list(messages[-1].parts)
+        changed = False
+        for index, part in enumerate(parts):
+            if (isinstance(part, ToolReturnPart) and part.tool_name == "browser"
+                    and isinstance(part.content, BrowserResult)):
+                png, part.content.png = part.content.png, None
+                content = str(part.content)
+                if self._vision and png:
+                    content = [content, BinaryContent(data=png, media_type="image/png")]
+                parts[index] = replace(part, content=content)
+                changed = True
+        return [*messages[:-1], replace(messages[-1], parts=parts)] if changed else messages
 
     async def request(
         self, messages: list[ModelMessage], tools: list[ToolDefinition]
@@ -36,7 +58,7 @@ class PydanticModelClient:
             settings["max_tokens"] = self.limits.reserved
         return await model_request(
             self._model,
-            messages,
+            self._with_screenshots(messages),
             model_request_parameters=ModelRequestParameters(function_tools=tools),
             model_settings=settings,
             instrument=False,

@@ -76,3 +76,70 @@ run "private_image_and_operator_permissions" {
     error_message = "Cipher must receive the active image version and launch region."
   }
 }
+
+run "additional_profiles_are_versioned_and_scoped" {
+  command = plan
+
+  variables {
+    aws_region        = "us-east-1"
+    artifact_zip      = "tests/fixture.txt"
+    profile_artifacts = { cipher-python = "tests/fixture.txt" }
+  }
+
+  override_data {
+    override_during = plan
+    target          = data.aws_partition.current
+    values          = { partition = "aws" }
+  }
+
+  override_resource {
+    override_during = plan
+    target          = aws_s3_bucket.artifacts
+    values          = { id = "cipher-test" }
+  }
+
+  override_resource {
+    override_during = plan
+    target          = aws_lambdamicrovms_image.cipher
+    values = {
+      arn                         = "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher"
+      latest_active_image_version = "1.0"
+    }
+  }
+
+  override_resource {
+    override_during = plan
+    target          = aws_lambdamicrovms_image.profile["cipher-python"]
+    values = {
+      arn                         = "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher-python"
+      latest_active_image_version = "2.0"
+    }
+  }
+
+  assert {
+    condition = (
+      output.microvm_profiles["cipher-base"].version == "1.0" &&
+      output.microvm_profiles["cipher-python"].version == "2.0" &&
+      length(output.microvm_profiles) == 2
+    )
+    error_message = "Only selected images and their active versions should be advertised."
+  }
+
+  assert {
+    condition = (
+      contains(jsondecode(aws_iam_policy.operator.policy).Statement[0].Resource, output.microvm_profiles["cipher-python"].image) &&
+      tolist(aws_lambdamicrovms_image.profile["cipher-python"].code_artifact)[0].uri == "s3://cipher-test/runners/cipher-python/${filesha256(var.artifact_zip)}.zip"
+    )
+    error_message = "The profile must use its content-addressed ZIP and receive operator access."
+  }
+}
+
+run "reject_unknown_profiles" {
+  command = plan
+  variables {
+    aws_region        = "us-east-1"
+    artifact_zip      = "tests/fixture.txt"
+    profile_artifacts = { other = "tests/fixture.txt" }
+  }
+  expect_failures = [var.profile_artifacts]
+}

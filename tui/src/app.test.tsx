@@ -548,3 +548,81 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
     },
   }
 }
+
+test("persistent trust takes an explicit extra step during verification", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "approval" }))
+    act(() => emit({ type: "approval_required", approval_id: "check", name: "verification", details: "pytest" }))
+    await terminal.waitForFrame((frame) => frame.includes("Review verification"))
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Approve once"))
+    act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Trust command"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "check", approved: true, trust: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("verification progress keeps composer focus at compact and standard widths", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "model" }))
+    await terminal.waitForFrame((frame) => frame.includes("Model running"))
+    await terminal.mockInput.typeText("keep")
+    const check = {
+      type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0,
+    } as const
+    act(() => emit(check))
+    await terminal.waitForFrame((frame) => frame.includes("tests running"))
+    act(() => emit({ ...check, status: "failed", duration_ms: 450, existing: 2, repairs: 1 }))
+    const frame = await terminal.waitForFrame((frame) => frame.includes("tests failed"))
+    expect(frame).toContain("450ms")
+    expect(frame).toContain("2 existing")
+    expect(frame).toContain("1 repair")
+    act(() => terminal.resize(48, 12))
+    await terminal.waitForFrame((frame) => frame.includes("tests failed") && frame.includes("keep"))
+    await terminal.mockInput.typeText(" going")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "keep going" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("Escape interrupts a running verification and keeps the draft", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/verify")
+    act(() => terminal.mockInput.pressEnter())
+    const event = {
+      type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0,
+    } as const
+    act(() => emit(event))
+    await terminal.waitForFrame((frame) => frame.includes("Esc stop checks"))
+    await terminal.mockInput.typeText("continue")
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    act(() => emit({ ...event, status: "cancelled" }))
+    await terminal.waitForFrame((frame) => frame.includes("cancelled") && frame.includes("continue"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([
+      { type: "command", name: "verify" },
+      { type: "cancel_verification" },
+      { type: "prompt", text: "continue" },
+    ])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

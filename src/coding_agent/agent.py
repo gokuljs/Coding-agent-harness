@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import inspect
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -35,7 +36,21 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.feedback.changes import Snapshot
+from coding_agent.feedback.configuration import load_settings as feedback_settings
+from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.formatting import summary as feedback_summary, with_feedback
+from coding_agent.feedback.inspection import inspect_feedback
+from coding_agent.feedback.permissions import TrustStore, VerificationCommand
+from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
+from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.state import CheckResult, Run
+from coding_agent.feedback.verification import Verdict, assess
+from coding_agent.memory.extraction import redact
 from coding_agent.recording import serialize_model_request, serialize_model_response
+from coding_agent.tools import CommandResult
+from coding_agent.tools import PreparedTool as LocalTool
+from coding_agent.trace_payloads import contains_credentials, trace_event
 
 
 class InputLimitExceeded(ValueError):
@@ -66,6 +81,8 @@ class ReviewedPatch(Protocol):
 
 
 class AgentTelemetry(Protocol):
+    share_messages: bool
+
     def start_turn(self, prompt: str) -> None: ...
 
     def finish_turn(self, outcome: str, error_type: str | None = None) -> None: ...
@@ -110,6 +127,8 @@ class AgentSession:
         emit: Callable[[dict[str, Any]], None],
         *,
         project: ProjectContext | None = None,
+        trust: TrustStore | None = None,
+        feedback: FeedbackEngine | None = None,
         limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
@@ -120,6 +139,11 @@ class AgentSession:
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
         self._project = project
+        self.trust = trust or TrustStore()
+        self.feedback = feedback
+        self.verification: VerificationSession | None = None
+        self._verification_prompt = False
+        self._trust_requested = False
         self._private_tools = any(t.name == "codebase_status" for t in tools.definitions)
         self._private = self._private_tools or bool(project and project.private)
         self._meter = TokenMeter(limits) if limits else None
@@ -129,6 +153,16 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
+        if feedback and telemetry:
+            report = feedback.on_result
+
+            def report_check(run: Run, result: CheckResult) -> None:
+                if report:
+                    report(run, result)
+                if result.status != "running":
+                    self._trace(lambda t: t.observe("check_result", self._check_metrics(feedback, run, result)))
+
+            feedback.on_result = report_check
         self._approval_timeout = approval_timeout
         self._on_approval_expired = on_approval_expired
         self._sandbox_activity = sandbox_activity
@@ -145,15 +179,24 @@ class AgentSession:
         self._closed = False
         self._command: str | None = None
         self._notify_pending = False
+        self._pending_count = 0
         self._history_change: str | None = None
         self._fresh_results = False
 
     def _prepare(self, history: list[ModelMessage] | None = None) -> PreparedRequest:
         history = self._history if history is None else history
         tools = self._tools.definitions
+        if self.verification:
+            tools = [*tools, LANGUAGE_TOOL]
         if self._project:
-            return prepare_request(history, [*tools, *PROJECT_TOOLS], sections=self._project.sections())
-        return prepare_request(history, tools)
+            tools = [*tools, *PROJECT_TOOLS]
+        request = prepare_request(history, tools, sections=self._project.sections() if self._project else ())
+        if self.feedback:
+            report = feedback_summary(self.feedback)
+            if report:
+                self._private = True
+                return with_feedback(request, report)
+        return request
 
     def show_context(self, *, startup: bool = False) -> None:
         if self._meter:
@@ -168,6 +211,10 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "cancel_verification":
+            if not self.feedback or not await self.feedback.cancel():
+                self._send({"type": "warning", "message": "No verification checks are running."})
+            return
         if message.get("type") == "command":
             self._start_command(message.get("name"), message.get("argument", ""))
             return
@@ -222,10 +269,18 @@ class AgentSession:
             )
 
     def _start_command(self, name: object, argument: object) -> None:
+        if name in ("feedback", "checks", "diagnostics") and self.feedback:
+            try:
+                report = inspect_feedback(self.feedback, name)
+            except (OSError, ValueError):
+                self._send({"type": "error", "message": "Check .cipher/feedback.toml and workspace access."})
+            else:
+                self._send({"type": "message", "role": "assistant", "text": report})
+            return
         if name == "context":
             self.show_context()
             return
-        if not self._project or name not in ("skills", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
+        if not self._project or name not in ("skills", "trust", "verify", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
             self._send({"type": "error", "message": "Unknown command."})
             return
         if self._task is not None:
@@ -246,12 +301,22 @@ class AgentSession:
                 if not self._trim():
                     self._message("assistant", "No older tool output to trim.")
                 return
+            if name == "verify":
+                if not self.feedback:
+                    raise ValueError("Verification is unavailable in this session.")
+                selected = await self.feedback.verify()
+                report = feedback_summary(self.feedback) if selected else "No applicable verification checks."
+                self._message("assistant", report)
+                return
+            if name == "trust":
+                self._message("assistant", self.trust.review(project.memory.root, argument))
+                return
             if name == "skills":
                 result = project.skills.activate(argument, explicit=True) if argument else project.skills.inspect()
                 self._private |= project.private
                 self._message("assistant", result)
                 return
-            if name == "clear":
+            if name == "clear" or (name == "exit" and not project.memory.pending_count):
                 self._status("model")
                 if not await self._extract(clearing=True):
                     return
@@ -269,6 +334,10 @@ class AgentSession:
                 self._message("assistant", "No pending memory suggestions.")
             if name == "clear":
                 project.skills.clear()
+                project.corrections.clear()
+                if self.feedback:
+                    self.feedback.begin_turn()
+                    self.feedback.state.history.clear()
                 project.reload()
                 self._private = self._private_tools or project.private
                 self._replace_history(self._history[:1], "clear")
@@ -393,7 +462,8 @@ class AgentSession:
 
     def _update_pending(self) -> None:
         if self._project:
-            self._send({"type": "memory_pending", "count": self._project.memory.pending_count})
+            self._pending_count = self._project.memory.pending_count
+            self._send({"type": "memory_pending", "count": self._pending_count})
 
     async def close(self) -> None:
         self._record("session_close", {})
@@ -403,6 +473,42 @@ class AgentSession:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+        if clear_logs := getattr(self._tools, "clear_logs", None):
+            clear_logs()
+        if runtime := getattr(self._tools, "runtime", None):
+            await runtime.close()
+        if self.feedback:
+            await self.feedback.close()
+        if self.verification:
+            await self.verification.close()
+
+    async def approve_verification(
+        self, command: Callable[[], VerificationCommand | Awaitable[VerificationCommand]],
+    ) -> bool:
+        async def resolve() -> VerificationCommand:
+            value = command()
+            return await value if inspect.isawaitable(value) else value
+
+        if self._closed or self._steering or self._approval:
+            return False
+        request = await resolve()
+        if self.trust.trusted(request):
+            return True
+        self._trust_requested = False
+        self._verification_prompt = True
+        try:
+            decision = await self._request_approval("verification", request.preview, tool_call_id=uuid4().hex)
+            if decision != "approved" or self._closed or self._steering:
+                return False
+            if request != await resolve():
+                self._send({"type": "warning", "message": "The check changed during approval. It did not run."})
+                return False
+            if self._trust_requested:
+                self.trust.grant(request)
+            return True
+        finally:
+            self._verification_prompt = False
+            self._trust_requested = False
 
     def _accept_approval(self, message: dict[str, Any]) -> None:
         approved = message.get("approved")
@@ -416,6 +522,8 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
+        if self._verification_prompt and approved:
+            self._trust_requested = message.get("trust") is True
         if self._command and message.get("cancelled") is True:
             decision.set_result("cancelled")
         else:
@@ -458,10 +566,12 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
+        if self.feedback:
+            self.feedback.begin_turn()
         if self._project:
             self._project.invoke(prompt)
             self._private |= self._project.private
-        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._private else prompt))
+        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._project or self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         try:
@@ -483,6 +593,12 @@ class AgentSession:
                     self._steering.clear()
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
+            if self._project and not self._closed:
+                if self.feedback and outcome == "completed":
+                    self._project.memory.propose_lessons(self.feedback.state.history)
+                if self._project.memory.pending_count != self._pending_count:
+                    self._update_pending()
+                    self._notify_pending = True
             self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
     async def _request_model(self) -> tuple[PreparedRequest, ModelResponse]:
@@ -515,6 +631,8 @@ class AgentSession:
                         sections = tuple((key, text) for key, text in request.sections
                                          if not (key == "skills" and text.startswith("Select relevant skills")))
                         smaller = prepare_request(reduced, request.tools, sections=sections)
+                        if self.feedback:
+                            smaller = with_feedback(smaller, feedback_summary(self.feedback))
                         fresh = TokenMeter(self._meter.limits if self._meter else ModelLimits())
                         retry = fresh.snapshot(smaller)["used"] < fresh.snapshot(request)["used"]
                         request = smaller
@@ -527,8 +645,13 @@ class AgentSession:
                 continue
             if reduced is not None and reduced != self._history:
                 self._replace_history(reduced, "recovery")
-            if self._project and any(
-                isinstance(part, ToolCallPart) and part.tool_name in {tool.name for tool in PROJECT_TOOLS}
+            private_names = set(getattr(self._tools, "private_tool_names", ()))
+            if self.verification:
+                private_names.add(LANGUAGE_TOOL.name)
+            if self._project:
+                private_names.update(tool.name for tool in PROJECT_TOOLS)
+            if any(
+                isinstance(part, ToolCallPart) and part.tool_name in private_names
                 for part in response.parts
             ):
                 self._private = True
@@ -546,10 +669,48 @@ class AgentSession:
         elif action == "microcompact" and self._fresh_results:
             self._trim()
 
+    async def _verify_completion(self) -> Verdict | None:
+        engine = self.feedback
+        if not engine:
+            return None
+        try:
+            await engine.refresh_changes()
+            if not engine.state.changed_files:
+                return None
+            settings = feedback_settings(engine.root)
+            if not settings.active("verification"):
+                return Verdict("unverified", "Verification is disabled in .cipher/feedback.toml.")
+            await engine.finish_batch()
+            engine.max_repair_attempts = settings.max_repair_attempts
+            checks = await engine.dispatch("completion_requested")
+            if checks and await engine.refresh_changes():
+                return Verdict("unverified", "The workspace changed during verification.")
+        except (ValueError, OSError):
+            return Verdict("unverified", "Check the workspace and its verification settings.")
+        except (RuntimeError, KeyError, TypeError):
+            return Verdict("unverified", "Could not confirm the current workspace contents.")
+        verdict = assess(engine, checks)
+        if verdict.action == "blocked":
+            if engine.repair_attempts >= engine.max_repair_attempts:
+                return Verdict("blocked", f"Stopped after {engine.repair_attempts} repair attempts. {verdict.detail}")
+            if engine.last_request != engine.state.revision:
+                engine.last_request = engine.state.revision
+                engine.notices.append(
+                    f"Repair {engine.repair_attempts + 1} of {engine.max_repair_attempts}. "
+                    "Investigate the failed verification, correct the issue and recheck it."
+                )
+                return Verdict("retry", verdict.detail)
+        return verdict if verdict.detail else None
+
+    def _repair_stop(self) -> bool:
+        return bool(self.feedback and self.feedback.exhausted)
+
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
+            if self.feedback:
+                self.feedback.on_budget(self._max_model_calls - index)
             self._status("model")
             await self._before_request()
             if self._steering:
@@ -567,6 +728,27 @@ class AgentSession:
                     part.content for part in response.parts if isinstance(part, TextPart)
                 )
                 if text.strip():
+                    verdict = await self._verify_completion()
+                    if self._steering:
+                        self._apply_steering()
+                        continue
+                    if verdict:
+                        self._private = True
+                        self._record("verification", {"action": verdict.action})
+                        if verdict.action == "retry":
+                            # Keep the last genuine tool results as the next request.
+                            self._history.pop()
+                            if self._meter:
+                                self._meter.reset()
+                            continue
+                        if verdict.action != "pass":
+                            text = f"Unverified · {verdict.detail}"
+                            self._history[-1] = ModelResponse(parts=[TextPart(text)])
+                            self._message("assistant", text)
+                            return "failed", "VerificationIncomplete"
+                    self._trace(lambda t: self._share_turn(t, prompt, text))
+                    if verdict:
+                        text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
                     return "completed", None
                 self._error("The model returned no text or tool calls.")
@@ -585,8 +767,17 @@ class AgentSession:
 
             results = [await self._run_tool(call) for call in calls]
             self._record_tool_results(results)
+            if self.feedback:
+                await self.feedback.finish_batch()
             if self._steering:
                 self._apply_steering()
+            elif self._repair_stop():
+                self._private = True
+                self._record("verification_stop", {})
+                attempts = self.feedback.repair_attempts if self.feedback else 0
+                detail = feedback_summary(self.feedback) if self.feedback else ""
+                self._message("assistant", f"Unverified after {attempts} repair attempts.\n{detail}")
+                return "failed", "VerificationIncomplete"
 
         self._error(f"The run reached its limit of {self._max_model_calls} model calls.")
         return "failed", "ModelCallLimitReached"
@@ -618,10 +809,34 @@ class AgentSession:
                 "name": call.tool_name, "outcome": "interrupted", "content": "The session closed.",
             }, tool_call_id=call.tool_call_id)
             raise
+        if self.feedback:
+            self.feedback.on_tool(call.tool_name, result.outcome, str(result.content))
         self._record("tool_outcome", {
             "name": call.tool_name, "outcome": result.outcome, "content": result.content,
         }, tool_call_id=call.tool_call_id)
         return result
+
+    @staticmethod
+    def _check_metrics(engine: FeedbackEngine, run: Run, result: CheckResult) -> dict[str, Any]:
+        # Check identifiers include paths. Export only the category and counts.
+        name = run.check.name.removeprefix("baseline:").partition(":")[0]
+        metrics = {
+            "name": name if name in {"lint", "tests", "build", "review", "lsp"} else "other",
+            "baseline": run.check.name.startswith("baseline:"), "status": result.status,
+            "revision": run.revision, "duration_ms": result.duration_ms, "repairs": engine.repair_attempts,
+        }
+        if run.check in engine.state.results:
+            diff = engine.comparison(run.check)
+            metrics.update(new=len(diff.new), existing=len(diff.existing),
+                           resolved=len(diff.resolved), unknown=len(diff.unknown))
+        return metrics
+
+    @staticmethod
+    def _share_turn(telemetry: AgentTelemetry, prompt: str, answer: str) -> None:
+        # A credential may span lines or be echoed without its label. Withhold
+        # both messages if either one trips the sensitive-content filter.
+        if telemetry.share_messages is True and redact(prompt) == prompt and redact(answer) == answer:
+            telemetry.observe("turn_text", {"user": prompt, "assistant": answer})
 
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
         if self._telemetry is None:
@@ -643,15 +858,41 @@ class AgentSession:
         if self._observe is None and self._telemetry is None:
             return
         payload = data() if callable(data) else data
-        if self._private and kind != "session_close":
-            payload = private_event(kind, payload)
+        # Protect the original model call before an edit preview or a checker
+        # can echo a credential. Replay keeps the shape of private interactions.
+        if not self._private and kind in {
+            "input", "model_response", "tool_prepared", "tool_executed", "tool_prepare_error", "tool_execute_error",
+        }:
+            self._private = contains_credentials(payload)
+        # Verification previews and grants are local controls. Replay consumes
+        # the resulting evidence without opening a prompt or consulting grants.
+        if self._verification_prompt and (
+            kind == "approval_decision"
+            or (kind == "input" and payload["message"].get("type") == "approval")
+            or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
+        ):
+            return
+        recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
         if self._observe is not None:
-            self._observe(kind, payload)
-        self._trace(lambda telemetry: telemetry.observe(kind, payload, tool_call_id=tool_call_id))
+            self._observe(kind, recorded)
+        # A workspace without project instructions can still contain sensitive
+        # files. Its local replay policy must not enable remote content capture.
+        if self._telemetry and self._project and not self._private and kind != "session_close":
+            recorded = private_event(kind, payload)
+        self._trace(lambda telemetry: telemetry.observe(
+            kind, trace_event(kind, payload, recorded), tool_call_id=tool_call_id,
+        ))
 
     def _emit(self, event: dict[str, Any]) -> None:
         self._record("output", {"event": event})
         self._send(event)
+
+    async def _before_tool(
+        self, name: str, arguments: dict[str, Any],
+    ) -> tuple[FeedbackEngine | None, Snapshot | None]:
+        if self.feedback and name in {"write", "edit", "bash", "service", "terminal", "browser", "verify_http"}:
+            return self.feedback, await self.feedback.before_tool(name, arguments)
+        return None, None
 
     async def _perform_tool(self, call: ToolCallPart) -> ToolReturnPart:
         if self._steering:
@@ -664,7 +905,9 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                if self._project and name in {tool.name for tool in PROJECT_TOOLS}:
+                if self.verification and name == LANGUAGE_TOOL.name:
+                    prepared = LocalTool(None, lambda: self.verification.query(arguments))
+                elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
@@ -694,19 +937,42 @@ class AgentSession:
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
 
+            # Preserve an accepted tool approval, but honor new steering while
+            # the baseline or its separate approval is still pending.
+            queued = len(self._steering)
+            monitor, before = await self._before_tool(name, arguments)
+            if len(self._steering) > queued:
+                return self._result(call, _STEERED, "interrupted")
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)
                 try:
-                    result = await prepared.execute()
+                    result = None
+                    try:
+                        result = await prepared.execute()
+                    finally:
+                        if monitor and not self._closed:
+                            await monitor.after_tool(name, arguments, before, result)
                 except (Exception, asyncio.CancelledError) as error:
                     self._record("tool_execute_error", {
                         "type": type(error).__name__, "message": str(error),
                     }, tool_call_id=call_id)
                     raise
-                self._record("tool_executed", {"result": result}, tool_call_id=call_id)
+                payload = {"result": str(result)}
+                if isinstance(result, CommandResult):
+                    self._private = True
+                    payload["command"] = {
+                        "exit_code": result.exit_code, "duration_ms": result.duration_ms,
+                        "truncated": result.truncated, "timed_out": result.timed_out,
+                    }
+                self._record("tool_executed", payload, tool_call_id=call_id)
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
+        if isinstance(result, CommandResult):
+            # Report the process outcome. A verification provider interprets it in context.
+            outcome = "failed" if result.timed_out or result.exit_code != 0 else "success"
+            self._emit({"type": "tool", "name": name, "phase": "finished", "text": ""})
+            return self._result(call, str(result), outcome)
         return self._finish_tool(call, result)
 
     async def _request_approval(self, name: str, details: str, *, tool_call_id: str) -> ApprovalDecision:

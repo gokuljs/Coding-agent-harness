@@ -17,6 +17,10 @@ from typing import Any
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.project import ProjectContext
+from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.providers.review import ReviewProvider
+from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
@@ -27,7 +31,7 @@ from coding_agent.trace_payloads import _mask_text, payload_chunks
 
 
 MAX_REQUEST_BYTES = 1_000_000
-_TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash"})
+_TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash", "verification"})
 
 
 def _log(message: str, *, level: str = "INFO") -> None:
@@ -81,9 +85,12 @@ def _error(message: str) -> None:
 
 
 @contextmanager
-def _open_session_trace(session_id: str, requested_model: str | None) -> Iterator[SessionTrace | None]:
+def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[SessionTrace | None]:
     try:
-        context = SessionTrace(session_id, payload_chunks=payload_chunks, requested_model=requested_model)
+        context = SessionTrace(
+            session_id, payload_chunks=payload_chunks, requested_model=settings.get("CODING_AGENT_MODEL"),
+            share_messages=settings.get("CIPHER_LOGFIRE_MESSAGES") == "1",
+        )
         trace = context.__enter__()
     except Exception:
         _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
@@ -116,14 +123,44 @@ async def _serve(
 ) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
+    feedback = FeedbackEngine(tools.root, "microvm" if remote else "local")
+    if recording is not None and remote is None:
+        active = recording.path.with_suffix(".partial").resolve()
+        if active.is_relative_to(feedback.root):
+            feedback.recording_path = str(active.relative_to(feedback.root))
+
+    def report_check(run: Run, result: CheckResult) -> None:
+        # The terminal keeps one status row. A later successful check must
+        # not replace an unresolved failure or a missing required check.
+        if result.status == "passed":
+            unresolved = {"failed", "unknown", "denied", "cancelled", "unavailable", "skipped"}
+            for check, current in feedback.state.results.items():
+                if check.required and current.status in unresolved:
+                    run, result = feedback.state.runs[check], current
+                    if current.status == "failed":
+                        break
+        # Terminal-only progress excludes raw output, filenames and command arguments.
+        _emit({
+            "type": "verification", "name": run.check.name.partition(":")[0][:32],
+            "status": result.status, "duration_ms": result.duration_ms,
+            "existing": len(feedback.comparison(run.check).existing) if run.check in feedback.state.results else 0,
+            "repairs": feedback.repair_attempts,
+        })
+
+    feedback.on_result = report_check
     session = AgentSession(
-        model, tools, _emit, observe=recording.observe if recording is not None else None, telemetry=trace,
-        limits=limits, project=ProjectContext(tools.root, limits),
+        model, tools, _emit, observe=recording.observe if recording is not None else None,
+        telemetry=trace,
+        limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
         sandbox_activity=_sandbox_activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
+    session.verification = VerificationSession(feedback, session.approve_verification, remote)
+    feedback.providers.append(ReviewProvider(
+        feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
+    ))
     stdin = sys.stdin.buffer
     transport = None
     reader = None
@@ -244,7 +281,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
             try:
                 trace_context = (
-                    _open_session_trace(recording.session_id, settings.get("CODING_AGENT_MODEL"))
+                    _open_session_trace(recording.session_id, settings)
                     if logfire else nullcontext()
                 )
                 with trace_context as trace:

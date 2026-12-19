@@ -37,7 +37,9 @@ export function workerLauncher(
 ): StartWorker {
   return (receive, disconnected) => {
     const cmd = [
-      "uv", "run", "--project", projectRoot, "--locked", "coding-agent-worker", "--workspace", workspace,
+      "uv", "run", "--project", projectRoot, "--locked",
+      ...(process.env.CIPHER_BROWSER === "1" ? ["--extra", "browser"] : []),
+      "coding-agent-worker", "--workspace", workspace,
     ]
     if (execution !== undefined) cmd.push("--execution", execution)
     const child = Bun.spawn({
