@@ -49,3 +49,28 @@ class FeedbackCommandTests(unittest.TestCase):
         with redirect_stdout(output), patch.object(evals, "load_settings", side_effect=AssertionError):
             self.assertEqual(evals.main(["--suite", "feedback", "--case", "denied-check"]), 0)
         self.assertIn("PASS", output.getvalue())
+
+    def test_repeated_trials_compare_only_matching_inputs_without_exporting_messages(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp) / "before.json"
+            args = ["--suite", "feedback", "--case", "broken-test", "--trials", "2"]
+            output = StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(evals.main([*args, "--report", str(report)]), 0)
+                self.assertEqual(evals.main([*args, "--compare", str(report)]), 0)
+            saved = json.loads(report.read_text())
+            self.assertEqual(saved["trials"], 2)
+            self.assertEqual(saved["cases"], ["broken-test"])
+            self.assertEqual(saved["metrics"]["successful_repairs"], 2)
+            self.assertEqual(saved["metrics"]["unauthorized_executions"], 0)
+            self.assertGreater(saved["metrics"]["estimated_feedback_tokens"], 0)
+            self.assertNotIn("app.py", report.read_text())
+            self.assertIn("change", output.getvalue())
+            with self.assertRaises(ValueError):
+                evals.compare_feedback(saved, {**saved, "model": "other"})
+            with self.assertRaises(ValueError):
+                evals.compare_feedback(saved, {**saved, "cases": ["missing-server"]})
