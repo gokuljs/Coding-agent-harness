@@ -45,3 +45,13 @@ profile_artifacts = {
 ```
 
 The existing base resource and single-image outputs remain in place. Review the ARN and active version for each intended profile with `terraform output -json microvm_profiles`. Mocked Terraform tests cover the mapping and policy, while guest checks require actual image builds.
+
+After reviewing the output, set `CIPHER_MICROVM_PROFILES` in the launching shell to the approved subset of the JSON map. Keep the values pinned. For example, after approving all the listed versions, run the following from this directory.
+
+```sh
+export CIPHER_MICROVM_PROFILES="$(terraform output -json microvm_profiles)"
+```
+
+Cipher reads manifests to choose an available language profile before launching the first tool. A mixed workspace needs `cipher-fullstack`. A workspace without known projects uses `cipher-base`. An approved fullstack image can also cover a missing individual profile. To choose a specific approved profile, set `CIPHER_MICROVM_PROFILE` in the shell.
+
+Before uploading the workspace, Cipher checks the profile and available toolchains against the guest response. If the check fails, Cipher stops the guest. Existing users who keep the single image ARN and version can continue to use that configuration.

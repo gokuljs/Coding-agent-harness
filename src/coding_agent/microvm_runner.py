@@ -25,6 +25,7 @@ from time import monotonic_ns
 from typing import Any
 
 from coding_agent.feedback.execution.guest import GuestSession
+from coding_agent.microvm_image import health
 from coding_agent.feedback.execution.processes import ProcessManager, guest_environment
 from coding_agent.feedback.providers.browser import BrowserResult
 from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
@@ -538,7 +539,7 @@ class RunnerHandler(BaseHTTPRequestHandler):
 
     def _route(self) -> Any:
         if self.command == "GET" and self.path == "/health":
-            return {"ready": True}
+            return health()
         token = self._token()
         runner = self.server.runner
         if self.command == "GET":

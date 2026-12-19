@@ -3,6 +3,8 @@
 import asyncio
 import json
 import os
+import shutil
+from importlib.util import find_spec
 import tempfile
 from importlib.resources import files
 from pathlib import Path
@@ -13,6 +15,27 @@ from .tools import WorkspaceTools
 
 def manifest() -> dict:
     return json.loads(files("coding_agent").joinpath("image.json").read_text(encoding="utf-8"))
+
+
+LAYERS = {
+    "python": ("pyright-langserver", "pyright", "ruff", "pytest"),
+    "web": ("node", "bun", "typescript-language-server", "tsc", "eslint"),
+    "go": ("go", "gopls", "golangci-lint"),
+    "rust": ("rust-analyzer", "cargo", "cargo-clippy"),
+}
+
+
+def health():
+    try:
+        image = manifest()
+    except FileNotFoundError:
+        return {"ready": True}  # Legacy runner without a profile.
+    available = [
+        name for name in image["layers"]
+        if all(shutil.which(command, path="/usr/local/bin:/usr/bin:/bin") for command in LAYERS[name])
+        and (name != "web" or find_spec("playwright") is not None)
+    ]
+    return {"ready": True, "profile": image["profile"], "layers": available}
 
 
 async def base_checks(root: Path):
