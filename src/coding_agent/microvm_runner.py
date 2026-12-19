@@ -24,6 +24,7 @@ from pathlib import Path, PurePosixPath
 from time import monotonic_ns
 from typing import Any
 
+from coding_agent.feedback.execution.guest import GuestSession
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
 from coding_agent.tools import _ProcessOutput, _capture, _kill_group
 
@@ -258,6 +259,7 @@ class Runner:
         self.included: set[str] = set()
         self.calls: dict[str, Call] = {}
         self.active: Call | None = None
+        self.session: GuestSession | None = None
 
     def _authorize(self, token: str) -> None:
         if self.token is None or not hmac.compare_digest(token, self.token):
@@ -269,11 +271,22 @@ class Runner:
                 files = _upload_files(body.get("files"))
                 _seed_workspace(self.root, files, self.owner)
                 self.included = {str(part) for file in files for part in _path_chain(file.path)}
+                self.session = GuestSession(self.root, self.account)
                 self.tools = WorkspaceTools(self.root, process_runner=self._guest_process, file_owner=self.owner)
                 self.token = token
             else:
                 self._authorize(token)
             return {"ready": True}
+
+    def process(self, token: str, body: dict[str, Any]):
+        self._authorize(token)
+        assert self.session is not None
+        try:
+            return self.session.run(self.session.process(body))
+        except ValueError as error:
+            raise RequestError(400, str(error)) from None
+        except OSError:
+            raise RequestError(409, "Guest process unavailable.") from None
 
     def workspace(self, token: str) -> dict[str, list[dict[str, Any]]]:
         with self.lock:
@@ -347,7 +360,7 @@ class Runner:
         try:
             if mutates:
                 before = _snapshot(self.root, self.included)
-            outcome = {"state": "completed", "result": asyncio.run(self._invoke(call))}
+            outcome = {"state": "completed", "result": self.session.run(self._invoke(call))}
         except asyncio.CancelledError:
             outcome = {"state": "failed", "error": "The tool call was cancelled."}
         except (WorkspaceToolError, RequestError) as error:
@@ -453,6 +466,11 @@ class RunnerServer(ThreadingHTTPServer):
         self.runner = Runner(root, account)
         super().__init__(address, RunnerHandler)
 
+    def server_close(self):
+        if self.runner.session:
+            self.runner.session.close()
+        super().server_close()
+
 
 class RunnerHandler(BaseHTTPRequestHandler):
     server: RunnerServer
@@ -514,13 +532,15 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 return runner.workspace(token)
             if self.path.startswith("/calls/"):
                 return runner.status(token, self._identifier(self.path.removeprefix("/calls/")))
-        elif self.command == "POST" and self.path in {"/initialize", "/prepare", "/execute", "/cancel"}:
+        elif self.command == "POST" and self.path in {"/initialize", "/prepare", "/execute", "/cancel", "/process"}:
             with runner.lock:
                 if self.path != "/initialize" or runner.token is not None:
                     runner._authorize(token)
             body = self._body()
             if self.path == "/initialize":
                 return runner.initialize(token, body)
+            if self.path == "/process":
+                return runner.process(token, body)
             identifier = self._identifier(body.get("call_id"))
             if self.path == "/prepare":
                 return runner.prepare(token, identifier, body)

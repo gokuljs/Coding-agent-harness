@@ -16,7 +16,11 @@ def package(output: Path) -> None:
         "coding_agent/microvm_runner.py": repo / "src" / "coding_agent" / "microvm_runner.py",
         "coding_agent/tools.py": repo / "src" / "coding_agent" / "tools.py",
     }
+    for module in ("execution/__init__", "execution/processes", "execution/guest"):
+        name = f"coding_agent/feedback/{module}.py"
+        files[name] = repo / "src" / name
     contents = {name: path.read_bytes() for name, path in files.items()}
+    contents.setdefault("coding_agent/feedback/__init__.py", b"")
     with ZipFile(output, mode="w", compression=ZIP_STORED) as archive:
         for name, content in sorted(contents.items()):
             entry = ZipInfo(name)

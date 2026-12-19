@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
+from coding_agent.feedback.execution.remote import RemoteProcesses
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, managed_memory, path_parts
 from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
@@ -148,6 +149,7 @@ class MicroVMTools:
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._closed = False
         self._launch_token = uuid4().hex
+        self.processes = RemoteProcesses(self.ensure_started, self._send)
 
     @classmethod
     def configured(
@@ -260,7 +262,7 @@ class MicroVMTools:
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
 
-    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
+    async def ensure_started(self) -> None:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         if self._launch is None:
@@ -270,6 +272,9 @@ class MicroVMTools:
         except Exception:
             await self.close()
             raise
+
+    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
+        await self.ensure_started()
         call_id = uuid4().hex
         response = await self._send("/prepare", {"call_id": call_id, "name": name, "arguments": arguments})
         approval = response.get("approval")
@@ -389,6 +394,7 @@ class MicroVMTools:
             with suppress(Exception):
                 await asyncio.shield(self._launch)
         if self.vm_id is not None:
+            await self.processes.close()
             self.report("Sandbox termination requested", self.vm_id)
             await self._aws_call("terminate_microvm", microvmIdentifier=self.vm_id)
             if self.activity is not None:
