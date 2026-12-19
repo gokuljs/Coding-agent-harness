@@ -165,8 +165,9 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
             # Logfire still needs explicit opt-in and must screen both messages.
             plain = root / "plain"
             plain.mkdir()
+            trace.share_messages = True
             opted_in = AgentSession(
-                Echo(), _FixtureTools(plain), events.put_nowait, telemetry=trace, trace_messages=True,
+                Echo(), _FixtureTools(plain), events.put_nowait, telemetry=trace,
                 project=ProjectContext(plain, ModelLimits()),
             )
             try:

@@ -81,6 +81,8 @@ class ReviewedPatch(Protocol):
 
 
 class AgentTelemetry(Protocol):
+    share_messages: bool
+
     def start_turn(self, prompt: str) -> None: ...
 
     def finish_turn(self, outcome: str, error_type: str | None = None) -> None: ...
@@ -131,7 +133,6 @@ class AgentSession:
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
         telemetry: AgentTelemetry | None = None,
-        trace_messages: bool = False,
         approval_timeout: float | None = None,
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
         sandbox_activity: Callable[[str, str], None] | None = None,
@@ -152,7 +153,6 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
-        self._trace_messages = trace_messages
         if feedback and telemetry:
             report = feedback.on_result
 
@@ -746,8 +746,7 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(text)])
                             self._message("assistant", text)
                             return "failed", "VerificationIncomplete"
-                    if self._trace_messages:
-                        self._trace(lambda t: self._share_turn(t, prompt, text))
+                    self._trace(lambda t: self._share_turn(t, prompt, text))
                     if verdict:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
@@ -836,7 +835,7 @@ class AgentSession:
     def _share_turn(telemetry: AgentTelemetry, prompt: str, answer: str) -> None:
         # A credential may span lines or be echoed without its label. Withhold
         # both messages if either one trips the sensitive-content filter.
-        if redact(prompt) == prompt and redact(answer) == answer:
+        if telemetry.share_messages is True and redact(prompt) == prompt and redact(answer) == answer:
             telemetry.observe("turn_text", {"user": prompt, "assistant": answer})
 
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:

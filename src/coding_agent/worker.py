@@ -85,9 +85,12 @@ def _error(message: str) -> None:
 
 
 @contextmanager
-def _open_session_trace(session_id: str, requested_model: str | None) -> Iterator[SessionTrace | None]:
+def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[SessionTrace | None]:
     try:
-        context = SessionTrace(session_id, payload_chunks=payload_chunks, requested_model=requested_model)
+        context = SessionTrace(
+            session_id, payload_chunks=payload_chunks, requested_model=settings.get("CODING_AGENT_MODEL"),
+            share_messages=settings.get("CIPHER_LOGFIRE_MESSAGES") == "1",
+        )
         trace = context.__enter__()
     except Exception:
         _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
@@ -117,8 +120,6 @@ async def _serve(
     tools: ToolRegistry,
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
-    *,
-    trace_messages: bool = False,
 ) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
@@ -149,7 +150,7 @@ async def _serve(
     feedback.on_result = report_check
     session = AgentSession(
         model, tools, _emit, observe=recording.observe if recording is not None else None,
-        telemetry=trace, trace_messages=trace_messages,
+        telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
@@ -280,13 +281,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
             try:
                 trace_context = (
-                    _open_session_trace(recording.session_id, settings.get("CODING_AGENT_MODEL"))
+                    _open_session_trace(recording.session_id, settings)
                     if logfire else nullcontext()
                 )
                 with trace_context as trace:
-                    return asyncio.run(_serve(
-                        model, tools, recording, trace, trace_messages=settings.get("CIPHER_LOGFIRE_MESSAGES") == "1",
-                    ))
+                    return asyncio.run(_serve(model, tools, recording, trace))
             finally:
                 if logfire is not None:
                     try:

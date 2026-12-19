@@ -134,7 +134,9 @@ class SessionTrace:
         session_envelope: bool = True,
         requested_model: str | None = None,
         tracer: trace.Tracer | None = None,
+        share_messages: bool = False,
     ) -> None:
+        self.share_messages = share_messages
         self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
         self._session_id = session_id
         self._payload_chunks = payload_chunks
