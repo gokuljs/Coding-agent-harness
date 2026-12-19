@@ -1,1 +1,179 @@
-"""Feedback providers for the current execution environment."""
+"""Translate workspace events into approved, versioned verification checks."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Protocol
+
+from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
+from ..configuration import Settings, load_settings
+from ..discovery import Package, discover
+from ..state import Check, CheckResult, Finding
+from .lsp import LanguageServerError, LanguageServers
+
+Command = tuple[str, ...]
+Authorize = Callable[[Command, Path, tuple[Path, ...]], Awaitable[bool]]
+
+
+class Output(Protocol):
+    stdout: str
+    stderr: str
+    exit_code: int | None
+    timed_out: bool
+    truncated: bool
+
+
+@dataclass(frozen=True)
+class _Action:
+    package: Package
+    argv: Command
+    document: str = ""
+    fallback: Command = ()
+
+
+_SERVERS = {
+    "python": ("pyright-langserver", "--stdio"),
+}
+_LANGUAGES = {".py": "python", ".pyi": "python"}
+
+
+def _source(root: Path, relative: str) -> str:
+    parts = path_parts(relative)
+    if not exportable(parts):
+        raise ValueError("Document is outside the source workspace.")
+    directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        with open_parent(directory, parts) as parent:
+            entry = read_entry(parent, parts[-1], limit=2 * 1024 * 1024)
+    finally:
+        os.close(directory)
+    if entry is None or entry.kind != "file":
+        raise FileNotFoundError(relative)
+    return entry.data.decode("utf-8")
+
+
+def _diagnostic(path: str, item: dict) -> Finding:
+    pos = item["range"]["start"]
+    return Finding(
+        path, item["message"], str(item.get("code", "")), pos["line"] + 1, pos["character"] + 1,
+        {1: "error", 2: "warning", 3: "info", 4: "hint"}.get(item.get("severity"), "error"),
+    )
+
+
+def _fallback(package: Package, path: Path) -> Command:
+    relative = str(path.relative_to(package.root))
+    if relative.startswith("-"):
+        relative = "./" + relative
+    return ("pyright", "--outputjson", relative)
+
+
+def _affected(root: Path, packages: tuple[Package, ...], files: frozenset[str], package: Package):
+    for relative in sorted(files):
+        if not exportable(path_parts(relative)):
+            continue
+        path = root / relative
+        if not path.is_relative_to(package.root):
+            continue
+        language = _LANGUAGES.get(path.suffix)
+        if language != package.language and path not in package.manifests:
+            continue
+        if any(
+            other.root != package.root and other.root.is_relative_to(package.root)
+            and other.language == package.language and path.is_relative_to(other.root)
+            for other in packages
+        ):
+            continue
+        yield relative
+
+
+class ProviderSet:
+    """One engine provider per session. The root may be a local mirror of guest files."""
+
+    def __init__(
+        self, root: Path, processes, authorize: Authorize, execute: Callable[[Command, Path], Awaitable[Output]],
+        *, effective_root: Path | None = None,
+    ):
+        self.root = root.resolve()
+        self.effective_root = effective_root or processes.root
+        self.authorize = authorize
+        self.execute = execute
+        self.servers = LanguageServers(processes)
+        self._actions: dict[Check, _Action] = {}
+
+    def _register(self, name: str, action: _Action, files: frozenset[str], *, required: bool = True) -> Check:
+        definition = json.dumps([action.argv, action.fallback, str(action.package.root.relative_to(self.root))])
+        check = Check(name, hashlib.sha256(definition.encode()).hexdigest(), files, required)
+        self._actions[check] = action
+        return check
+
+    def _documents(self, package: Package, settings: Settings, affected: frozenset[str]) -> Iterable[Check]:
+        if not settings.active("lsp"):
+            return
+        argv = settings.command("lsp") or _SERVERS.get(package.language)
+        if not argv:
+            return
+        for relative in sorted(affected):
+            path = self.root / relative
+            if path.suffix not in _LANGUAGES or not path.is_file():
+                continue
+            action = _Action(package, argv, relative, _fallback(package, path))
+            yield self._register(f"lsp:{relative}", action, frozenset([relative]))
+
+    def checks(self, event: str, files: frozenset[str]) -> Iterable[Check]:
+        settings = load_settings(self.root)
+        if not settings.enabled:
+            return
+        packages = discover(self.root)
+        for package in packages:
+            affected = frozenset(_affected(self.root, packages, files, package))
+            if not affected and (files or event != "before_mutation"):
+                continue
+            if event in {"before_mutation", "file_changed", "completion_requested"}:
+                yield from self._documents(package, settings, affected)
+
+    def _definitions(self, package: Package) -> tuple[Path, ...]:
+        config = self.root / ".cipher" / "feedback.toml"
+        return (*package.manifests, config) if config.is_file() else package.manifests
+
+    def _location(self, action: _Action) -> tuple:
+        cwd = self.effective_root / action.package.root.relative_to(self.root)
+        path = self.effective_root / action.document
+        return action.argv, cwd, path, _LANGUAGES[path.suffix], _source(self.root, action.document)
+
+    async def _command(self, package: Package, argv: Command) -> CheckResult:
+        if not await self.authorize(argv, package.root, self._definitions(package)):
+            return CheckResult("denied")
+        output = await self.execute(argv, package.root)
+        if output.timed_out or output.exit_code is None:
+            return CheckResult("unknown", summary="Command did not complete.")
+        if output.exit_code != 0:
+            return CheckResult("failed", summary=(output.stderr or output.stdout)[-1500:])
+        return CheckResult("passed")
+
+    async def run(self, check: Check) -> CheckResult:
+        action = self._actions[check]
+        package = action.package
+        try:
+            if not action.document:
+                return await self._command(package, action.argv)
+            location = self._location(action)
+            try:
+                if not await self.authorize(action.argv, package.root, self._definitions(package)):
+                    return CheckResult("denied")
+                report = await self.servers.diagnostics(*location)
+            except (OSError, TimeoutError, EOFError, LanguageServerError):
+                if action.fallback:
+                    return await self._command(package, action.fallback)
+                raise
+            findings = tuple(_diagnostic(action.document, item) for item in report)
+            return CheckResult("failed" if any(f.severity == "error" for f in findings) else "passed", findings)
+        except (OSError, TimeoutError, EOFError, LanguageServerError):
+            return CheckResult("unavailable", summary="The checker or source file is unavailable.")
+
+    async def close(self) -> None:
+        await self.servers.close()

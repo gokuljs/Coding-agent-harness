@@ -73,3 +73,72 @@ class LanguageServerTests(unittest.IsolatedAsyncioTestCase):
     async def test_missing_server_is_not_a_clean_result(self):
         with self.assertRaises(FileNotFoundError):
             await self.servers.diagnostics(("missing",), self.root, self.root / "a", "test", "")
+
+
+class ProviderTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        from coding_agent.feedback.providers import ProviderSet
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.manager = ProcessManager(self.root)
+        self.addAsyncCleanup(self.manager.close)
+        self.approvals = []
+        self.providers = ProviderSet(self.root, self.manager, self.approve, self.execute)
+        self.addAsyncCleanup(self.providers.close)
+        self.allowed = True
+        self.use_fallback = False
+
+    async def approve(self, argv, cwd, definitions):
+        self.approvals.append((argv, cwd, definitions))
+        if self.use_fallback and argv[0] == "pyright-langserver":
+            raise FileNotFoundError
+        return self.allowed
+
+    async def execute(self, argv, cwd):
+        from types import SimpleNamespace
+
+        self.assertEqual(argv, ("pyright", "--outputjson", "example.py"))
+        return SimpleNamespace(exit_code=1, stdout="wrong type", stderr="", truncated=False, timed_out=False)
+
+    def install(self, binary):
+        import os
+        from unittest.mock import patch
+
+        fake = self.root / binary
+        fake.write_text(f"#!{sys.executable}\n" + SERVER)
+        fake.chmod(0o755)
+        self.enterContext(patch.dict(os.environ, {"PATH": str(self.root)}))
+
+    async def check(self, relative, text):
+        (self.root / relative).write_text(text)
+        check, = self.providers.checks("file_changed", frozenset([relative]))
+        return await self.providers.run(check)
+
+    async def test_pyright_verifies_a_fix_and_preserves_locations(self):
+        (self.root / "pyproject.toml").touch()
+        self.install("pyright-langserver")
+        bad = await self.check("example.py", '# example\nn: int = "bad"')
+        self.assertEqual(self.approvals[0][:2], (("pyright-langserver", "--stdio"), self.root))
+        self.assertEqual(bad.status, "failed")
+        finding, = bad.findings
+        self.assertEqual((finding.path, finding.line, finding.column, finding.code), ("example.py", 2, 3, "42"))
+        fixed = await self.check("example.py", "# example\nn: int = 1")
+        self.assertEqual(fixed.status, "passed")
+        self.assertEqual(fixed.findings, ())
+
+    async def test_missing_server_requests_separate_permission_for_fallback(self):
+        (self.root / "pyproject.toml").touch()
+        self.use_fallback = True
+        result = await self.check("example.py", "bad")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual([a[0][0] for a in self.approvals], ["pyright-langserver", "pyright"])
+
+    async def test_denied_diagnostic_does_not_start_a_fallback(self):
+        (self.root / "pyproject.toml").touch()
+        self.install("pyright-langserver")
+        self.allowed = False
+        self.assertEqual((await self.check("example.py", "bad")).status, "denied")
+        self.assertFalse((self.root / "launches").exists())
+        self.assertEqual(len(self.approvals), 1)
