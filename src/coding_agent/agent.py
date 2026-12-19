@@ -162,6 +162,7 @@ class AgentSession:
         self._closed = False
         self._command: str | None = None
         self._notify_pending = False
+        self._pending_count = 0
         self._history_change: str | None = None
         self._fresh_results = False
 
@@ -297,7 +298,7 @@ class AgentSession:
                 self._message("assistant", "No pending memory suggestions.")
             if name == "clear":
                 project.skills.clear()
-                project.corrections.items.clear()
+                project.corrections.clear()
                 project.reload()
                 self._private = self._private_tools or project.private
                 self._replace_history(self._history[:1], "clear")
@@ -422,7 +423,8 @@ class AgentSession:
 
     def _update_pending(self) -> None:
         if self._project:
-            self._send({"type": "memory_pending", "count": self._project.memory.pending_count})
+            self._pending_count = self._project.memory.pending_count
+            self._send({"type": "memory_pending", "count": self._pending_count})
 
     async def close(self) -> None:
         self._record("session_close", {})
@@ -552,6 +554,12 @@ class AgentSession:
                     self._steering.clear()
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
+            if self._project and not self._closed:
+                if self.feedback and outcome == "completed":
+                    self._project.memory.propose_lessons(self.feedback.state.history)
+                if self._project.memory.pending_count != self._pending_count:
+                    self._update_pending()
+                    self._notify_pending = True
             self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
     async def _request_model(self) -> tuple[PreparedRequest, ModelResponse]:

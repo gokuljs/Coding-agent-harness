@@ -7,6 +7,7 @@ from pydantic_ai.messages import (
 )
 from pydantic_ai.tools import ToolDefinition
 
+from ..memory.corrections import temporary
 from . import prepare_request
 from .usage import TokenMeter
 
@@ -35,8 +36,11 @@ def transcript(history: list[ModelMessage], meter: TokenMeter, *, memory: bool =
     for message in history[1:]:
         for part in message.parts:
             if isinstance(part, UserPromptPart):
-                lines.append(f"User: {part.content}")
-            elif isinstance(part, TextPart):
+                text = str(part.content)
+                if memory and (temporary(text) or text.startswith("Conversation summary for reference.")):
+                    continue
+                lines.append(f"User: {text}")
+            elif not memory and isinstance(part, TextPart):
                 lines.append(f"Assistant: {part.content}")
             elif not memory and isinstance(part, ToolCallPart):
                 lines.append(f"Call {part.tool_name}: {excerpt(str(part.args), 1000)}")

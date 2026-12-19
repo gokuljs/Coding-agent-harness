@@ -7,6 +7,7 @@ from typing import Any
 
 from pydantic_ai.tools import ToolDefinition
 
+from coding_agent.feedback.configuration import load_settings
 from coding_agent.memory import ProjectMemory
 from coding_agent.memory.corrections import Corrections
 from coding_agent.skills import SkillRegistry
@@ -53,7 +54,12 @@ class ProjectContext:
                     or self.skills.active_instructions() or os.path.lexists(self.memory.root / ".cipher"))
 
     def invoke(self, text: str) -> None:
-        self.corrections.observe(text)
+        if suggestion := self.corrections.observe(text):
+            try:
+                if load_settings(self.memory.root).options.get("memory", {}).get("suggest_corrections", True):
+                    self.memory.propose(suggestion)
+            except (ValueError, OSError):
+                pass
         for name in re.findall(r"(?<![\w$])\$((?:superpowers:)?[a-z][a-z0-9-]*)(?![\w-])", text):
             try:
                 self.skills.activate(name, explicit=True)
