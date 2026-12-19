@@ -142,3 +142,27 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
         self.result.stderr = ""
         result = await self._run_tests("lib.rs")
         self.assertEqual(result.findings[0].symbol, "math::sum")
+
+    async def test_same_revision_fail_then_pass_keeps_failure_and_warns_of_flakiness(self):
+        from coding_agent.feedback.engine import FeedbackEngine
+
+        (self.root / "pyproject.toml").touch()
+        self.config.write_text("[lint]\nenabled=false\n[build]\nenabled=false")
+        engine = FeedbackEngine(self.root, providers=[self.providers])
+        self.addAsyncCleanup(engine.close)
+        self.result.stdout = "FAILED test_a.py::test_flake - timed out\n1 failed in 0.1s"
+        self.result.exit_code = 1
+        check, = await engine.dispatch("edit_batch_completed", ["a.py"])
+        # Force another run at the same revision, as in an explicit rerun.
+        del engine.state.results[check]
+        self.result.exit_code = 0
+        self.result.stdout = "1 passed in 0.1s"
+        await engine.dispatch("edit_batch_completed", ["a.py"])
+        self.assertEqual([r.status for _, r in engine.state.history], ["failed", "passed"])
+        self.assertIn("flaky", " ".join(engine.notices))
+        engine.notices.clear()
+        await engine.dispatch("file_changed", ["a.py"])
+        self.result.exit_code = 1
+        self.result.stdout = "1 failed in 0.1s"
+        await engine.dispatch("edit_batch_completed", ["a.py"])
+        self.assertFalse(engine.notices)

@@ -13,7 +13,7 @@ from typing import Protocol
 from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
-from ..state import Check, CheckResult, Finding
+from ..state import Check, CheckResult, Finding, Run
 from . import lint, testing
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
 
@@ -132,6 +132,20 @@ class ProviderSet:
         self.execute = execute
         self.servers = LanguageServers(processes)
         self._actions: dict[Check, _Action] = {}
+        self._revision = -1
+        self._test_status: dict[Check, str] = {}
+
+    def on_result(self, run: Run, result: CheckResult) -> str | None:
+        if not run.check.name.startswith("tests:") or result.status not in {"passed", "failed"}:
+            return None
+        if run.revision != self._revision:
+            self._test_status.clear()
+            self._revision = run.revision
+        previous = self._test_status.get(run.check)
+        self._test_status[run.check] = result.status
+        if previous and previous != result.status:
+            return f"Possibly flaky {run.check.name} at revision {run.revision}. Results changed from {previous} to {result.status}."
+        return None
 
     def _register(self, name: str, action: _Action, files: frozenset[str], *, required: bool = True) -> Check:
         definition = json.dumps([action.argv, action.fallback, str(action.package.root.relative_to(self.root))])
