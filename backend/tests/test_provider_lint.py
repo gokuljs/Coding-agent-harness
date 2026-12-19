@@ -91,3 +91,15 @@ class LintTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "failed")
         item, = result.findings
         self.assertEqual((item.path, item.line, item.column, item.code), ("app/main.ts", 2, 2, "lint/style/example"))
+
+    async def test_go_linter_preserves_distinct_findings_with_equal_counts(self):
+        (self.root / "go.mod").touch()
+        self.result.exit_code = 1
+        reports = []
+        for name, message in (("errcheck", "Ignored error"), ("unused", "Dead code")):
+            self.result.stdout = json.dumps({"Issues": [{"FromLinter": name, "Text": message,
+                "Pos": {"Filename": "main.go", "Line": 9, "Column": 2}}]})
+            reports.append(await self.lint("main.go"))
+        self.assertEqual(self.commands[0][0][0], "golangci-lint")
+        self.assertEqual([r.findings[0].code for r in reports], ["errcheck", "unused"])
+        self.assertEqual(reports[1].findings[0].path, "main.go")

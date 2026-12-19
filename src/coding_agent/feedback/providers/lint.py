@@ -8,6 +8,9 @@ from ..state import CheckResult, Finding
 
 
 def command(package: Package) -> tuple[str, ...]:
+    if package.language == "go":
+        return ("golangci-lint", "run", "--output.json.path=stdout", "--output.text.path=stderr",
+                "--show-stats=false", "./...")
     if package.language == "python":
         return ("ruff", "check", "--no-fix", "--no-cache", "--output-format=json", ".")
     if package.language in {"javascript", "typescript"}:
@@ -33,7 +36,13 @@ def _path(name: str, root: Path, cwd: Path) -> str:
 
 
 def _parse(tool: str, root: Path, cwd: Path, text: str):
-    if tool == "eslint":
+    if tool == "golangci-lint":
+        for issue in json.loads(text)["Issues"] or []:
+            point = issue["Pos"]
+            yield Finding(_path(point["Filename"], root, cwd), issue["Text"], issue["FromLinter"],
+                          point["Line"], point["Column"],
+                          "warning" if issue.get("Severity") == "warning" else "error")
+    elif tool == "eslint":
         for item in json.loads(text):
             path = _path(item["filePath"], root, cwd)
             for issue in item["messages"]:
