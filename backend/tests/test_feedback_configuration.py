@@ -32,3 +32,15 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(content=content), self.assertRaises(ValueError):
                 self.path.write_text(content)
                 load_settings(self.root)
+
+    def test_runtime_checks_reject_unsupported_launch_options(self):
+        self.path.parent.mkdir()
+        for name in ("runtime", "terminal", "browser"):
+            self.path.write_text(f'[{name}]\ncommand=["custom"]')
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                load_settings(self.root)
+        self.path.write_text("[browser]\nheadless=false")
+        with self.assertRaises(ValueError):
+            load_settings(self.root)
+        self.path.write_text("[browser]\nheadless=true")
+        self.assertTrue(load_settings(self.root).active("browser"))

@@ -7,13 +7,15 @@ from pathlib import Path
 
 from ..microvm_workspace import open_parent, read_entry
 
-_CHECKS = {"lsp", "lint", "tests", "build", "runtime", "browser", "terminal"}
+_COMMAND_CHECKS = {"lsp", "lint", "tests", "build"}
 _OPTIONS = {
     "feedback": {"enabled", "max_repair_attempts", "discovery", "baseline"},
     "tests": {"strategy", "full_suite"},
     "lint": {"automatic"},
     "build": {"trigger"},
-    "browser": {"headless"},
+    "runtime": {"enabled"},
+    "browser": {"enabled", "headless"},
+    "terminal": {"enabled"},
     "memory": {"suggest_corrections", "require_approval"},
     "verification": {"enabled", "require_fresh_evidence"},
 }
@@ -35,7 +37,7 @@ class Settings:
     options: dict = field(default_factory=dict)
 
     def active(self, name: str) -> bool:
-        if name in {"lsp", "lint", "tests", "build"} and not self.active("verification"):
+        if name in _COMMAND_CHECKS and not self.active("verification"):
             return False
         return self.enabled and self.options.get(name, {}).get("enabled", True)
 
@@ -53,7 +55,7 @@ def _valid(key: str, value: object) -> bool:
         return type(value) is int and 0 <= value <= 3
     if key in _CHOICES:
         return value in _CHOICES[key]
-    if key in {"require_approval", "require_fresh_evidence"}:
+    if key in {"require_approval", "require_fresh_evidence", "headless"}:
         return value is True
     return isinstance(value, bool)
 
@@ -73,7 +75,7 @@ def load_settings(root: Path) -> Settings:
         raise ValueError("Expected a regular .cipher/feedback.toml file.")
     data = tomllib.loads(entry.data.decode("utf-8"))
     for name, options in data.items():
-        allowed = _OPTIONS.get(name, set()) | ({"enabled", "command"} if name in _CHECKS else set())
+        allowed = _OPTIONS.get(name, set()) | ({"enabled", "command"} if name in _COMMAND_CHECKS else set())
         if not allowed or not isinstance(options, dict):
             raise ValueError("Invalid section in .cipher/feedback.toml.")
         if any(key not in allowed or not _valid(key, value) for key, value in options.items()):
