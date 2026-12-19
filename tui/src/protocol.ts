@@ -3,7 +3,7 @@ export const commands = ["context", "memory", "skills", "microcompact", "compact
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number] | "exit"; argument?: string }
   | { type: "prompt" | "steer"; text: string }
-  | { type: "approval"; approval_id: string; approved: boolean; cancelled?: boolean }
+  | { type: "approval"; approval_id: string; approved: boolean; trust?: boolean; cancelled?: boolean }
   | { type: "apply_patch" }
 
 export type ExecutionMode = "local" | "microvm"

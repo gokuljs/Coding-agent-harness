@@ -548,3 +548,23 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
     },
   }
 }
+
+test("persistent trust takes an explicit extra step during verification", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "approval" }))
+    act(() => emit({ type: "approval_required", approval_id: "check", name: "verification", details: "pytest" }))
+    await terminal.waitForFrame((frame) => frame.includes("Review verification"))
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Approve once"))
+    act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Trust command"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "check", approved: true, trust: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

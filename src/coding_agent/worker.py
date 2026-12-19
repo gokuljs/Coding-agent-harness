@@ -27,7 +27,7 @@ from coding_agent.trace_payloads import _mask_text, payload_chunks
 
 
 MAX_REQUEST_BYTES = 1_000_000
-_TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash"})
+_TOOL_NAMES = frozenset({"read", "grep", "glob", "write", "edit", "bash", "verification"})
 
 
 def _log(message: str, *, level: str = "INFO") -> None:

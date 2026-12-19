@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import inspect
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
@@ -35,6 +36,7 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
 
@@ -111,6 +113,7 @@ class AgentSession:
         emit: Callable[[dict[str, Any]], None],
         *,
         project: ProjectContext | None = None,
+        trust: TrustStore | None = None,
         limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
@@ -121,6 +124,9 @@ class AgentSession:
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
     ) -> None:
         self._project = project
+        self.trust = trust or TrustStore()
+        self._verification_prompt = False
+        self._trust_requested = False
         self._private_tools = any(t.name == "codebase_status" for t in tools.definitions)
         self._private = self._private_tools or bool(project and project.private)
         self._meter = TokenMeter(limits) if limits else None
@@ -407,6 +413,34 @@ class AgentSession:
         if clear_logs := getattr(self._tools, "clear_logs", None):
             clear_logs()
 
+    async def approve_verification(
+        self, command: Callable[[], VerificationCommand | Awaitable[VerificationCommand]],
+    ) -> bool:
+        async def resolve() -> VerificationCommand:
+            value = command()
+            return await value if inspect.isawaitable(value) else value
+
+        if self._closed or self._steering or self._approval:
+            return False
+        request = await resolve()
+        if self.trust.trusted(request):
+            return True
+        self._trust_requested = False
+        self._verification_prompt = True
+        try:
+            decision = await self._request_approval("verification", request.preview, tool_call_id=uuid4().hex)
+            if decision != "approved" or self._closed or self._steering:
+                return False
+            if request != await resolve():
+                self._send({"type": "warning", "message": "The check changed during approval. It did not run."})
+                return False
+            if self._trust_requested:
+                self.trust.grant(request)
+            return True
+        finally:
+            self._verification_prompt = False
+            self._trust_requested = False
+
     def _accept_approval(self, message: dict[str, Any]) -> None:
         approved = message.get("approved")
         if not isinstance(approved, bool):
@@ -419,6 +453,8 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
+        if self._verification_prompt and approved:
+            self._trust_requested = message.get("trust") is True
         if self._command and message.get("cancelled") is True:
             decision.set_result("cancelled")
         else:
@@ -649,6 +685,14 @@ class AgentSession:
         if self._observe is None and self._telemetry is None:
             return
         payload = data() if callable(data) else data
+        # Verification previews and grants are local controls. Replay consumes
+        # the resulting evidence without opening a prompt or consulting grants.
+        if self._verification_prompt and (
+            kind == "approval_decision"
+            or (kind == "input" and payload["message"].get("type") == "approval")
+            or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
+        ):
+            return
         if self._private and kind != "session_close":
             payload = private_event(kind, payload)
         if self._observe is not None:

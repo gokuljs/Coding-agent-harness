@@ -52,7 +52,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const connection = useRef<WorkerConnection>(null)
   const awaitingContext = useRef(false)
   const reviewActionSent = useRef<string | null>(null)
-  const pressedChoice = useRef<boolean | null>(null)
+  const pressedChoice = useRef<boolean | "trust" | null>(null)
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
@@ -65,7 +65,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
   const memory = memoryReview(approval?.name)
-  const [approvalChoice, setApprovalChoice] = useState(false)
+  const [approvalChoice, setApprovalChoice] = useState<boolean | "trust">(false)
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
 
@@ -245,12 +245,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
   }
 
-  function decide(approved: boolean, cancelled = false) {
+  function decide(choice: boolean | "trust", cancelled = false) {
+    const approved = !!choice
     const worker = connection.current
     if (!approval || !worker || reviewActionSent.current === approval.approval_id) return
     const id = approval.approval_id
     markReviewAction(id, memory ? "Sending decision…" : approved ? "Sending approval…" : "Sending denial…")
-    void worker.send({ type: "approval", approval_id: id, approved, ...(cancelled && { cancelled }) }).catch((error: unknown) => {
+    void worker.send({ type: "approval", approval_id: id, approved, ...(choice === "trust" && { trust: true }), ...(cancelled && { cancelled }) }).catch((error: unknown) => {
       undoReviewAction(id)
       addEntry("Approval could not be sent", errorText(error), colors.error)
     })
@@ -303,8 +304,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       return
     }
     if (reviewFeedback) return
-    if (key.name === "left") setApprovalChoice(false)
-    if (key.name === "right") setApprovalChoice(true)
+    if (key.name === "left") setApprovalChoice(approvalChoice === "trust")
+    if (key.name === "right") {
+      setApprovalChoice(approval?.name === "verification" && approvalChoice ? "trust" : true)
+    }
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
@@ -327,7 +330,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
             ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
             : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
 
-  function reviewButton(approved: boolean) {
+  function reviewButton(approved: boolean | "trust") {
     const selected = reviewFocused && approvalChoice === approved
     const yes = memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once")
     return (
@@ -347,7 +350,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved ? yes : memory?.no ?? "Deny"}
+        {selected ? "▸ " : "  "}{approved === "trust" ? "Trust command" : approved ? yes : memory?.no ?? "Deny"}
       </text>
     )
   }
@@ -418,6 +421,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
             : <box flexDirection="row" gap={2}>
                 {reviewButton(false)}
                 {reviewButton(true)}
+                {approval.name === "verification" && reviewButton("trust")}
               </box>}
         </box>
       )}
