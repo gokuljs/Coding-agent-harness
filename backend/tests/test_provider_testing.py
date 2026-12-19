@@ -177,3 +177,29 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
             finding, = result.findings
             self.assertEqual(finding.symbol, "login [admin]")
             self.assertEqual(finding.message, "login [admin]")
+
+    async def test_unittest_failure_has_a_stable_test_name_and_assertion(self):
+        (self.root / "pyproject.toml").touch()
+        self.config.write_text('[tests]\ncommand=["python", "-m", "unittest"]')
+        self.result.exit_code = 1
+        self.result.stderr = """F.s
+======================================================================
+FAIL: test_answer (test_app.Check.test_answer)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "test_app.py", line 5, in test_answer
+AssertionError: 41 != 42
+
+----------------------------------------------------------------------
+Ran 3 tests in 0.005s
+
+FAILED (failures=1, skipped=1)
+"""
+        report = await self._run_tests("app.py")
+        self.assertEqual(report.summary, "1 passed, 1 failed, 1 skipped.")
+        finding, = report.findings
+        self.assertEqual(finding.symbol, "test_answer (test_app.Check.test_answer)")
+        self.assertEqual(finding.message, "AssertionError: 41 != 42")
+        self.result.exit_code = 0
+        self.result.stderr = "Ran 1 test in 0.051s\n\nOK (expected failures=1)"
+        self.assertEqual((await self._run_tests("app.py")).status, "unknown")

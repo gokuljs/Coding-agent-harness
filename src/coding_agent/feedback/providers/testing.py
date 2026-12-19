@@ -80,10 +80,21 @@ def _counts(passed: int, failed: int, skipped: int, findings: tuple[Finding, ...
 def _python(text: str, exit_code: int, prefix: Path) -> CheckResult | None:
     if exit_code == 5 or re.search(r"^no tests ran\b", text, re.M):
         return CheckResult("unknown", summary="No tests discovered.")
-    unittest = re.search(r"^Ran (\d+) tests? in [\d.]+s\s+OK(?: \(skipped=(\d+)\))?\s*$", text, re.M)
+    unittest = re.search(r"^Ran (\d+) tests? in [\d.]+s\s+(OK|FAILED)(?: \(([^)]+)\))?\s*$", text, re.M)
     if unittest:
-        skipped = int(unittest[2] or 0)
-        return _counts(max(0, int(unittest[1]) - skipped), 0, skipped)
+        totals = {key: int(n) for key, n in re.findall(r"([a-z]+(?: [a-z]+)?)=(\d+)", unittest[3] or "")}
+        skipped = totals.get("skipped", 0) + totals.get("expected failures", 0)
+        failed = sum(totals.get(label, 0) for label in ("failures", "errors", "unexpected successes"))
+        findings = []
+        if unittest[2] == "FAILED":
+            failed = max(1, failed)
+            for section in re.split(r"^={10,}\n", text, flags=re.M):
+                if failure := re.match(r"(FAIL|ERROR|UNEXPECTED SUCCESS): (.+)", section):
+                    parts = re.split(r"^-{10,}\n", section, flags=re.M)
+                    traceback = parts[1].strip().splitlines() if len(parts) > 1 and failure[1] != "UNEXPECTED SUCCESS" else []
+                    detail = traceback[-1][:1000] if traceback else failure[1]
+                    findings.append(Finding(str(prefix), detail, "unittest", symbol=failure[2]))
+        return _counts(max(0, int(unittest[1]) - skipped - failed), failed, skipped, tuple(findings))
     summaries = re.findall(r"^=*\s*((?:\d+ [a-z]+(?:, )?)+) in [\d.]+s", text, re.M)
     if not summaries:
         return None
