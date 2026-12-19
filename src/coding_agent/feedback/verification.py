@@ -41,10 +41,10 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
                 and any(f.severity == "error" for f in diff.existing)):
             continue
         problems.append(f"{check.name} {result.status}")
-    if limits:
-        return Verdict("unverified", " · ".join(limits + problems))
     if problems:
-        return Verdict("blocked", " · ".join(problems))
+        return Verdict("blocked", " · ".join(problems + limits))
+    if limits:
+        return Verdict("unverified", " · ".join(limits))
     detail = f"{len(required)} checks reviewed"
     if existing:
         detail += f" · {existing} existing findings remain"
