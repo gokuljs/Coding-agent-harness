@@ -142,3 +142,16 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.check("example.py", "bad")).status, "denied")
         self.assertFalse((self.root / "launches").exists())
         self.assertEqual(len(self.approvals), 1)
+
+    async def test_web_package_shares_one_server_for_typescript_and_javascript(self):
+        (self.root / "tsconfig.json").write_text("{}")
+        (self.root / "package.json").write_text("{}")
+        self.install("typescript-language-server")
+        for extension in ("tsx", "jsx", "ts", "js"):
+            name = f"example.{extension}"
+            broken = await self.check(name, 'import "./bad";')
+            self.assertEqual(broken.status, "failed")
+            repaired = await self.check(name, "export const answer = 42")
+            self.assertEqual(repaired.status, "passed")
+        self.assertEqual(self.approvals[0][0], ("typescript-language-server", "--stdio"))
+        self.assertEqual((self.root / "launches").read_text(), "start\n")

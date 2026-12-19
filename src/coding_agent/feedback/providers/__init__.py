@@ -38,8 +38,20 @@ class _Action:
 
 _SERVERS = {
     "python": ("pyright-langserver", "--stdio"),
+    "typescript": ("typescript-language-server", "--stdio"),
+    "javascript": ("typescript-language-server", "--stdio"),
 }
-_LANGUAGES = {".py": "python", ".pyi": "python"}
+_LANGUAGES = {
+    ".py": "python", ".pyi": "python",
+    ".ts": "typescript", ".tsx": "typescriptreact", ".mts": "typescript", ".cts": "typescript",
+    ".js": "javascript", ".jsx": "javascriptreact", ".mjs": "javascript", ".cjs": "javascript",
+}
+
+
+def _family(language: str | None) -> str | None:
+    if language and language.removesuffix("react") in {"typescript", "javascript"}:
+        return "web"
+    return language
 
 
 def _source(root: Path, relative: str) -> str:
@@ -69,6 +81,13 @@ def _fallback(package: Package, path: Path) -> Command:
     relative = str(path.relative_to(package.root))
     if relative.startswith("-"):
         relative = "./" + relative
+    if _family(package.language) == "web":
+        if "typecheck" in package.scripts:
+            return (package.manager, "run", "typecheck")
+        argv = ("tsc", "--noEmit", "--pretty", "false")
+        if package.language == "javascript":
+            argv += ("--allowJs", "--checkJs", relative)
+        return argv
     return ("pyright", "--outputjson", relative)
 
 
@@ -80,11 +99,11 @@ def _affected(root: Path, packages: tuple[Package, ...], files: frozenset[str], 
         if not path.is_relative_to(package.root):
             continue
         language = _LANGUAGES.get(path.suffix)
-        if language != package.language and path not in package.manifests:
+        if _family(language) != _family(package.language) and path not in package.manifests:
             continue
         if any(
             other.root != package.root and other.root.is_relative_to(package.root)
-            and other.language == package.language and path.is_relative_to(other.root)
+            and _family(other.language) == _family(package.language) and path.is_relative_to(other.root)
             for other in packages
         ):
             continue
