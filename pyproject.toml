@@ -18,6 +18,11 @@ coding-agent-eval = "coding_agent.evals:main"
 coding-agent-replay = "coding_agent.replay:main"
 coding-agent-worker = "coding_agent.worker:main"
 
+[project.optional-dependencies]
+browser = [
+    "playwright>=1.60,<2",
+]
+
 [build-system]
 requires = ["uv_build>=0.13.7,<0.14"]
 build-backend = "uv_build"

@@ -19,7 +19,7 @@ def package(output: Path) -> None:
     }
     for module in (
         "execution/__init__", "execution/processes", "execution/guest",
-        "providers/runtime", "providers/http", "providers/destinations",
+        "providers/runtime", "providers/http", "providers/destinations", "providers/browser_probe",
     ):
         name = f"coding_agent/feedback/{module}.py"
         files[name] = repo / "src" / name
