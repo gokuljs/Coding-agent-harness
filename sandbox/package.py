@@ -28,9 +28,11 @@ def package(output: Path, profile: str = "cipher-base") -> None:
         "coding_agent/feedback/permissions.py": repo / "src" / "coding_agent" / "feedback" / "permissions.py",
         "coding_agent/microvm_runner.py": repo / "src" / "coding_agent" / "microvm_runner.py",
         "coding_agent/microvm_image.py": repo / "src" / "coding_agent" / "microvm_image.py",
+        "coding_agent/microvm_workspace.py": repo / "src" / "coding_agent" / "microvm_workspace.py",
         "coding_agent/tools.py": repo / "src" / "coding_agent" / "tools.py",
     }
     for module in (
+        "configuration",
         "execution/__init__", "execution/processes", "execution/guest",
         "providers/runtime", "providers/http", "providers/destinations", "providers/browser_probe", "providers/browser", "providers/terminal",
     ):

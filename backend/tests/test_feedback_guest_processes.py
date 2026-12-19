@@ -49,6 +49,18 @@ class GuestProcessTests(unittest.IsolatedAsyncioTestCase):
         self.tools = MicroVMTools(local, "us-east-1", "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher", "1", aws=AWS(), request=bridge)
         self.addAsyncCleanup(self.tools.close)
 
+    async def test_guest_browser_obeys_the_guest_copy_of_settings(self):
+        await self.tools.ensure_started()
+        settings = self.guest / ".cipher/feedback.toml"
+        settings.parent.mkdir()
+        settings.write_text("[browser]\nenabled=false")
+        with self.assertRaisesRegex(RemoteHTTPError, "disabled"):
+            await self.tools.prepare("browser", {"url": "http://localhost/"})
+        settings.write_text("[invalid")
+        with self.assertRaisesRegex(RemoteHTTPError, "feedback.toml"):
+            await self.tools.prepare("browser", {"url": "http://localhost/"})
+        self.assertFalse((self.tools.root / ".cipher").exists())
+
     def monitored_session(self):
         engine = FeedbackEngine(self.tools.root, "microvm")
 

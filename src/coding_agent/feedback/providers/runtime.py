@@ -12,6 +12,7 @@ from typing import Literal
 from pydantic import Field
 
 from ...tools import PreparedTool, WorkspaceToolError, _Arguments
+from ..configuration import load_settings
 from ..execution.processes import ProcessManager
 from .browser import BrowserRequest, BrowserResult, inspect
 from .destinations import Destinations
@@ -100,6 +101,19 @@ class RuntimeTools:
     def prepare(self, name, arguments):
         schema, _ = RUNTIME_TOOLS[name]
         args = schema.model_validate(arguments)
+
+        def check_enabled():
+            if name in {"service", "terminal"} and args.action == "stop":
+                return
+            section = "runtime" if name in {"service", "verify_http"} else name
+            try:
+                enabled = load_settings(self.processes.root).active(section)
+            except (OSError, ValueError) as error:
+                raise WorkspaceToolError("Cannot read the settings in .cipher/feedback.toml.") from error
+            if not enabled:
+                raise WorkspaceToolError(f"{name} is disabled in .cipher/feedback.toml.")
+
+        check_enabled()
         approval = None
         if name in ("verify_http", "browser"):
             try:
@@ -119,6 +133,8 @@ class RuntimeTools:
 
         async def execute():
             try:
+                # The project can change while the approval prompt is open.
+                check_enabled()
                 if name == "terminal":
                     result = await self.terminal(args)
                 elif name == "browser":

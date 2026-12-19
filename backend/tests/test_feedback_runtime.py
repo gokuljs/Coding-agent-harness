@@ -22,6 +22,34 @@ class RuntimeTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("python", tool.approval)
         return json.loads(await tool.execute())
 
+    async def test_disabled_providers_cannot_be_prepared_or_launched_after_approval(self):
+        self.addAsyncCleanup(self.tools.runtime.close)
+        path = self.root / ".cipher/feedback.toml"
+        path.parent.mkdir()
+        service = {"action": "start", "name": "api", "argv": [sys.executable, "-c", "pass"]}
+        pending = await self.tools.prepare("service", service)
+        self.assertIsNotNone(pending.approval)
+        path.write_text("[runtime]\nenabled=false\n[browser]\nenabled=false\n[terminal]\nenabled=false")
+        for name, args in (
+            ("service", service), ("terminal", service),
+            ("browser", {"url": "http://localhost/"}), ("verify_http", {"url": "http://localhost/"}),
+        ):
+            with self.subTest(name=name), self.assertRaisesRegex(WorkspaceToolError, "disabled"):
+                await self.tools.prepare(name, args)
+        with self.assertRaisesRegex(WorkspaceToolError, "disabled"):
+            await pending.execute()
+        self.assertFalse(self.tools.runtime.services)
+
+    async def test_disable_still_allows_stopping_a_service(self):
+        self.addAsyncCleanup(self.tools.runtime.close)
+        await self.service("start", argv=[sys.executable, "-c", "import time; time.sleep(30)"])
+        path = self.root / ".cipher/feedback.toml"
+        path.parent.mkdir()
+        path.write_text("[feedback]\nenabled=false")
+        with self.assertRaisesRegex(WorkspaceToolError, "disabled"):
+            await self.service("status")
+        self.assertEqual((await self.service("stop"))["status"], "stopped")
+
     async def test_session_close_stops_its_services(self):
         from coding_agent.agent import AgentSession
 
