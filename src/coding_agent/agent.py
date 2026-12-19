@@ -36,6 +36,7 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.feedback.changes import Snapshot
 from coding_agent.feedback.configuration import load_settings as feedback_settings
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.formatting import summary as feedback_summary, with_feedback
@@ -843,6 +844,13 @@ class AgentSession:
         self._record("output", {"event": event})
         self._send(event)
 
+    async def _before_tool(
+        self, name: str, arguments: dict[str, Any],
+    ) -> tuple[FeedbackEngine | None, Snapshot | None]:
+        if self.feedback and name in {"write", "edit", "bash", "service", "terminal", "browser", "verify_http"}:
+            return self.feedback, await self.feedback.before_tool(name, arguments)
+        return None, None
+
     async def _perform_tool(self, call: ToolCallPart) -> ToolReturnPart:
         if self._steering:
             return self._result(call, _STEERED, "interrupted")
@@ -886,10 +894,12 @@ class AgentSession:
                     return self._finish_tool(call, "The user denied this action.", "denied")
                 self._status("tool")
 
-            monitor = self.feedback if name in {
-                "write", "edit", "bash", "service", "terminal", "browser", "verify_http",
-            } else None
-            before = await monitor.before_tool(name, arguments) if monitor else None
+            # Preserve an accepted tool approval, but honor new steering while
+            # the baseline or its separate approval is still pending.
+            queued = len(self._steering)
+            monitor, before = await self._before_tool(name, arguments)
+            if len(self._steering) > queued:
+                return self._result(call, _STEERED, "interrupted")
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)

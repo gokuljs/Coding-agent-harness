@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 from pathlib import Path
@@ -27,6 +28,31 @@ class FeedbackReplayTests(SessionCase):
             await replay(events)
             for guard in guards:
                 guard.assert_not_called()
+
+    async def test_steering_at_baseline_approval_interrupts_the_approved_write(self):
+        (self.root / "pyproject.toml").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text(
+            '[feedback]\ndiscovery = "manual"\n[tests]\ncommand = ["echo", "private-check"]\n'
+        )
+        target = self.root / "app.py"
+        target.write_text("original")
+        engine = FeedbackEngine(self.root)
+        self.start(write(), answer("Left unchanged."), feedback=engine)
+        self.session.verification = VerificationSession(engine, self.session.approve_verification)
+        await self.session.handle({"type": "prompt", "text": "edit the example"})
+        await self.decision("write", approved=True)
+        async with asyncio.timeout(2):
+            while not any(e["type"] == "approval_required" and e["name"] == "verification" for e in self.events):
+                await asyncio.sleep(0)
+        instruction = "Don't touch app.py today"
+        await self.send(type="steer", text=instruction)
+        await self.session.close()
+        self.assertEqual(target.read_text(), "original")
+        self.assertIn(instruction, str(self.model.request.await_args))
+        self.assertEqual([e["data"]["outcome"] for e in self.tape if e["kind"] == "tool_outcome"], ["interrupted"])
+        self.assertNotIn("private-check", str(self.tape))
+        await self.offline(self.tape)
 
     async def test_replay_a_private_repair_and_command_from_a_published_tape(self):
         provider = Fixture("failed")

@@ -196,6 +196,11 @@ class _Cursor:
             message["approval_id"] = self.approval_ids.get(recorded_id, recorded_id)
         return message
 
+    async def wait_for_inputs(self) -> None:
+        # Summaries and private baseline approvals may pause for steering.
+        while not self.failure and self.next and self.next["kind"] in _REPLAY_INPUTS:
+            await self.changed.wait()
+
     async def result(self, success: str, failure: str) -> dict[str, Any]:
         while not self.failure:
             event = self.next
@@ -306,10 +311,11 @@ async def replay(events: list[dict[str, Any]]) -> None:
             return None
 
         async def _before_request(self) -> None:
-            # A real summary can take time. Accept steering and queued prompts
-            # recorded during that pause before advancing to the next model call.
-            while not cursor.failure and cursor.next and cursor.next["kind"] in _REPLAY_INPUTS:
-                await cursor.changed.wait()
+            await cursor.wait_for_inputs()
+
+        async def _before_tool(self, name: str, arguments: dict[str, Any]) -> tuple[None, None]:
+            await cursor.wait_for_inputs()
+            return None, None
 
     session = ReplaySession(
         _ReplayModel(cursor), _ReplayTools(cursor, definitions), lambda _: None, observe=cursor.observe
