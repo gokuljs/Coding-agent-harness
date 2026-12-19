@@ -7,6 +7,7 @@ from unittest.mock import Mock
 from coding_agent.agent import AgentSession
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.tools import WorkspaceTools
+from test_context_session import SessionCase
 
 
 class ApprovalTests(unittest.IsolatedAsyncioTestCase):
@@ -56,3 +57,23 @@ class ApprovalTests(unittest.IsolatedAsyncioTestCase):
             return VerificationCommand(str(self.root), ("pytest",), "/app", "microvm", "v1", "digest")
         self.assertFalse(await self.session.approve_verification(guest_request))
         self.assertFalse(self.store.trusted(self.command()))
+
+
+
+class TrustReviewTests(SessionCase):
+    async def test_review_and_revoke_use_only_local_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = TrustStore(Path(directory))
+            self.start(trust=store)
+            command = VerificationCommand.local(self.root, ["echo", "hello"], self.root)
+            store.grant(command)
+            await self.send(type="command", name="trust")
+            self.assertIn(command.fingerprint[:12], str(self.events))
+            self.assertIn("local", str(self.events))
+            await self.send(type="command", name="trust", argument=f"revoke {command.fingerprint[:12]}")
+            self.assertFalse(store.trusted(command))
+            pending = asyncio.create_task(self.session.approve_verification(lambda: command))
+            await self.decision("verification")
+            self.assertFalse(await pending)
+            self.model.request.assert_not_awaited()
+            self.assertNotIn("hello", str(self.tape))

@@ -114,3 +114,11 @@ test("context, memory, skills and compaction commands stay out of model prompts"
   expect(() => parseSubmission("/clear\nplease wait")).toThrow("/clear")
   expect(() => parseSubmission("/memory delete")).toThrow("/memory")
 })
+
+test("trust controls stay local and reject ambiguous revocations", () => {
+  expect(parseSubmission("/trust")).toEqual({ type: "command", name: "trust" })
+  expect(parseSubmission("/trust revoke abcdef123456")).toEqual({
+    type: "command", name: "trust", argument: "revoke abcdef123456",
+  })
+  expect(() => parseSubmission("/trust revoke all")).toThrow("Use /trust")
+})

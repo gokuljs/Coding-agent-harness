@@ -16,12 +16,19 @@ Enter a command on its own line and press **Enter**. You can check `/context` du
 | --- | --- |
 | `/context` | Shows input usage by category, the model window, the space reserved for a reply and the automatic compaction thresholds. |
 | `/memory` | Lists saved project knowledge and offers pending suggestions for review. Use `/memory review` to go straight to pending changes. |
+| `/trust` | Lists this workspace’s trusted verification commands. Use `/trust revoke <id>` to remove one. |
 | `/skills` | Lists available skills, their sources and which are active. Use `/skills code-review` to activate one, or include `$code-review` in your prompt. |
 | `/microcompact` | Trims older tool results without calling the model or changing project memory. |
 | `/compact` | Asks the model to summarize the conversation and queues useful project facts for review. You can continue the current task. |
 | `/clear` | Reviews pending and newly extracted suggestions before clearing the conversation. Saved project memory remains available. |
 
 Use `/steer <message>` to redirect an active run. In MicroVM mode, use `/apply` to review sandbox changes before copying them to the local project.
+
+## Approve a verification command
+
+Press **Tab** to focus the preview. Check the command, directory, execution environment and image version. Use **←/→** to choose **Deny**, **Approve once** or **Trust command**, then press **Enter**.
+
+Trust applies to that command and its definitions in this workspace. A changed script needs fresh approval. Cipher stores grants outside the project and identifies them by a short ID. Model requests to run Bash, edit files or apply a sandbox patch still need their own approval.
 
 ## Read the context meter
 

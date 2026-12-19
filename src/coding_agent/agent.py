@@ -232,7 +232,7 @@ class AgentSession:
         if name == "context":
             self.show_context()
             return
-        if not self._project or name not in ("skills", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
+        if not self._project or name not in ("skills", "trust", "memory", "exit", "clear", "microcompact", "compact") or not isinstance(argument, str):
             self._send({"type": "error", "message": "Unknown command."})
             return
         if self._task is not None:
@@ -252,6 +252,9 @@ class AgentSession:
             if name == "microcompact":
                 if not self._trim():
                     self._message("assistant", "No older tool output to trim.")
+                return
+            if name == "trust":
+                self._message("assistant", self.trust.review(project.memory.root, argument))
                 return
             if name == "skills":
                 result = project.skills.activate(argument, explicit=True) if argument else project.skills.inspect()

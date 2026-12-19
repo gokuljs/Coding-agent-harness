@@ -1,4 +1,4 @@
-export const commands = ["context", "memory", "skills", "microcompact", "compact", "clear"] as const
+export const commands = ["context", "trust", "memory", "skills", "microcompact", "compact", "clear"] as const
 
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number] | "exit"; argument?: string }
@@ -173,6 +173,12 @@ export function parseSubmission(text: string): WorkerRequest | undefined {
     const name = commands.find((command) => command === verb)
     if (name) {
       if (!argument) return { type: "command", name }
+      if (name === "trust") {
+        if (!/^\/trust\s+revoke\s+[0-9a-f]{12}$/u.test(draft)) {
+          throw new Error("Use /trust or /trust revoke <id>.")
+        }
+        return { type: "command", name, argument: `revoke ${extra}` }
+      }
       if (name === "skills" && !extra) return { type: "command", name, argument }
       if (name === "memory" && argument === "review" && !extra) return { type: "command", name, argument }
       if (name === "skills") throw new Error("Use /skills or /skills followed by one skill name.")

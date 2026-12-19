@@ -96,3 +96,25 @@ class TrustStore:
         with os.fdopen(fd, "w") as stream:
             # Do not write arguments or configuration contents into the trust store.
             json.dump([command.argv[0], command.cwd, command.environment, command.image_version], stream)
+
+    def review(self, workspace: Path, argument: str = "") -> str:
+        folder = self._folder(str(workspace.resolve()))
+        entries = sorted(
+            path for path in folder.glob("?" * 64)
+            if not path.is_symlink() and path.is_file() and all(c in "0123456789abcdef" for c in path.name)
+        )
+        if argument:
+            action, _, key = argument.partition(" ")
+            matches = [path for path in entries if path.name.startswith(key)]
+            if action != "revoke" or len(key) != 12 or len(matches) != 1:
+                raise ValueError("Use /trust to find a grant, then /trust revoke <id>.")
+            matches[0].unlink()
+            return f"Revoked {key}. This command will require approval again."
+        if not entries:
+            return "No trusted verification commands for this workspace."
+        lines = ["Trusted verification commands · /trust revoke <id>"]
+        for path in entries:
+            executable, cwd, environment, image = json.loads(path.read_text())
+            target = f"{environment} · {image}" if image else environment
+            lines.append(f"{path.name[:12]}  {executable} · {cwd} · {target}")
+        return "\n".join(lines)
