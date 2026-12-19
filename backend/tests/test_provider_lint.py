@@ -103,3 +103,23 @@ class LintTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.commands[0][0][0], "golangci-lint")
         self.assertEqual([r.findings[0].code for r in reports], ["errcheck", "unused"])
         self.assertEqual(reports[1].findings[0].path, "main.go")
+
+    async def test_clippy_keeps_only_the_primary_diagnostic_in_the_selected_crate(self):
+        (self.root / "Cargo.toml").touch()
+        package = self.root / "app"
+        package.mkdir()
+        (package / "Cargo.toml").touch()
+        item = {"reason": "compiler-message", "message": {
+            "message": "Wrong argument", "level": "error", "code": {"code": "E0308"},
+            "spans": [
+                {"file_name": "lib.rs", "line_start": 2, "column_start": 1, "is_primary": False},
+                {"file_name": "lib.rs", "line_start": 7, "column_start": 4, "is_primary": True},
+            ]
+        }}
+        self.result.stdout = "\n".join([json.dumps(item)] * 2)
+        self.result.exit_code = 101
+        report = await self.lint("app/lib.rs")
+        self.assertEqual(self.commands[0][0][:2], ("cargo", "clippy"))
+        self.assertEqual(self.commands[0][1], package)
+        finding, = report.findings
+        self.assertEqual((finding.code, finding.path, finding.line), ("E0308", "app/lib.rs", 7))

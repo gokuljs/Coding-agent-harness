@@ -8,6 +8,8 @@ from ..state import CheckResult, Finding
 
 
 def command(package: Package) -> tuple[str, ...]:
+    if package.language == "rust":
+        return ("cargo", "clippy", "--message-format=json")
     if package.language == "go":
         return ("golangci-lint", "run", "--output.json.path=stdout", "--output.text.path=stderr",
                 "--show-stats=false", "./...")
@@ -36,7 +38,20 @@ def _path(name: str, root: Path, cwd: Path) -> str:
 
 
 def _parse(tool: str, root: Path, cwd: Path, text: str):
-    if tool == "golangci-lint":
+    if tool == "cargo":
+        for row in text.splitlines():
+            record = json.loads(row)
+            if record["reason"] != "compiler-message":
+                continue
+            diagnostic = record["message"]
+            if diagnostic["level"] not in {"error", "warning"}:
+                continue
+            span = next((s for s in diagnostic["spans"] if s["is_primary"]), None)
+            if span:
+                code = (diagnostic.get("code") or {}).get("code", "")
+                yield Finding(_path(span["file_name"], root, cwd), diagnostic["message"], code,
+                              span["line_start"], span["column_start"], diagnostic["level"])
+    elif tool == "golangci-lint":
         for issue in json.loads(text)["Issues"] or []:
             point = issue["Pos"]
             yield Finding(_path(point["Filename"], root, cwd), issue["Text"], issue["FromLinter"],
