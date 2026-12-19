@@ -50,3 +50,6 @@ runpy.run_module("coding_agent.microvm_image", run_name="__main__")
 
     def test_web_bundle_selects_the_browser_probe_without_python_project_tools(self):
         self.assertEqual(self.manifest("cipher-web")["layers"], ["web"])
+
+    def test_go_bundle_selects_its_toolchains(self):
+        self.assertEqual(self.manifest("cipher-go")["layers"], ["go"])

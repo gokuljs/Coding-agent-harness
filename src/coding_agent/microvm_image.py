@@ -82,7 +82,20 @@ async def web_checks(root):
     return [*checks, "chromium"]
 
 
-CHECKS = {"python": python_checks, "web": web_checks}
+async def go_checks(root):
+    (root / "go.mod").write_text("module example.org/smoke\n\ngo 1.22\n")
+    (root / "fixture.go").write_text("package smoke\n\nfunc Value() int { return 42 }\n")
+    (root / "fixture_test.go").write_text(
+        'package smoke\n\nimport "testing"\n\nfunc TestValue(t *testing.T) {\n'
+        '\tif Value() != 42 {\n\t\tt.Fatal("wrong value")\n\t}\n}\n'
+    )
+    return await commands(
+        root, ["gopls", "version"], ["go", "build", "./..."], ["go", "test", "./..."],
+        ["golangci-lint", "run", "./..."],
+    )
+
+
+CHECKS = {"python": python_checks, "web": web_checks, "go": go_checks}
 
 
 if __name__ == "__main__":

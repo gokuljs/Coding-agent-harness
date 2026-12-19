@@ -13,6 +13,7 @@ PROFILES = {
     "cipher-base": (),
     "cipher-python": ("python",),
     "cipher-web": ("web",),
+    "cipher-go": ("go",),
 }
 
 
