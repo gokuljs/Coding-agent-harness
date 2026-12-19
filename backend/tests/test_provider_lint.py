@@ -52,3 +52,42 @@ class LintTests(unittest.IsolatedAsyncioTestCase):
         (self.root / ".cipher/feedback.toml").write_text('[lint]\ncommand=["ruff","check","--fix"]')
         self.assertEqual((await self.lint("x.py")).status, "denied")
         self.assertFalse(self.commands)
+
+    async def test_eslint_warns_without_blocking_and_rechecks_after_edit(self):
+        from coding_agent.feedback.engine import FeedbackEngine
+
+        (self.root / "package.json").write_text("{}")
+        (self.root / "eslint.config.mjs").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text("[tests]\nenabled=false\n[build]\nenabled=false\n")
+        engine = FeedbackEngine(self.root, providers=[self.providers])
+        self.addAsyncCleanup(engine.close)
+        self.result.stdout = json.dumps([{"filePath": str(self.root / "app.js"), "messages": [
+            {"line": 3, "column": 9, "ruleId": "no-debugger", "severity": 1, "message": "Debugger statement"}
+        ]}])
+        check, = await engine.dispatch("edit_batch_completed", ["app.js"])
+        self.assertEqual(self.commands[0][0][0], "eslint")
+        self.assertEqual(engine.state.results[check].status, "passed")
+        finding, = engine.state.results[check].findings
+        self.assertEqual((finding.code, finding.path, finding.severity), ("no-debugger", "app.js", "warning"))
+        await engine.dispatch("file_changed", ["app.js"])
+        self.assertEqual(engine.state.results[check].status, "stale")
+        self.result.stdout = "[]"
+        await engine.dispatch("edit_batch_completed", ["app.js"])
+        self.assertFalse(engine.state.results[check].findings)
+        self.assertEqual(len(self.commands), 2)
+
+    async def test_biome_rule_uses_workspace_relative_path_and_byte_offsets(self):
+        app = self.root / "app"
+        app.mkdir()
+        (app / "tsconfig.json").write_text("{}")
+        (app / "biome.json").write_text("{}")
+        self.result.stdout = json.dumps({"diagnostics": [{
+            "category": "lint/style/example", "severity": "error", "description": "Invalid value",
+            "location": {"path": {"file": "main.ts"}, "span": [5, 8], "sourceCode": "☃\n value"}
+        }]})
+        result = await self.lint("app/main.ts")
+        self.assertEqual(self.commands[0][0][0], "biome")
+        self.assertEqual(result.status, "failed")
+        item, = result.findings
+        self.assertEqual((item.path, item.line, item.column, item.code), ("app/main.ts", 2, 2, "lint/style/example"))

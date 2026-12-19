@@ -10,6 +10,14 @@ from ..state import CheckResult, Finding
 def command(package: Package) -> tuple[str, ...]:
     if package.language == "python":
         return ("ruff", "check", "--no-fix", "--no-cache", "--output-format=json", ".")
+    if package.language in {"javascript", "typescript"}:
+        biome = any(path.name in {"biome.json", "biome.jsonc"} for path in package.manifests)
+        tool = "biome" if biome else "eslint"
+        binary = f"node_modules/.bin/{tool}"
+        executable = binary if (package.root / binary).is_file() else tool
+        if biome:
+            return (executable, "lint", "--reporter=json", ".")
+        return (executable, "--format", "json", ".")
     return ()
 
 
@@ -25,7 +33,25 @@ def _path(name: str, root: Path, cwd: Path) -> str:
 
 
 def _parse(tool: str, root: Path, cwd: Path, text: str):
-    if tool == "ruff":
+    if tool == "eslint":
+        for item in json.loads(text):
+            path = _path(item["filePath"], root, cwd)
+            for issue in item["messages"]:
+                yield Finding(path, issue["message"], issue.get("ruleId") or "",
+                              issue.get("line", 0), issue.get("column", 0),
+                              "error" if issue.get("severity", 2) == 2 else "warning")
+    elif tool == "biome":
+        for issue in json.loads(text)["diagnostics"]:
+            location = issue["location"]
+            name = location["path"]["file"]
+            line = column = 0
+            if location.get("sourceCode") and location.get("span"):
+                prefix = location["sourceCode"].encode()[:location["span"][0]].decode("utf-8")
+                line = prefix.count("\n") + 1
+                column = len(prefix.rpartition("\n")[2]) + 1
+            severity = "error" if issue["severity"] in {"error", "fatal"} else "warning"
+            yield Finding(_path(name, root, cwd), issue["description"], issue["category"], line, column, severity)
+    elif tool == "ruff":
         for item in json.loads(text):
             point = item["location"]
             yield Finding(_path(item["filename"], root, cwd), item["message"], item["code"] or "",
