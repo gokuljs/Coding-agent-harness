@@ -319,6 +319,9 @@ class AgentSession:
             if name == "clear":
                 project.skills.clear()
                 project.corrections.clear()
+                if self.feedback:
+                    self.feedback.begin_turn()
+                    self.feedback.state.history.clear()
                 project.reload()
                 self._private = self._private_tools or project.private
                 self._replace_history(self._history[:1], "clear")
