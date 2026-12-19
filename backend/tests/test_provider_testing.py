@@ -103,3 +103,24 @@ class TestSelection(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "failed")
         self.assertEqual(result.findings[0].symbol, "login")
         self.assertIn("expected 401", result.findings[0].message)
+
+    async def test_go_tracks_subtests_and_the_package_that_failed(self):
+        (self.root / "go.mod").write_text("module sample")
+        self.result.stdout = (
+            '{"Action":"pass","Package":"a","Test":"TestMap/one"}\n'
+            '{"Action":"output","Package":"b","Test":"TestMap/one","Output":"map_test.go:2: got bad key"}\n'
+            '{"Action":"fail","Package":"b","Test":"TestMap/one"}\n'
+            '{"Action":"fail","Package":"b","Test":"TestMap"}\n'
+            '{"Action":"fail","Package":"b"}\n'
+        )
+        self.result.exit_code = 1
+        result = await self._run_tests("map.go")
+        self.assertEqual(result.status, "failed")
+        finding, = result.findings
+        self.assertEqual(finding.symbol, "b.TestMap/one")
+        self.assertIn("got bad key", finding.message)
+        self.result.exit_code = 0
+        self.result.stdout = '{"Action":"pass","Package":"a","Test":"TestMap/one"}\n'
+        self.assertEqual((await self._run_tests("map.go")).status, "passed")
+        self.result.stdout = '{"Action":"skip","Package":"a"}\n'
+        self.assertEqual((await self._run_tests("map.go")).status, "unknown")

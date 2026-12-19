@@ -127,6 +127,38 @@ def _web(text: str, prefix: Path) -> CheckResult | None:
     return None
 
 
+def _go(text: str, prefix: Path) -> CheckResult:
+    statuses = {}
+    logs = {}
+    parents = set()
+    for row in text.splitlines():
+        if not row.startswith("{"):
+            continue
+        try:
+            event = json.loads(row)
+        except ValueError:
+            continue
+        name, package = event.get("Test"), event.get("Package")
+        if not name or not package:
+            continue
+        identity = f"{package}.{name}"
+        if "/" in name:
+            parents.add(f"{package}.{name.rsplit('/', 1)[0]}")
+        if event["Action"] in ("pass", "fail", "skip"):
+            statuses[identity] = event["Action"]
+        elif event["Action"] == "output":
+            message = event["Output"].strip()
+            if message and not message.startswith(("===", "---")):
+                logs[identity] = message[:1000]
+    leaves = {k: v for k, v in statuses.items() if k not in parents}
+    failures = tuple(
+        Finding(str(prefix), logs.get(test, "Test failed"), "go test", symbol=test)
+        for test, status in leaves.items() if status == "fail"
+    )
+    return _counts(sum(v == "pass" for v in leaves.values()), len(failures),
+                   sum(v == "skip" for v in leaves.values()), failures)
+
+
 def report(language: str, output, prefix: Path) -> CheckResult:
     text = re.sub(r"\x1b\[[0-9;]*m", "", output.stdout + "\n" + output.stderr)
     result = None
@@ -134,6 +166,8 @@ def report(language: str, output, prefix: Path) -> CheckResult:
         result = _python(text, output.exit_code, prefix)
     elif language in {"javascript", "typescript"}:
         result = _web(text, prefix)
+    elif language == "go":
+        result = _go(text, prefix)
     if output.exit_code and (not result or result.status == "passed"):
         return CheckResult("failed", summary=text.strip()[-1500:])
     return result or CheckResult("unknown", summary="No executed tests confirmed.")
