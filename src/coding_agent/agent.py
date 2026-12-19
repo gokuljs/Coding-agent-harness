@@ -48,7 +48,7 @@ from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
 from coding_agent.tools import PreparedTool as LocalTool
-from coding_agent.trace_payloads import contains_credentials
+from coding_agent.trace_payloads import contains_credentials, trace_event
 
 
 class InputLimitExceeded(ValueError):
@@ -834,11 +834,12 @@ class AgentSession:
             or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
         ):
             return
-        if self._private and kind != "session_close":
-            payload = private_event(kind, payload)
+        recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
         if self._observe is not None:
-            self._observe(kind, payload)
-        self._trace(lambda telemetry: telemetry.observe(kind, payload, tool_call_id=tool_call_id))
+            self._observe(kind, recorded)
+        self._trace(lambda telemetry: telemetry.observe(
+            kind, trace_event(kind, payload, recorded), tool_call_id=tool_call_id,
+        ))
 
     def _emit(self, event: dict[str, Any]) -> None:
         self._record("output", {"event": event})

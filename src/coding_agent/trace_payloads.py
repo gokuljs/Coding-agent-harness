@@ -90,6 +90,22 @@ def native_request_attributes(data: dict[str, Any], *, history_start: int = 0) -
     return attributes
 
 
+def trace_event(kind: str, original: dict[str, Any], recorded: dict[str, Any]) -> dict[str, Any]:
+    """Restore billing metadata for private traces without changing replay events."""
+    if kind != "model_response" or not recorded.get("private"):
+        return recorded
+    response = original["response"]
+    # Usage details, provider headers and response metadata can contain arbitrary data.
+    usage = {
+        key: value for key, value in response["usage"].items()
+        if key in {"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"}
+        and type(value) is int
+    }
+    fields = {key: _mask_text(response[key]) for key in ("model_name", "provider_name", "finish_reason")
+              if response.get(key)}
+    return {**recorded, "response": {**recorded["response"], **fields, "usage": usage}}
+
+
 def native_response_attributes(data: dict[str, Any]) -> dict[str, AttributeValue]:
     response = ModelMessagesTypeAdapter.validate_python([data["response"]])[0]
     if not isinstance(response, ModelResponse):
