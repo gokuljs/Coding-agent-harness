@@ -71,7 +71,17 @@ class MicroVMFlowTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn("+guest change", reviewed.preview)
                     self.assertEqual(note.read_text(), "original\n")
 
+                    original = list(remote.original_upload)
+                    self.assertEqual(original, remote.baseline)
                     await reviewed.apply()
+                    self.assertNotEqual(remote.baseline, original)
+                    update = await remote.prepare("edit", {
+                        "path": "note.txt", "old_text": "guest change", "new_text": "second change",
+                    })
+                    await update.execute()
+                    follow_up = await remote.review_patch()
+                    self.assertIn("-guest change", follow_up.preview)
+                    self.assertEqual(remote.original_upload, original)
                     self.assertEqual(note.read_text(), "guest change\n")
                 finally:
                     try:

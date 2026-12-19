@@ -134,6 +134,7 @@ class MicroVMTools:
         self.image = image
         self.version = version
         self.vm_id: str | None = None
+        self.original_upload: list[dict[str, Any]] = []
         self.baseline: list[dict[str, Any]] = []
         self._aws = aws
         self.activity = activity
@@ -211,7 +212,9 @@ class MicroVMTools:
     async def _start(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
-        self.baseline = await asyncio.to_thread(collect_workspace, self.root)
+        self.original_upload = await asyncio.to_thread(collect_workspace, self.root)
+        # /apply advances the local patch baseline, never the original review snapshot.
+        self.baseline = [dict(item) for item in self.original_upload]
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
         prefix = f"arn:{self.image.split(':')[1]}:lambda:{self.region}:aws:network-connector:aws-network-connector:"
