@@ -7,7 +7,26 @@ import hashlib
 import json
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+from pydantic_ai.tools import ToolDefinition
+
+
+class SymbolQuery(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    action: Literal["definition", "references", "hover", "signature"]
+    path: str = Field(min_length=1)
+    line: int = Field(ge=1)
+    column: int = Field(ge=1)
+
+
+LANGUAGE_TOOL = ToolDefinition(
+    name="code_intelligence",
+    description="Query a workspace document at a one-based line and UTF-16 column.",
+    parameters_json_schema=SymbolQuery.model_json_schema(),
+    strict=False,
+)
 
 
 class LanguageServerError(Exception):
@@ -162,6 +181,21 @@ class LanguageServers:
             # previous edit. Ask a fresh process about this revision alone.
             async with self._document(argv, cwd, path, language, text) as client:
                 return await client.diagnostics(path.as_uri())
+
+    async def query(
+        self, query: SymbolQuery, argv: tuple[str, ...], cwd: Path, path: Path, language: str, text: str,
+    ) -> str:
+        method = "signatureHelp" if query.action == "signature" else query.action
+        params = {
+            "textDocument": {"uri": path.as_uri()},
+            "position": {"line": query.line - 1, "character": query.column - 1},
+        }
+        if method == "references":
+            params["context"] = {"includeDeclaration": True}
+        async with self._document(argv, cwd, path, language, text) as client:
+            result = await client.request("textDocument/" + method, **params)
+        rendered = json.dumps(result, ensure_ascii=False)
+        return rendered if len(rendered) <= 8192 else rendered[:8192] + "\n[Results truncated]"
 
     async def _stop(self, key: str) -> None:
         client = self._clients.pop(key, None)

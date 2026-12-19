@@ -14,7 +14,7 @@ from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
 from ..state import Check, CheckResult, Finding
-from .lsp import LanguageServerError, LanguageServers
+from .lsp import LanguageServerError, LanguageServers, SymbolQuery
 
 Command = tuple[str, ...]
 Authorize = Callable[[Command, Path, tuple[Path, ...]], Awaitable[bool]]
@@ -201,6 +201,19 @@ class ProviderSet:
             return CheckResult("failed" if any(f.severity == "error" for f in findings) else "passed", findings)
         except (OSError, TimeoutError, EOFError, LanguageServerError):
             return CheckResult("unavailable", summary="The checker or source file is unavailable.")
+
+    async def query(self, action: str, path: str, line: int, column: int) -> str:
+        request = SymbolQuery(action=action, path=path, line=line, column=column)
+        path_parts(path)
+        for check in self.checks("file_changed", frozenset([path])):
+            if not check.name.startswith("lsp:"):
+                continue
+            target = self._actions[check]
+            location = self._location(target)
+            if not await self.authorize(target.argv, target.package.root, self._definitions(target.package)):
+                return "Language server use denied."
+            return await self.servers.query(request, *location)
+        raise ValueError("No language server configured for this document.")
 
     async def close(self) -> None:
         await self.servers.close()

@@ -31,6 +31,13 @@ while header := source.readline():
         send(id=request["id"], result={"capabilities": {}})
     elif "result" in request:
         assert request["result"] == [None]
+    elif method in ("textDocument/definition", "textDocument/references", "textDocument/hover", "textDocument/signatureHelp"):
+        query_uri = params["textDocument"]["uri"]
+        assert query_uri in opened
+        assert params["position"] == {"line": 0, "character": 1}
+        if method.endswith("references"):
+            assert params["context"]["includeDeclaration"]
+        send(id=request["id"], result={"method": method})
     elif method in ("textDocument/didOpen", "textDocument/didChange"):
         doc = params["textDocument"]
         uri, version = doc["uri"], doc["version"]
@@ -177,3 +184,21 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.approvals[0][0], ("rust-analyzer",))
         result = await self.check("src/lib.rs", "fn number() -> i32 { 1 }")
         self.assertEqual(result.status, "passed")
+
+    async def test_symbol_queries_share_an_approved_server(self):
+        (self.root / "pyproject.toml").touch()
+        (self.root / "file.py").write_text("x = 1")
+        self.install("pyright-langserver")
+        for operation, name in (("references", "references"), ("definition", "definition"),
+                                ("hover", "hover"), ("signature", "signatureHelp")):
+            result = await self.providers.query(operation, "file.py", 1, 2)
+            self.assertIn("textDocument/" + name, result)
+        self.assertEqual((self.root / "launches").read_text(), "start\n")
+
+    async def test_rejects_query_for_escaping_path_before_startup(self):
+        (self.root / "pyproject.toml").touch()
+        (self.root / "link.py").symlink_to(__file__)
+        for path in ("../file.py", "link.py", "/tmp/file.py"):
+            with self.assertRaises((ValueError, FileNotFoundError)):
+                await self.providers.query("definition", path, 1, 1)
+        self.assertEqual(self.approvals, [])
