@@ -14,7 +14,7 @@ from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
 from ..state import Check, CheckResult, Finding
-from . import lint
+from . import lint, testing
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
 
 Command = tuple[str, ...]
@@ -170,6 +170,10 @@ class ProviderSet:
                 argv = settings.command("lint") or lint.command(package)
                 if argv:
                     yield self._register("lint:" + scope, _Action(package, argv), affected)
+            if settings.active("tests"):
+                paths = tuple((self.root / name).relative_to(package.root) for name in sorted(affected))
+                argv = testing.command(package, settings, paths, completing=event == "completion_requested")
+                yield self._register("tests:" + scope, _Action(package, argv), affected)
 
     def _definitions(self, package: Package) -> tuple[Path, ...]:
         config = self.root / ".cipher" / "feedback.toml"
@@ -181,6 +185,8 @@ class ProviderSet:
         return action.argv, cwd, path, _LANGUAGES[path.suffix], _source(self.root, action.document)
 
     async def _command(self, package: Package, argv: Command, kind: str = "") -> CheckResult:
+        if not argv:
+            return CheckResult("unknown", summary="No safe test selection. Configure the test command.")
         if kind == "lint" and lint.writes_files(argv):
             return CheckResult("denied", summary="Run fixes through the ordinary edit approval flow.")
         if not await self.authorize(argv, package.root, self._definitions(package)):
@@ -188,6 +194,8 @@ class ProviderSet:
         output = await self.execute(argv, package.root)
         if output.timed_out or output.exit_code is None:
             return CheckResult("unknown", summary="Command did not complete.")
+        if kind == "tests":
+            return testing.report(package.language, output)
         if kind == "lint":
             cwd = self.effective_root / package.root.relative_to(self.root)
             return lint.report(argv, self.effective_root, cwd, output)
