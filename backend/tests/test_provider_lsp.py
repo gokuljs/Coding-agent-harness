@@ -155,3 +155,15 @@ class ProviderTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(repaired.status, "passed")
         self.assertEqual(self.approvals[0][0], ("typescript-language-server", "--stdio"))
         self.assertEqual((self.root / "launches").read_text(), "start\n")
+
+    async def test_go_diagnostics_stay_in_innermost_module(self):
+        (self.root / "go.mod").write_text("module example.com/outer")
+        module = self.root / "inner"
+        module.mkdir()
+        (module / "go.mod").write_text("module example.com/inner")
+        self.install("gopls")
+        error = await self.check("inner/main.go", 'package test\nvar value int = "bad"')
+        self.assertEqual(self.approvals[0][:2], (("gopls",), module))
+        self.assertEqual(error.status, "failed")
+        self.assertEqual(error.findings[0].path, "inner/main.go")
+        self.assertEqual((await self.check("inner/main.go", "package test\nvar value int = 1")).status, "passed")

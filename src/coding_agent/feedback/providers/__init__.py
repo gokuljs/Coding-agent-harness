@@ -37,11 +37,13 @@ class _Action:
 
 
 _SERVERS = {
+    "go": ("gopls",),
     "python": ("pyright-langserver", "--stdio"),
     "typescript": ("typescript-language-server", "--stdio"),
     "javascript": ("typescript-language-server", "--stdio"),
 }
 _LANGUAGES = {
+    ".go": "go",
     ".py": "python", ".pyi": "python",
     ".ts": "typescript", ".tsx": "typescriptreact", ".mts": "typescript", ".cts": "typescript",
     ".js": "javascript", ".jsx": "javascriptreact", ".mjs": "javascript", ".cjs": "javascript",
@@ -81,6 +83,8 @@ def _fallback(package: Package, path: Path) -> Command:
     relative = str(path.relative_to(package.root))
     if relative.startswith("-"):
         relative = "./" + relative
+    if package.language == "go":
+        return ("go", "build", "./...")
     if _family(package.language) == "web":
         if "typecheck" in package.scripts:
             return (package.manager, "run", "typecheck")
