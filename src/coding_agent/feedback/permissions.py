@@ -10,6 +10,64 @@ from collections.abc import Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+_CONFIGS = {
+    "package.json", "tsconfig.json", "biome.json", "bunfig.toml", "pytest.ini", "conftest.py",
+    "pyproject.toml", "setup.cfg", "tox.ini", "ruff.toml", ".ruff.toml", "pyrightconfig.json",
+    "go.mod", "go.work", ".golangci.yml", ".golangci.yaml", "Cargo.toml", "build.rs", "Makefile",
+}
+_CONFIG_PREFIXES = ("eslint.config.", ".eslintrc.", "jest.config.", "vite.config.", "vitest.config.",
+                    "playwright.config.")
+
+
+def _script_words(manifest: Path) -> Iterable[str]:
+    # Inspect lifecycle hooks and nested package scripts without invoking a shell.
+    with manifest.open("rb") as stream:
+        data = json.loads(stream.read(2 * 1024 * 1024))
+    scripts = data.get("scripts") if isinstance(data, dict) else None
+    if not isinstance(scripts, dict):
+        return
+    for script in scripts.values():
+        if isinstance(script, str):
+            lexer = shlex.shlex(script, posix=True, punctuation_chars=True)
+            lexer.whitespace_split = True
+            for token in lexer:
+                yield token
+                if token.replace("-", "_").isidentifier():
+                    yield f"node_modules/.bin/{token}"
+
+
+def project_inputs(root: Path, cwd: Path, argv: Sequence[str], definitions: Iterable[Path]) -> set[Path]:
+    """Find file arguments and implicit settings again at each approval and launch."""
+    paths = {root / item for item in definitions}
+    paths.add(root / ".cipher/feedback.toml")
+    for directory in (cwd, *cwd.parents):
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name in _CONFIGS or entry.name.startswith(_CONFIG_PREFIXES):
+                    paths.add(directory / entry.name)
+        if directory == root:
+            break
+
+    def include(directory: Path, words: Iterable[str]) -> None:
+        for word in words:
+            value = word.partition("=")[2] if word.startswith("-") else word
+            if not value or len(value) >= 4096:
+                continue
+            candidate = directory / value
+            if os.path.isfile(candidate):
+                paths.add(candidate)
+
+    include(cwd, argv[1:])
+    if argv and Path(argv[0]).name in {"npm", "bun", "pnpm", "yarn"}:
+        for manifest in tuple(paths):
+            if manifest.name == "package.json" and manifest.is_file():
+                if not manifest.resolve().is_relative_to(root):
+                    raise ValueError("Package manifest outside workspace.")
+                include(manifest.parent, _script_words(manifest))
+    if any(not path.resolve().is_relative_to(root) for path in paths):
+        raise ValueError("Verification definition outside workspace.")
+    return paths
+
 
 @dataclass(frozen=True)
 class VerificationCommand:
@@ -44,18 +102,7 @@ class VerificationCommand:
         executable = shutil.which(str(cwd / argv[0]) if "/" in argv[0] else argv[0], path=search)
         if not executable:
             raise FileNotFoundError("Verification executable unavailable.")
-        paths = {root / item for item in definitions}
-        # Bind interpreter scripts and configuration arguments, even when the
-        # project did not list them as manifests.
-        for arg in argv[1:]:
-            candidate = cwd / arg
-            if not arg.startswith("-") and len(arg) < 256 and candidate.is_file():
-                paths.add(candidate)
-        paths.add(root / ".cipher/feedback.toml")
-        for directory in (cwd, *cwd.parents):
-            paths.add(directory / "package.json")
-            if directory == root:
-                break
+        paths = project_inputs(root, cwd, argv, definitions)
         paths.add(Path(executable))
         identity = hashlib.sha256()
         for folder in (() if search_path else (root, cwd)):

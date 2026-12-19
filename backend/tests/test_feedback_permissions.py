@@ -37,6 +37,43 @@ class TrustTests(unittest.TestCase):
                 definition.write_text("changed")
                 self.assertFalse(self.store.trusted(self.command()))
 
+    def test_package_scripts_and_config_arguments_are_part_of_the_grant(self):
+        manager = self.root / "npm"
+        manager.write_text("#!/bin/sh\nexit 1")
+        manager.chmod(0o700)
+        (self.root / "package.json").write_text(
+            """{"scripts":{"test":"node 'verify file.js' --config=checks.yml && ./after.sh && test-runner"}}"""
+        )
+        (self.root / "node_modules/.bin").mkdir(parents=True)
+        files = [self.root / name for name in ("verify file.js", "checks.yml", "after.sh", "node_modules/.bin/test-runner")]
+        for path in files:
+            path.touch()
+        for search in (None, "/usr/bin:/bin"):
+            def command():
+                return VerificationCommand.local(
+                    self.root, [str(manager), "run", "test"], self.root, search_path=search,
+                )
+
+            for path in files:
+                with self.subTest(path=path, search_path=search):
+                    self.store.grant(command())
+                    path.write_text(path.read_text() + "changed")
+                    self.assertFalse(self.store.trusted(command()))
+
+    def test_configuration_changes_before_launch_invalidate_the_approval(self):
+        def command():
+            return VerificationCommand.local(self.root, [str(self.executable), "--config=rules.yml"], self.root)
+
+        for name in ("rules.yml", "pytest.ini", "eslint.config.cjs", "vitest.config.ts"):
+            path = self.root / name
+            with self.subTest(name=name):
+                before = command()
+                path.touch()
+                after = command()
+                self.assertNotEqual(before, after)
+                path.write_text("modified")
+                self.assertNotEqual(command(), after)
+
     def test_store_must_be_outside_workspace_and_symlinks_do_not_bypass_it(self):
         with self.assertRaises(ValueError):
             TrustStore(self.root / "grants").grant(self.command())
