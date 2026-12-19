@@ -148,6 +148,11 @@ def _bounded_json(value: Any, fallback: Any) -> str:
     return (encoded if len(encoded) <= _NATIVE_ATTRIBUTE_BYTES else _masked_json(fallback)).decode("utf-8")
 
 
+def contains_credentials(value: Any) -> bool:
+    """Use the trace redaction rules to switch the session to private recording."""
+    return _mask(value) != value
+
+
 def _masked_json(value: Any) -> bytes:
     return _json_bytes(_mask(value))
 

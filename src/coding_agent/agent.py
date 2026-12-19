@@ -47,6 +47,7 @@ from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
 from coding_agent.tools import PreparedTool as LocalTool
+from coding_agent.trace_payloads import contains_credentials
 
 
 class InputLimitExceeded(ValueError):
@@ -816,6 +817,12 @@ class AgentSession:
         if self._observe is None and self._telemetry is None:
             return
         payload = data() if callable(data) else data
+        # Protect the original model call before an edit preview or a checker
+        # can echo a credential. Replay keeps the shape of private interactions.
+        if not self._private and kind in {
+            "input", "model_response", "tool_prepared", "tool_executed", "tool_prepare_error", "tool_execute_error",
+        }:
+            self._private = contains_credentials(payload)
         # Verification previews and grants are local controls. Replay consumes
         # the resulting evidence without opening a prompt or consulting grants.
         if self._verification_prompt and (
