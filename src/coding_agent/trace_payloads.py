@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from typing import Any
 
@@ -103,15 +104,40 @@ def trace_event(kind: str, original: dict[str, Any], recorded: dict[str, Any]) -
     }
     fields = {key: _mask_text(response[key]) for key in ("model_name", "provider_name", "finish_reason")
               if response.get(key)}
-    return {**recorded, "response": {**recorded["response"], **fields, "usage": usage}}
+    # Compute the price before dropping provider-specific pricing context.
+    return {**recorded, "response": {**recorded["response"], **fields, "usage": usage},
+            "price": _price(_response(original))}
 
 
-def native_response_attributes(data: dict[str, Any]) -> dict[str, AttributeValue]:
+def _response(data: dict[str, Any]) -> ModelResponse:
     response = ModelMessagesTypeAdapter.validate_python([data["response"]])[0]
     if not isinstance(response, ModelResponse):
         raise ValueError("Expected a model response for its native trace attributes.")
+    return response
+
+
+def _price(response: ModelResponse) -> tuple[float, str] | None:
+    """Prefer an available USD cost. Only estimate when we have measurable usage."""
+    try:
+        if response.usage.cost is not None:
+            amount, source = float(response.usage.cost), "usage"
+        elif response.usage.total_tokens and response.provider_name and not response.usage.unmeasured_requests:
+            amount, source = float(response.cost().total_price), "estimate"
+        else:
+            return None
+    except Exception:
+        # Missing or inconsistent pricing must not disable the rest of the trace.
+        return None
+    return (amount, source) if math.isfinite(amount) and amount >= 0 else None
+
+
+def native_response_attributes(data: dict[str, Any]) -> dict[str, AttributeValue]:
+    response = _response(data)
     messages = _MESSAGE_PROJECTION.messages_to_otel_messages([response])
     attributes: dict[str, AttributeValue] = {"gen_ai.output.messages": native_messages(messages)}
+    price = data.get("price") if data.get("private") else _price(response)
+    if price is not None:
+        attributes["operation.cost"], attributes["cipher.cost.source"] = price
     if response.model_name:
         attributes["gen_ai.response.model"] = _mask_text(response.model_name)
     if response.provider_name:
