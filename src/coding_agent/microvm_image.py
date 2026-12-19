@@ -67,7 +67,22 @@ async def python_checks(root):
     )
 
 
-CHECKS = {"python": python_checks}
+async def web_checks(root):
+    from .feedback.providers.browser_probe import probe
+
+    (root / "smoke.ts").write_text("const value: number = 42;\n")
+    (root / "smoke.js").write_text("if (1 + 1 !== 2) throw Error();\n")
+    checks = await commands(
+        root, ["node", "smoke.js"], ["bun", "smoke.js"], ["tsc", "--noEmit", "smoke.ts"],
+        ["typescript-language-server", "--version"], ["eslint", "--no-config-lookup", "smoke.js"],
+    )
+    result = await probe()
+    if result["status"] != "passed":
+        raise RuntimeError(f"Chromium unavailable in this image: {result['reason']}")
+    return [*checks, "chromium"]
+
+
+CHECKS = {"python": python_checks, "web": web_checks}
 
 
 if __name__ == "__main__":
