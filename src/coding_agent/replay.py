@@ -197,7 +197,7 @@ class _Cursor:
         return message
 
     async def wait_for_inputs(self) -> None:
-        # Summaries and private baseline approvals may pause for steering.
+        # Summaries and private verification approvals may pause for steering.
         while not self.failure and self.next and self.next["kind"] in _REPLAY_INPUTS:
             await self.changed.wait()
 
@@ -302,6 +302,7 @@ async def replay(events: list[dict[str, Any]]) -> None:
             return bool(cursor.next and cursor.next["kind"] == "verification_stop")
 
         async def _verify_completion(self) -> Verdict | None:
+            await cursor.wait_for_inputs()
             if cursor.next and cursor.next["kind"] == "verification":
                 action = cursor.next["data"].get("action")
                 if action in {"pass", "blocked", "unverified", "retry"}:

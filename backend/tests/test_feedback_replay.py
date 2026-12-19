@@ -8,7 +8,9 @@ from unittest.mock import patch
 from pydantic_ai.messages import ModelResponse, ToolCallPart
 
 from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.permissions import VerificationCommand
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.state import CheckResult
 from coding_agent.recording import Recording, load_recording
 from coding_agent.replay import ReplayDivergence, replay
 from test_context_session import SessionCase, answer
@@ -29,6 +31,30 @@ class FeedbackReplayTests(SessionCase):
             for guard in guards:
                 guard.assert_not_called()
 
+    async def steer_at_verification(self, instruction):
+        async with asyncio.timeout(2):
+            while not any(e["type"] == "approval_required" and e["name"] == "verification" for e in self.events):
+                await asyncio.sleep(0)
+        await self.send(type="steer", text=instruction)
+        await self.session.close()
+
+    async def test_steering_during_final_verification_replays_before_the_answer(self):
+        class FinalCheck(Fixture):
+            async def run(provider, check):
+                approved = await self.session.approve_verification(
+                    lambda: VerificationCommand.local(self.root, ("echo", "ok"), self.root)
+                )
+                return CheckResult("passed" if approved else "denied")
+
+        engine = FeedbackEngine(self.root, providers=[FinalCheck("passed")])
+        self.start(write(), answer("Premature"), answer("Reconsidered"), feedback=engine)
+        await self.session.handle({"type": "prompt", "text": "edit the example"})
+        await self.decision("write", approved=True)
+        await self.steer_at_verification("Reconsider the change")
+        self.assertNotIn("Premature", str(self.events))
+        self.assertIn("Reconsider the change", str(self.model.request.await_args))
+        await self.offline(self.tape)
+
     async def test_steering_at_baseline_approval_interrupts_the_approved_write(self):
         (self.root / "pyproject.toml").touch()
         (self.root / ".cipher").mkdir()
@@ -42,12 +68,8 @@ class FeedbackReplayTests(SessionCase):
         self.session.verification = VerificationSession(engine, self.session.approve_verification)
         await self.session.handle({"type": "prompt", "text": "edit the example"})
         await self.decision("write", approved=True)
-        async with asyncio.timeout(2):
-            while not any(e["type"] == "approval_required" and e["name"] == "verification" for e in self.events):
-                await asyncio.sleep(0)
         instruction = "Don't touch app.py today"
-        await self.send(type="steer", text=instruction)
-        await self.session.close()
+        await self.steer_at_verification(instruction)
         self.assertEqual(target.read_text(), "original")
         self.assertIn(instruction, str(self.model.request.await_args))
         self.assertEqual([e["data"]["outcome"] for e in self.tape if e["kind"] == "tool_outcome"], ["interrupted"])
