@@ -33,6 +33,8 @@ class FeedbackEngine:
 
     def begin_turn(self) -> None:
         self.state.changed_files.clear()
+        self.state.results.clear()
+        self.state.runs.clear()
         self.baselines.clear()
         self._declined.clear()
         self.batch.clear()

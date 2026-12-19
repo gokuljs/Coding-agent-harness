@@ -37,6 +37,7 @@ from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
 from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.formatting import summary as feedback_summary, with_feedback
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult
@@ -162,8 +163,14 @@ class AgentSession:
         history = self._history if history is None else history
         tools = self._tools.definitions
         if self._project:
-            return prepare_request(history, [*tools, *PROJECT_TOOLS], sections=self._project.sections())
-        return prepare_request(history, tools)
+            tools = [*tools, *PROJECT_TOOLS]
+        request = prepare_request(history, tools, sections=self._project.sections() if self._project else ())
+        if self.feedback:
+            report = feedback_summary(self.feedback)
+            if report:
+                self._private = True
+                return with_feedback(request, report)
+        return request
 
     def show_context(self, *, startup: bool = False) -> None:
         if self._meter:
