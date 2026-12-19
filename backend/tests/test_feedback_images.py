@@ -1,0 +1,46 @@
+"""Validate the produced runner bundle in an interpreter isolated from the checkout."""
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from zipfile import ZipFile
+
+
+class ImageTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.package = Path(__file__).resolve().parents[2] / "sandbox" / "package.py"
+
+    def bundle(self, profile):
+        archive = self.tmp / (profile + ".zip")
+        subprocess.run([sys.executable, str(self.package), str(archive), "--profile", profile],
+                       check=True, capture_output=True)
+        return archive
+
+    def manifest(self, profile):
+        with ZipFile(self.bundle(profile)) as archive:
+            return json.loads(archive.read("coding_agent/image.json"))
+
+    def test_base_is_reproducible_and_its_runner_smoke_runs_from_the_zip(self):
+        archive = self.bundle("cipher-base")
+        contents = archive.read_bytes()
+        self.assertEqual(self.bundle("cipher-base").read_bytes(), contents)
+        result = subprocess.run([sys.executable, "-I", "-c", """
+import runpy, sys
+sys.path.insert(0, sys.argv[1])
+runpy.run_module("coding_agent.microvm_image", run_name="__main__")
+""", str(archive)], cwd=self.tmp, capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        status = json.loads(result.stdout)
+        self.assertEqual(status["profile"], "cipher-base")
+        self.assertEqual(status["checks"], ["files", "bash", "processes"])
+
+    def test_unknown_image_is_rejected_before_creating_a_bundle(self):
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.bundle("other")
+        self.assertFalse((self.tmp / "other.zip").exists())

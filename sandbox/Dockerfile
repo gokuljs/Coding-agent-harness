@@ -22,7 +22,12 @@ RUN case "$(uname -m)" in \
     && install -m 0755 "/tmp/$archive/rg" /usr/local/bin/rg \
     && rm -rf "/tmp/$archive" /tmp/ripgrep.tar.gz
 
+# PROFILE_LAYERS
+
 WORKDIR /opt/cipher
 COPY coding_agent/ coding_agent/
+USER cipher
+RUN HOME=/home/cipher python3.12 -m coding_agent.microvm_image
+USER root
 EXPOSE 8080
 CMD ["python3.12", "-m", "coding_agent.microvm_runner"]
