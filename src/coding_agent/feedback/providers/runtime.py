@@ -77,7 +77,7 @@ class _Service:
 
 
 RUNTIME_TOOLS = {
-    "browser": (BrowserRequest, "Inspect page text, accessibility, console and network errors in Chromium. "
+    "browser": (BrowserRequest, "Use Chromium to inspect a page, fill forms, click and check visible text at a viewport. "
                 "Every extra origin requires explicit approval."),
     "verify_http": (HttpRequest, "Check the HTTP status and response text at an approved origin."),
     "service": (Service, "Start an approved development service, inspect logs and exit status, or stop it. "

@@ -72,3 +72,28 @@ class BrowserTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("404", str(result["network"]))
         self.assertGreaterEqual(result["blocked"], 2)
         self.assertEqual(seen, [])
+
+    @unittest.skipUnless(os.environ.get("CIPHER_BROWSER_SMOKE") == "1", "Run with CIPHER_BROWSER_SMOKE=1")
+    async def test_mobile_submit_is_off_screen_until_repaired(self):
+        style = "@media (max-width: 500px) {button {position: fixed; left: 650px}}"
+
+        def form(path):
+            return 200, "", f"""
+<style>{style}</style>
+<form onsubmit="event.preventDefault(); document.querySelector('p').textContent='Hello '+this.user.value">
+<input name=user><button>Join</button></form><p></p>
+"""
+        url = await self.serve(form)
+
+        async def submit(width):
+            return await self.browse(url, width=width, height=600, steps=[
+                {"action": "fill", "selector": "input", "value": "Alex"},
+                {"action": "click", "selector": "button"},
+            ], expected_text="Hello Alex")
+
+        self.assertEqual((await submit(1024))["status"], "passed")
+        mobile = await submit(375)
+        self.assertEqual(mobile["status"], "failed")
+        self.assertIn("viewport", mobile["reason"])
+        style = ""
+        self.assertEqual((await submit(375))["status"], "passed")

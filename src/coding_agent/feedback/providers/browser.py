@@ -7,6 +7,7 @@ import json
 import signal
 import sys
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urljoin, urlsplit
 from uuid import uuid4
 
@@ -21,9 +22,43 @@ from coding_agent.feedback.providers.destinations import Destinations
 from coding_agent.tools import _Arguments
 
 
+class BrowserStep(_Arguments):
+    action: Literal["click", "fill", "press", "visible"]
+    selector: str = Field(min_length=1, max_length=512)
+    value: str = Field(default="", max_length=2048)
+
+
 class BrowserRequest(_Arguments):
     url: str = Field(min_length=1, max_length=4096)
     extra_origins: list[str] = Field(default_factory=list, max_length=12)
+    width: int = Field(default=1280, ge=200, le=2560)
+    height: int = Field(default=720, ge=160, le=1600)
+    steps: list[BrowserStep] = Field(default_factory=list, max_length=12)
+    expected_text: str = Field(default="", max_length=1024)
+
+
+async def exercise(page, args):
+    for index, step in enumerate(args.steps, 1):
+        target = page.locator(step.selector)
+        try:
+            await target.wait_for(state="visible", timeout=3000)
+            box = await target.bounding_box(timeout=2000)
+            if not box or not (0 <= box["x"] < args.width and 0 <= box["y"] < args.height):
+                return f"Step {index} is outside the viewport."
+            if step.action == "fill":
+                await target.fill(step.value, timeout=3000)
+            elif step.action == "click":
+                await target.click(timeout=3000)
+            elif step.action == "press":
+                await target.press(step.value, timeout=3000)
+        except Exception:
+            return f"Step {index} could not {step.action} the target."
+    if args.expected_text:
+        try:
+            await page.get_by_text(args.expected_text).first.wait_for(state="visible", timeout=3000)
+        except Exception:
+            return "Expected text was not visible."
+    return ""
 
 
 async def inspect_page(args, guest):
@@ -64,7 +99,9 @@ async def inspect_page(args, guest):
             console.append(text[:256])
 
     async with chromium() as browser:
-        context = await browser.new_context(service_workers="block")
+        context = await browser.new_context(
+            service_workers="block", viewport={"width": args.width, "height": args.height},
+        )
         await context.route("**/*", intercept)
         await context.route_web_socket("**/*", block_socket)
         context.on("response", log_response)
@@ -72,9 +109,12 @@ async def inspect_page(args, guest):
         page.on("console", lambda item: log_error(item.text) if item.type == "error" else None)
         page.on("pageerror", lambda error: log_error(str(error)))
         response = await page.goto(args.url, timeout=10000)
+        reason = await exercise(page, args)
+        status = "passed" if args.steps or args.expected_text else "observed"
         root = page.locator("body")
         return {
-            "status": "observed", "http_status": response.status if response else None,
+            "status": "failed" if reason else status, "reason": reason,
+            "viewport": [args.width, args.height], "http_status": response.status if response else None,
             "text": (await root.inner_text(timeout=3000))[:4096],
             "accessibility": (await root.aria_snapshot(timeout=3000))[:4096],
             "console": console, "network": network, "blocked": blocked,
