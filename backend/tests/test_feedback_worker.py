@@ -91,6 +91,11 @@ class WorkerRepairTests(unittest.IsolatedAsyncioTestCase):
                 task.cancel()
                 await asyncio.gather(task, return_exceptions=True)
         self.assertTrue(any(e["status"] == "running" for e in progress))
+        first_review = next(i for i, event in enumerate(progress)
+                            if event["name"] == "review" and event["status"] == "running")
+        # The first edit fails required checks, then the optional review passes.
+        self.assertEqual(progress[first_review + 1]["status"], "failed")
+        self.assertIn(progress[first_review + 1]["name"], {"lsp", "tests"})
         self.assertEqual(progress[-1]["status"], "passed")
         self.assertGreaterEqual(progress[-1]["duration_ms"], 0)
         self.assertNotIn("Expected 42", str(progress))

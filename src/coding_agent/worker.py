@@ -127,6 +127,15 @@ async def _serve(
             feedback.recording_path = str(active.relative_to(feedback.root))
 
     def report_check(run: Run, result: CheckResult) -> None:
+        # The terminal keeps one status row. A later successful check must
+        # not replace an unresolved failure or a missing required check.
+        if result.status == "passed":
+            unresolved = {"failed", "unknown", "denied", "cancelled", "unavailable", "skipped"}
+            for check, current in feedback.state.results.items():
+                if check.required and current.status in unresolved:
+                    run, result = feedback.state.runs[check], current
+                    if current.status == "failed":
+                        break
         # Terminal-only progress excludes raw output, filenames and command arguments.
         _emit({
             "type": "verification", "name": run.check.name.partition(":")[0][:32],
