@@ -40,6 +40,8 @@ async def probe(*, channel=None):
                 raise ValueError("Expected a PNG screenshot.")
             return {"status": "passed", "png_bytes": len(data), "version": browser.version}
     except Exception as error:
+        if "No usable sandbox!" in str(error):
+            return {"status": "unavailable", "reason": "Chromium requires a working browser sandbox."}
         return {"status": "unavailable", "reason": str(error).split("\n", 1)[0][:240] or type(error).__name__}
 
 
