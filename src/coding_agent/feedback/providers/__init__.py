@@ -14,7 +14,7 @@ from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
 from ..state import Check, CheckResult, Finding, Run
-from . import lint, testing
+from . import build, lint, testing
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
 
 Command = tuple[str, ...]
@@ -89,7 +89,7 @@ def _fallback(package: Package, path: Path) -> Command:
     if package.language == "rust":
         return ("cargo", "check")
     if package.language == "go":
-        return ("go", "build", "./...")
+        return build.command(package)
     if _family(package.language) == "web":
         if "typecheck" in package.scripts:
             return (package.manager, "run", "typecheck")
@@ -119,6 +119,11 @@ def _affected(root: Path, packages: tuple[Package, ...], files: frozenset[str], 
         yield relative
 
 
+def _enabled(settings: Settings, name: str) -> bool:
+    manual = settings.options.get("feedback", {}).get("discovery") == "manual"
+    return settings.active(name) and (not manual or settings.command(name) is not None)
+
+
 class ProviderSet:
     """One engine provider per session. The root may be a local mirror of guest files."""
 
@@ -132,8 +137,14 @@ class ProviderSet:
         self.execute = execute
         self.servers = LanguageServers(processes)
         self._actions: dict[Check, _Action] = {}
+        self._builds = build.Changes()
         self._revision = -1
         self._test_status: dict[Check, str] = {}
+
+    def begin_turn(self) -> None:
+        self._builds = build.Changes()
+        self._actions.clear()
+        self._test_status.clear()
 
     def on_result(self, run: Run, result: CheckResult) -> str | None:
         if not run.check.name.startswith("tests:") or result.status not in {"passed", "failed"}:
@@ -154,7 +165,7 @@ class ProviderSet:
         return check
 
     def _documents(self, package: Package, settings: Settings, affected: frozenset[str]) -> Iterable[Check]:
-        if not settings.active("lsp"):
+        if not _enabled(settings, "lsp"):
             return
         argv = settings.command("lsp") or _SERVERS.get(package.language)
         if not argv:
@@ -180,14 +191,20 @@ class ProviderSet:
             if event not in {"before_mutation", "edit_batch_completed", "completion_requested"}:
                 continue
             scope = f"{package.language}:{package.root.relative_to(self.root)}"
-            if settings.active("lint") and settings.options.get("lint", {}).get("automatic", True):
+            if _enabled(settings, "lint") and settings.options.get("lint", {}).get("automatic", True):
                 argv = settings.command("lint") or lint.command(package)
                 if argv:
                     yield self._register("lint:" + scope, _Action(package, argv), affected)
-            if settings.active("tests"):
+            if _enabled(settings, "tests"):
                 paths = tuple((self.root / name).relative_to(package.root) for name in sorted(affected))
                 argv = testing.command(package, settings, paths, completing=event == "completion_requested")
                 yield self._register("tests:" + scope, _Action(package, argv), affected)
+            if _enabled(settings, "build"):
+                always = settings.options.get("build", {}).get("trigger") == "always"
+                if always or self._builds.structural(event, self.root, package, affected, _source):
+                    argv = settings.command("build") or build.command(package)
+                    if argv:
+                        yield self._register("build:" + scope, _Action(package, argv), affected)
 
     def _definitions(self, package: Package) -> tuple[Path, ...]:
         config = self.root / ".cipher" / "feedback.toml"
