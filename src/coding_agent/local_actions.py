@@ -11,7 +11,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from .microvm_workspace import exportable
-from .native_sandbox import NativeSandbox
+from .native_sandbox import IsolationError, NativeSandbox
 from .task_workspace import TaskDependencies, TaskWorkspace
 from .tools import (
     MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
@@ -152,10 +152,13 @@ class LocalActions:
         try:
             await _blocking(self._start)
         except OSError as exc:
+            reason = str(exc) if isinstance(exc, IsolationError) else "Could not verify native isolation."
             if name in {"bash", "grep", "glob"}:
-                raise WorkspaceToolError("Cannot verify the native sandbox. Command blocked.") from exc
+                raise WorkspaceToolError(f"Command blocked. {reason}") from exc
             # Preserve normal diff review without advertising automatic execution.
-            return await self.files.prepare(name, arguments)
+            action = await self.files.prepare(name, arguments)
+            preview = f"Approve all unavailable. {reason}\n\n{action.approval}"
+            return PreparedTool(preview, _one_use(action.execute))
         work, sandbox, tools = self.work, self.sandbox, self.copy
         assert work and sandbox and tools
         if name in {"grep", "glob"}:

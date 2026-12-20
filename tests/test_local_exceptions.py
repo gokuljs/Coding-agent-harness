@@ -82,6 +82,17 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
             await write.execute()
         self.assertFalse((self.root / "file").exists())
 
+    async def test_missing_isolation_explains_why_only_manual_edits_are_available(self):
+        from coding_agent.native_sandbox import IsolationError
+
+        with patch("coding_agent.local_actions.NativeSandbox.verify", side_effect=IsolationError("No private network")):
+            request = await self.actions.prepare("write", {"path": "file", "content": "review"})
+            self.assertFalse(request.auto_eligible)
+            self.assertIn("No private network", request.approval)
+            self.assertFalse((self.root / "file").exists())
+            with self.assertRaisesRegex(WorkspaceToolError, "No private network"):
+                await self.actions.prepare("bash", {"command": "true"})
+
     async def test_external_file_access_requires_a_new_approval_for_every_call(self):
         file = self.base / "notes.txt"
         for name, args, expected in (
