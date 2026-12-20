@@ -15,7 +15,12 @@ test("context tracks input budget readings, including unknown limits and overflo
   history.observe(context(7, null), 2)
   history.observe(context(135), 3)
   history.observe(context(0), 4)
-  expect(history.snapshot(100_000).context).toEqual([33.3, null, 100, 0])
+  expect(history.snapshot(100_000).context).toEqual([
+    { used: 1, input_limit: 3, estimated: true },
+    { used: 7, input_limit: null, estimated: true },
+    { used: 135, input_limit: 100, estimated: true },
+    { used: 0, input_limit: 100, estimated: true },
+  ])
 })
 
 test("context keeps the last 28 readings across prompts and clears", () => {
@@ -25,8 +30,8 @@ test("context keeps the last 28 readings across prompts and clears", () => {
   history.observe({ type: "cleared" }, 32)
   const readings = history.snapshot(33).context
   expect(readings).toHaveLength(28)
-  expect(readings[0]).toBe(3)
-  expect(readings.at(-1)).toBe(30)
+  expect(readings[0].used).toBe(3)
+  expect(readings.at(-1)?.used).toBe(30)
 })
 
 function agent(id: string, status: Agent["status"], prompt_id = "first"): Agent {

@@ -1,10 +1,10 @@
-import type { WorkerEvent } from "./protocol"
+import type { ContextUsage, WorkerEvent } from "./protocol"
 
 const intervalMs = 2_000
 export const historyBucketCount = 30
 
 export class ActivityHistory {
-  private readonly context: (number | null)[] = []
+  private readonly context: Pick<ContextUsage, "used" | "input_limit" | "estimated">[] = []
   private readonly running = new Set<string>()
   private promptId?: string
   private interval = 0
@@ -29,8 +29,9 @@ export class ActivityHistory {
   observe(event: WorkerEvent, nowMs: number) {
     const bucket = this.advance(nowMs)
     if (event.type === "context") {
-      const limit = event.input_limit
-      this.context.push(limit === null ? null : Math.min(100, Math.floor(event.used * 1000 / limit) / 10))
+      // Rounding a large budget to tenths of a percent can hide hundreds of tokens.
+      const { used, input_limit, estimated } = event
+      this.context.push({ used, input_limit, estimated })
       if (this.context.length > 28) this.context.shift()
     } else if (event.type === "cleared" || (event.type === "message" && event.role === "user")) {
       this.running.clear()

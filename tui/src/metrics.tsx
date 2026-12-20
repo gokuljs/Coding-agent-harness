@@ -1,4 +1,5 @@
 import { RGBA } from "@opentui/core"
+import type { ReactNode } from "react"
 import { historyBucketCount, type ActivityHistory } from "./activity"
 import { colors } from "./display"
 import type { ContextUsage } from "./protocol"
@@ -66,12 +67,83 @@ function barLine(levels: number[], color: string, bottom: boolean) {
   })
 }
 
+function plot(lines: string[] | number[][], color: keyof typeof shades) {
+  return lines.map((line, row) => {
+    const shade = shades[color][row]
+    return (
+      <text key={row} height={1} fg={shade} wrapMode="none">
+        {typeof line === "string" ? line : barLine(line, shade, row === 2)}
+      </text>
+    )
+  })
+}
+
+function Reading({ label, value }: { label: string; value: string }) {
+  return (
+    <box height={1} flexDirection="row" justifyContent="space-between" gap={1}>
+      <text fg={colors.muted} truncate wrapMode="none">{label}</text>
+      <text fg={colors.text} flexShrink={0}>{value}</text>
+    </box>
+  )
+}
+
+function ContextTrend({ width, history, reserved }: {
+  width: number; history: MetricsProps["history"]["context"]; reserved: number
+}) {
+  const values = history.map((entry) => entry.used)
+  const low = Math.min(...values)
+  const high = Math.max(...values)
+  if (low >= high) {
+    const reserve = tokens(reserved)
+    return <Reading label="Reply reserve" value={reserve.length + 14 <= width ? reserve : compact(reserved)} />
+  }
+  const delta = values[values.length - 1] - values[0]
+  const estimate = history[0].estimated || history[history.length - 1].estimated
+  const change = (estimate ? "~" : "") + (delta > 0 ? "+" : "") + compact(delta)
+  // Keep both endpoints and the same signed change when the terminal resizes.
+  const cells = Math.min(values.length, width - "Trend  ".length - change.length)
+  const trend = Array.from({ length: cells }, (_, i) => {
+    const v = values[Math.round(i * (values.length - 1) / (cells - 1))]
+    return "▁▂▃▄▅▆▇█"[Math.round((v - low) * 7 / (high - low))]
+  }).join("")
+  return (
+    <box height={1} flexDirection="row" gap={1}>
+      <text fg={colors.muted}>Trend</text>
+      <text fg={colors.thinking} flexGrow={1} wrapMode="none" truncate>{trend}</text>
+      <text fg={colors.text} flexShrink={0}>{change}</text>
+    </box>
+  )
+}
+
+function contextChart(context: ContextUsage | null, history: MetricsProps["history"]["context"], width: number) {
+  const limit = context?.input_limit
+  if (!context || !limit) {
+    return <box height={3} justifyContent="center">
+      <text fg={colors.muted}>{context ? "Input limit unknown" : "Waiting for usage"}</text>
+    </box>
+  }
+  const readings = history.map(({ used, input_limit }) => input_limit ? Math.min(100, 100 * used / input_limit) : null)
+  // Below one chart row, show capacity horizontally and changes on a local scale.
+  if (readings.some((value) => value !== null && value >= 100 / 3)) return plot(graph(readings, width, 100), "thinking")
+  const units = Math.min(8 * width, Math.max(context.used ? 1 : 0, Math.round(width * 8 * context.used / limit)))
+  const fill = "█".repeat(Math.floor(units / 8)) + (units % 8 ? " ▏▎▍▌▋▊▉"[units % 8] : "")
+  const free = Math.max(0, limit - context.used)
+  const remaining = (context.estimated ? "~" : "") + (tokens(free).length + 11 <= width ? tokens(free) : compact(free))
+  return (
+    <box height={3} flexDirection="column">
+      <text height={1} fg={colors.thinking}>{fill}<span fg={colors.edge}>{"░".repeat(width - fill.length)}</span></text>
+      <Reading label="Remaining" value={remaining} />
+      <ContextTrend width={width} history={history} reserved={context.reserved} />
+    </box>
+  )
+}
+
 interface Metric {
   width: number
   color: keyof typeof shades
   title: string
   value: string
-  chart: string[] | number[][]
+  chart: ReactNode
   label: string
   detail?: string
   detailColor?: string
@@ -84,14 +156,7 @@ function Column({ width, color, title, value, chart, label, detail, detailColor 
         <text fg={colors[color]}><b>{title}</b></text>
         <text fg={colors.text}><b>{value}</b></text>
       </box>
-      {chart.map((line, row) => {
-        const shade = shades[color][row]
-        return (
-          <text key={row} height={1} fg={shade} wrapMode="none">
-            {typeof line === "string" ? line : barLine(line, shade, row === 2)}
-          </text>
-        )
-      })}
+      {chart}
       <box height={1} flexDirection="row" justifyContent="space-between">
         <text fg={colors.text} truncate>{label}</text>
         {detail && label.length + detail.length < width && <text fg={detailColor ?? colors.muted}>{detail}</text>}
@@ -133,19 +198,19 @@ export function SessionMetrics({ width, elapsedMs, history, context, running }: 
   return (
     <box width={width} height={5} flexShrink={0} backgroundColor={colors.background} flexDirection="row" paddingX={2} gap={1}>
       <Column width={clockWidth} title="◷ SESSION" color="accent"
-        value={days ? days + "d " + time : time} chart={clock(time)}
+        value={days ? days + "d " + time : time} chart={plot(clock(time), "accent")}
         label={wide ? "Started " + started : "Tool calls · 60s"} detail={wide ? undefined : total} detailColor={colors.attention} />
       <Divider />
       <Column width={contextWidth} title="◐ CONTEXT" color="thinking" value={percent}
-        chart={graph(history.context, contextWidth, 100)} label={label.length <= contextWidth ? label : counts(compact)}
+        chart={contextChart(context, history.context, contextWidth)} label={label.length <= contextWidth ? label : counts(compact)}
         detail={wide ? samples + (samples === 1 ? " sample" : " samples") : "input"} />
       <Divider />
       <Column width={agentWidth} title="◆ SUBAGENTS" color="success" value={running + " active"}
-        chart={graph(history.agents, agentWidth, 8)} label={"Peak " + Math.max(0, ...history.agents)} detail="Last 60s" />
+        chart={plot(graph(history.agents, agentWidth, 8), "success")} label={"Peak " + Math.max(0, ...history.agents)} detail="Last 60s" />
       {wide && <>
         <Divider />
         <Column width={toolWidth} title="▥ TOOL CALLS" color="attention" value={total}
-          chart={graph(history.tools, toolWidth, Math.max(1, ...history.tools))} label="Main agent" detail="Last 60s" />
+          chart={plot(graph(history.tools, toolWidth, Math.max(1, ...history.tools)), "attention")} label="Main agent" detail="Last 60s" />
       </>}
     </box>
   )

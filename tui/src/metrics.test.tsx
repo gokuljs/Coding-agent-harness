@@ -2,13 +2,14 @@ import { useTerminalDimensions } from "@opentui/react"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
 import { act, type ComponentProps } from "react"
+import { ActivityHistory } from "./activity"
 import { SessionMetrics } from "./metrics"
 
 const context = {
   type: "context", model: "example", used: 7200, reserved: 4000, input_limit: 12000,
   capacity: 16000, estimated: true, breakdown: {},
 } as const
-const history = { context: [60], agents: [6, 2], tools: [1, 3, 0] }
+const history = { context: [context], agents: [6, 2], tools: [1, 3, 0] }
 
 async function renderMetrics(props: Partial<ComponentProps<typeof SessionMetrics>> = {}) {
   function Dashboard() {
@@ -19,6 +20,66 @@ async function renderMetrics(props: Partial<ComponentProps<typeof SessionMetrics
   await terminal.renderOnce()
   return terminal
 }
+
+test("a small change in a million-token budget stays visible even at the same rounded percentage", async () => {
+  const history = new ActivityHistory(0)
+  const snapshot = { ...context, capacity: 1_048_576, reserved: 2672, input_limit: 1_045_904, used: 11_651 }
+  history.observe(snapshot, 0)
+  const next = { ...snapshot, estimated: false, used: 12_220 }
+  history.observe(next, 100)
+  const terminal = await renderMetrics({ history: history.snapshot(100), context: next, running: 0 })
+  try {
+    for (const width of [120, 80]) {
+      act(() => terminal.resize(width, 5))
+      await terminal.renderOnce()
+      const rows = terminal.captureCharFrame().split("\n").map((row) => row.split("│")[1]?.trim())
+      expect(rows[0]).toMatch(/CONTEXT +1\.1%/)
+      expect(rows[1]).toMatch(/^▎░+$/)
+      expect(rows[2]).toMatch(/Remaining +1,033,684/)
+      expect(rows[3]).toMatch(/Trend +▁█ +~\+569/)
+      expect(rows[4]).toContain("12,220 / 1,045,904")
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("resizing keeps the start and end of a falling token trend", async () => {
+  const snapshot = { ...context, used: 1_000, estimated: false }
+  const history = new ActivityHistory(0)
+  history.observe({ ...snapshot, used: 1_569 }, 0)
+  for (let i = 1; i < 28; i++) history.observe(snapshot, i)
+  const terminal = await renderMetrics({ history: history.snapshot(30), context: snapshot, running: 0 })
+  try {
+    for (const width of [120, 80, 160]) {
+      act(() => terminal.resize(width, 5))
+      await terminal.renderOnce()
+      expect(terminal.captureCharFrame()).toMatch(/Trend +█▁+ +-569/)
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a steady small budget shows the real reply reserve without inventing a trend", async () => {
+  const history = new ActivityHistory(0)
+  const snapshot = { ...context, capacity: 1_048_576, reserved: 2672, input_limit: 1_045_904, used: 11_651 }
+  for (let i = 0; i < 28; i++) history.observe(snapshot, i)
+  const terminal = await renderMetrics({ history: history.snapshot(30), context: snapshot, running: 0 })
+  try {
+    const frame = terminal.captureCharFrame()
+    expect(frame).toMatch(/CONTEXT +~1\.1%/)
+    expect(frame).toMatch(/Remaining +~1,034,253/)
+    expect(frame).toMatch(/Reply reserve +2,672/)
+    expect(frame).toContain("~11,651 / 1,045,904")
+    expect(frame).not.toContain("Trend")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
 
 test("resizing keeps the clock and readings visible and moves tool totals into the clock footer", async () => {
   const terminal = await renderMetrics()
@@ -43,7 +104,7 @@ test("seven calls keep their two-second positions when resizing a full minute of
   const tools = Array<number>(30).fill(0)
   tools[13] = 3
   for (const i of [24, 25, 28, 29]) tools[i] = 1
-  const terminal = await renderMetrics({ history: { ...history, tools, context: Array(28).fill(60) } })
+  const terminal = await renderMetrics({ history: { ...history, tools, context: Array(28).fill(context) } })
   try {
     for (const width of [120, 121, 132, 160, 120]) {
       act(() => terminal.resize(width, 5))
@@ -62,7 +123,7 @@ test("seven calls keep their two-second positions when resizing a full minute of
 })
 
 test("graphs leave unobserved columns blank and scale by 100 percent, eight slots and peak calls", async () => {
-  const terminal = await renderMetrics({ history: { context: [60], agents: [2], tools: [1] } })
+  const terminal = await renderMetrics({ history: { context: [context], agents: [2], tools: [1] } })
   try {
     const rows = terminal.captureCharFrame().split("\n").slice(1, 4)
     expect(rows.map((row) => row.split("│").slice(1).map((s) => s.trim()))).toEqual([
@@ -77,7 +138,8 @@ test("graphs leave unobserved columns blank and scale by 100 percent, eight slot
 })
 
 test("graph bars paint full cells through font line spacing and keep the surrounding canvas black", async () => {
-  const terminal = await renderMetrics({ history: { context: [100], agents: [8], tools: [1] } })
+  const full = { ...context, used: context.input_limit }
+  const terminal = await renderMetrics({ history: { context: [full], agents: [8], tools: [1] }, context: full })
   try {
     const { lines } = terminal.captureSpans()
     for (const [row, line] of lines.entries()) {
@@ -135,9 +197,8 @@ test("quiet intervals leave a clean gap between bars even with extra font line s
 test("a short peak survives grouping and unknown context never shows an invented percentage", async () => {
   const agents = Array(30).fill(0)
   agents[0] = 8
-  const terminal = await renderMetrics({
-    history: { context: [null], agents, tools: [0] }, context: { ...context, input_limit: null },
-  })
+  const unknown = { ...context, input_limit: null }
+  const terminal = await renderMetrics({ history: { context: [unknown], agents, tools: [0] }, context: unknown })
   try {
     const rows = terminal.captureCharFrame().split("\n")
     expect(rows[0]).toMatch(/CONTEXT +—.*SUBAGENTS/)
