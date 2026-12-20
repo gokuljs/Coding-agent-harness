@@ -169,13 +169,31 @@ test("seven calls keep their two-second positions when resizing a full minute of
   }
 })
 
+test("one running agent keeps the slot display, pending counts and history at both widths", async () => {
+  const terminal = await renderMetrics({ history: { ...history, agents: [0, 1] }, running: 1, queued: 2, waiting: 3 })
+  try {
+    for (const width of [120, 80]) {
+      act(() => terminal.resize(width, 5))
+      await terminal.renderOnce()
+      const rows = terminal.captureCharFrame().split("\n").map((line) => line.split("│")[2]?.trim())
+      expect(rows[1].replaceAll(" ", "")).toBe("◆◇◇◇◇◇◇◇")
+      expect(rows[2]).toMatch(/Queued 2 +Waiting 3/)
+      expect(rows[3]).toBe("▃")
+      expect(rows[4]).toMatch(/Peak 1 +Last 60s/)
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("graphs leave unobserved columns blank and scale by 100 percent, eight slots and peak calls", async () => {
   const terminal = await renderMetrics({ history: { context: [context], agents: [2], tools: [1] } })
   try {
     const rows = terminal.captureCharFrame().split("\n").slice(1, 4)
-    expect(rows.map((row) => row.split("│").slice(1).map((s) => s.trim()))).toEqual([
-      ["", "", "█"],
-      ["▆", "", "█"],
+    expect(rows.map((row) => row.split("│").slice(1).map((s) => s.replaceAll(" ", "")))).toEqual([
+      ["", "◆◆◇◇◇◇◇◇", "█"],
+      ["▆", "Queued0Waiting0", "█"],
       ["█", "▆", "█"],
     ])
   } finally {

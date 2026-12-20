@@ -167,14 +167,27 @@ function Column({ width, color, title, value, chart, label, detail, detailColor 
   )
 }
 
-function IdleAgents({ queued, waiting }: Pick<MetricsProps, "queued" | "waiting">) {
+function AgentChart({ running, queued, waiting, width, history }: Omit<MetricsProps, "context" | "elapsedMs">) {
+  const rows = graph(history.agents, width, agentSlots)
+  // Use the two spare rows when the entire minute fits on the bottom row.
+  if (rows[1].some(Boolean)) return plot(rows, "success")
   return (
     <box height={3} flexDirection="column">
       <box height={1} flexDirection="row" justifyContent="space-between">
-        {Array.from({ length: agentSlots }, (_, i) => <text key={i} fg={shades.success[2]}>◇</text>)}
+        {Array.from({ length: agentSlots }, (_, i) => (
+          <text key={i} fg={i < running ? colors.success : shades.success[2]}>{i < running ? "◆" : "◇"}</text>
+        ))}
       </box>
-      <Reading label="Queued" value={String(queued)} />
-      <Reading label="Waiting" value={String(waiting)} />
+      {rows[2].some(Boolean) ? <>
+        <box height={1} flexDirection="row" justifyContent="space-between">
+          <text fg={colors.muted}>Queued {queued}</text>
+          <text fg={colors.muted}>Waiting {waiting}</text>
+        </box>
+        <text height={1} fg={colors.success}>{barLine(rows[2], colors.success, true)}</text>
+      </> : <>
+        <Reading label="Queued" value={String(queued)} />
+        <Reading label="Waiting" value={String(waiting)} />
+      </>}
     </box>
   )
 }
@@ -238,8 +251,7 @@ export function SessionMetrics({ width, elapsedMs, history, context, running, qu
         detail={wide ? samples + (samples === 1 ? " sample" : " samples") : "input"} />
       <Divider />
       <Column width={agentWidth} title="◆ SUBAGENTS" color="success" value={running + " active"}
-        chart={peak ? plot(graph(history.agents, agentWidth, agentSlots), "success")
-          : <IdleAgents queued={queued} waiting={waiting} />}
+        chart={<AgentChart width={agentWidth} history={history} running={running} queued={queued} waiting={waiting} />}
         label={peak ? "Peak " + peak : "Inspect"} detail={peak ? "Last 60s" : "/agents"} />
       {wide && <>
         <Divider />
