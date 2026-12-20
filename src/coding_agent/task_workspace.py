@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import stat
+import sys
 import tempfile
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -27,6 +28,15 @@ from .task_edits import TaskEdits
 
 _DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 _GENERATED = (IGNORED - {".git"}) | {"dist", "build", "coverage", "test-results", "playwright-report"}
+_DEPENDENCIES = {".venv", "node_modules"}
+
+
+def _visible(parts: tuple[str, ...]) -> bool:
+    lowered = tuple(part.lower() for part in parts)
+    return (
+        exportable(lowered) and lowered[-2:] != (".config", "cipher")
+        and lowered[-3:] != (".local", "state", "cipher")
+    )
 
 
 @contextmanager
@@ -44,6 +54,7 @@ def _directory(path: Path, expected: os.stat_result):
 class _Snapshot:
     files: dict[str, FileEntry] = field(default_factory=dict)
     directories: dict[str, os.stat_result] = field(default_factory=dict)
+    dependencies: list[tuple[str, ...]] = field(default_factory=list)
 
 
 def _raise(error: OSError) -> None:
@@ -63,8 +74,10 @@ def _scan(root: int, *, source: bool) -> _Snapshot:
             if name in dirs and (name.lower() in _GENERATED or not stat.S_ISDIR(info.st_mode)):
                 dirs.remove(name)
             if name.lower() in _GENERATED and stat.S_ISDIR(info.st_mode):
+                if name.lower() in _DEPENDENCIES:
+                    snapshot.dependencies.append(parts)
                 continue
-            if not exportable(parts):
+            if not _visible(parts):
                 if not source:
                     raise WorkspaceError(f"Cannot publish protected path {path!r}.")
                 if name in dirs:
@@ -96,6 +109,54 @@ def _scan(root: int, *, source: bool) -> _Snapshot:
     return snapshot
 
 
+def _copy_dependency(source: int, destination: int, parts: tuple[str, ...]) -> None:
+    """Copy installed packages separately from source. Never link host files."""
+    with open_parent(source, (*parts, ".")) as base:
+        for folder, dirs, files, fd in os.fwalk(".", dir_fd=base, onerror=_raise):
+            relative = Path(folder).parts
+            protected = tuple(p for p in relative if p != "node_modules")
+            full = (*parts, *relative)
+            with open_parent(destination, full) as parent:
+                os.mkdir(full[-1], dir_fd=parent)
+            with open_parent(destination, (*full, ".")) as out:
+                for name in dirs[:]:
+                    if name != "node_modules" and not _visible((*protected, name)):
+                        dirs.remove(name)
+                    elif stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                        dirs.remove(name)
+                        files.append(name)
+                for name in files:
+                    local = (*relative, name)
+                    if not _visible((*protected, name)):
+                        continue
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if info.st_nlink != 1 or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                        continue
+                    entry = read_entry(fd, name)
+                    if entry is None:
+                        continue
+                    if entry.kind == "symlink":
+                        try:
+                            target = symlink_target(local, entry.data)
+                        except WorkspaceError:
+                            # A venv normally points to the installed interpreter,
+                            # which the launcher already permits read-only access to.
+                            if parts[-1] != ".venv" or relative != ("bin",) or (
+                                os.fsdecode(entry.data) != sys._base_executable
+                            ):
+                                continue
+                            target = sys._base_executable
+                        os.symlink(target, name, dir_fd=out)
+                    else:
+                        _write(out, name, entry)
+
+
+def _write(parent: int, name: str, entry: FileEntry) -> None:
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, entry.mode, dir_fd=parent)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(entry.data)
+
+
 def _reset(work: int, snapshot: _Snapshot) -> None:
     # Keep the top directory stable for the sandbox launcher. Never trust a
     # previous action to have left the right contents or even the right types.
@@ -114,9 +175,7 @@ def _reset(work: int, snapshot: _Snapshot) -> None:
             if entry.kind == "symlink":
                 os.symlink(os.fsdecode(entry.data), parts[-1], dir_fd=parent)
             else:
-                fd = os.open(parts[-1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, entry.mode, dir_fd=parent)
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(entry.data)
+                _write(parent, parts[-1], entry)
 
 
 @dataclass(frozen=True)
@@ -217,6 +276,9 @@ class TaskWorkspace:
         with _directory(self.root, self._identity) as root, _directory(self.path, self._work_identity) as work:
             snapshot = _scan(root, source=True)
             _reset(work, snapshot)
+            if dependencies:
+                for parts in snapshot.dependencies:
+                    _copy_dependency(root, work, parts)
         self._edits.known.update(snapshot.files)
         self._before = snapshot
         return self.path
