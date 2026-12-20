@@ -162,3 +162,78 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/apply", answers[0])
         self.assertFalse((self.root / "app.py").exists())
         self.assertIn("value = 1", self.session._pending_patch.preview)
+
+    async def test_combined_regression_must_be_repaired_and_checked_again(self):
+        from coding_agent.feedback.state import Check, CheckResult, Finding
+        engine = self.session.feedback
+        attempts = []
+        class CombinedCheck:
+            def checks(self, event, files):
+                if event in {"before_mutation", "completion_requested"}:
+                    return [Check("combined", "test", frozenset({"server.md", "client.md"}))]
+                return []
+
+            async def run(self, check):
+                client, server = engine.root / "client.md", engine.root / "server.md"
+                if client.exists() and server.exists() and server.read_text() not in client.read_text():
+                    attempts.append("failed")
+                    return CheckResult("failed", (Finding("client.md", "Missing HTTP 401"),))
+                attempts.append("passed")
+                return CheckResult("passed")
+
+        engine.providers.append(CombinedCheck())
+        self.steps = {
+            "main": [tool("delegate", tasks=[assign("client"), assign("server")]), answer("premature"),
+                     tool("write", path="client.md", content="200 401"), answer("fixed")],
+            "client": [tool("write", path="client.md", content="200"), answer("client")],
+            "server": [tool("write", path="server.md", content="401"), answer("server")],
+        }
+        answers = await self.run_prompt()
+        self.assertEqual(len(answers), 1)
+        self.assertTrue(answers[0].startswith("fixed"))
+        self.assertEqual(attempts, ["passed", "failed", "passed"])
+        self.assertEqual(engine.repair_attempts, 1)
+        self.assertEqual((self.root / "client.md").read_text(), "200 401")
+
+    def conflict(self):
+        self.steps = {
+            "main": [tool("delegate", tasks=[assign("a"), assign("b")])],
+            "a": [tool("write", path="shared.md", content="one"), answer("a")],
+            "b": [tool("write", path="shared.md", content="two"), answer("b")],
+        }
+
+    async def test_unresolved_conflict_prevents_partial_publication(self):
+        self.conflict()
+        self.steps["main"].append(answer("done"))
+        answers = await self.run_prompt()
+        self.assertIn("conflict", answers[0].lower())
+        self.assertFalse((self.root / "shared.md").exists())
+
+    async def test_integration_proposal_only_merges_after_supervisor_review(self):
+        self.conflict()
+        self.steps["main"].extend([tool("delegate", tasks=[assign("resolve", "integration-agent")]),
+                                   tool("review_integration", accept=True), answer("done")])
+        self.steps["resolve"] = [tool("write", path="shared.md", content="one and two"), answer("resolved")]
+        answers = await self.run_prompt()
+        self.assertEqual(answers, ["done"])
+        self.assertEqual((self.root / "shared.md").read_text(), "one and two")
+        self.assertIn("one and two", self.requests["main"][-2][0][-1].parts[0].content)
+
+    async def test_targeted_steering_restarts_only_affected_assignment(self):
+        started = asyncio.Event()
+        async def wait():
+            started.set()
+            await asyncio.Event().wait()
+
+        self.steps = {
+            "main": [tool("delegate", tasks=[assign("first", "explorer"), assign("other", "explorer")]),
+                     answer("done")],
+            "first": [wait, answer("updated")], "other": [answer("unchanged")],
+        }
+        job = asyncio.create_task(self.run_prompt())
+        await asyncio.wait_for(started.wait(), 4)
+        await self.session.handle({"type": "steer", "task_id": "first", "text": "new direction"})
+        self.assertEqual(await job, ["done"])
+        self.assertIn("new direction", repr(self.requests["first"][-1]))
+        self.assertEqual(len(self.requests["other"]), 1)
+        self.assertIn("updated", self.results())

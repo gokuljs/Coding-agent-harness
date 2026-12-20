@@ -926,6 +926,9 @@ class AgentSession:
                 )
                 if text.strip():
                     verdict = await self._verify_completion()
+                    if (not self._specialist and self._supervisor and self._supervisor.conflicts
+                            and (not verdict or verdict.action == "pass")):
+                        verdict = Verdict("unverified", "A specialist conflict still needs supervisor review.")
                     if self._steering:
                         self._apply_steering()
                         continue

@@ -55,7 +55,8 @@ _DELEGATE = ToolDefinition(
 )
 _REVIEW = ToolDefinition(
     name="review_integration", strict=False,
-    description="Accept or reject the proposed conflict resolution after inspecting its diff.",
+    description="Review the proposed conflict resolution. Accept it after inspecting the diff, or reject it. "
+                "Without a pending proposal, pass accept=false to keep the current version and discard conflicting edits.",
     parameters_json_schema={"type": "object", "properties": {"accept": {"type": "boolean"}},
                             "required": ["accept"], "additionalProperties": False},
 )
@@ -149,8 +150,9 @@ class Supervisor:
         else:
             allowed = self.roles
             guide = _GUIDE
-            if self.proposal:
+            if self.conflicts:
                 tools = [*tools, _REVIEW]
+                guide += "\nResolve the reported conflict with review_integration before finishing."
         if self.solo:
             return tools, "Work alone. Delegation is disabled for this prompt."
         catalog = [f"{name}: {self.roles[name].description}" for name in sorted(allowed)
@@ -174,8 +176,10 @@ class Supervisor:
             if name == FETCH_SOURCE.name:
                 return PreparedTool(None, lambda: fetch_source(args, self.hosts))
         if name == _REVIEW.name:
-            if task or not self.proposal or set(args) != {"accept"} or type(args["accept"]) is not bool:
-                raise ValueError("Expected an active resolution and a boolean decision.")
+            if task or not self.conflicts or set(args) != {"accept"} or type(args["accept"]) is not bool:
+                raise ValueError("Expected an active conflict and a boolean decision.")
+            if args["accept"] and not self.proposal:
+                raise ValueError("No integration proposal is awaiting review.")
             return PreparedTool(None, lambda: self._review(args["accept"]))
         if name != _DELEGATE.name:
             return None
@@ -237,6 +241,9 @@ class Supervisor:
 
     async def _review(self, accept):
         result, self.proposal = self.proposal, None
+        if result is None:
+            self.conflicts.clear()
+            return "Kept current files and discarded incoming conflicts."
         try:
             if not accept:
                 return "Proposal rejected."
