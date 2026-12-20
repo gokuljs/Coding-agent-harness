@@ -23,9 +23,9 @@ from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.feedback.execution.remote import RemoteProcesses
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
-from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, routine
+from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, routine
 from coding_agent.microvm_registry import personal_registries
-from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, managed_memory, path_parts
+from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, WorkspaceError, decode_manifest, managed_memory, path_parts
 from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
@@ -71,7 +71,7 @@ def _request(
     )
     opener = build_opener(ProxyHandler({}), _NoRedirect())
     try:
-        timeout = 150 if path in ("/initialize", "/workspace") else 10
+        timeout = 150 if path.endswith(("/initialize", "/workspace", "/fork", "/merge", "/discard", "/import")) else 10
         with opener.open(request, timeout=timeout) as response:
             body = response.read(_MAX_RESPONSE_BYTES + 1)
     except HTTPError as error:
@@ -122,6 +122,8 @@ class RemotePatch:
 
     async def apply(self) -> None:
         await self.registry.active_workspace()
+        if self.snapshot != await self.registry.snapshot_files():
+            raise RemoteError("Guest files changed during review. Review the updated patch before applying it.")
         job = asyncio.create_task(asyncio.to_thread(self.patch.apply, self.registry.root))
         try:
             await asyncio.shield(job)
@@ -184,6 +186,9 @@ class MicroVMTools:
         self._launch_token = uuid4().hex
         self._trusted_image = True
         self._isolated = False
+        self._parent: MicroVMTools | None = None
+        self._workspace_id: str | None = None
+        self._readonly = False
         self.processes = RemoteProcesses(self._commands_ready, self._send)
 
     @classmethod
@@ -235,7 +240,7 @@ class MicroVMTools:
             parameters_json_schema={"type": "object", "properties": {"path": {"type": "string"}},
                                    "required": ["path"], "additionalProperties": False}, strict=False,
         ))
-        return definitions
+        return [tool for tool in definitions if not self._readonly or tool.name in READ_TOOLS]
 
     def _client(self):
         if self._aws is None:
@@ -271,6 +276,10 @@ class MicroVMTools:
             return self._token
 
     async def _send(self, path: str, data: dict[str, Any] | None = None):
+        if self._parent is not None:
+            if self._closed or self._parent._closed:
+                raise RemoteError("This guest workspace is closed.")
+            return await self._parent._send(f"/workspaces/{self._workspace_id}{path}", data)
         return await asyncio.to_thread(
             self._request, self._endpoint, await self._endpoint_token(), self._control_token, path, data,
         )
@@ -363,6 +372,9 @@ class MicroVMTools:
     async def ensure_started(self) -> None:
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
+        if self._parent is not None:
+            await self._parent.ensure_started()
+            return
         if self._launch is None:
             self._launch = asyncio.create_task(self._start())
         try:
@@ -472,14 +484,17 @@ class MicroVMTools:
         self.report("Runner failed" if status["state"] == "failed" else "Runner finished", "\n".join(lines))
 
     async def active_workspace(self) -> None:
+        if self._parent is not None and not self._closed:
+            await self._parent.active_workspace()
+            return
         if self._closed or self._launch is None or self.vm_id is None:
             raise RemoteError("There is no active MicroVM workspace.")
         await asyncio.shield(self._launch)
         if (await self._send("/health")).get("ready") is not True:
             raise RemoteError("The MicroVM workspace is unavailable.")
 
-    async def review_patch(self) -> RemotePatch | None:
-        await self.active_workspace()
+    async def snapshot_files(self) -> list[dict]:
+        await self.ensure_started()
         files = (await self._send("/workspace")).get("files")
         if not isinstance(files, list) or len(files) > MAX_WORKSPACE_FILES:
             raise RemoteError("The MicroVM runner returned an invalid workspace snapshot.")
@@ -492,10 +507,87 @@ class MicroVMTools:
                 and managed_memory(path_parts(item["path"]))
             )
         ]
+        try:
+            await asyncio.to_thread(decode_manifest, files)
+        except WorkspaceError as error:
+            raise RemoteError(str(error)) from error
+        return files
+
+    async def fork_workspace(self, *, readonly: bool = False) -> MicroVMTools:
+        """Fork current guest files without launching another VM or reading the checkout."""
+        await self.ensure_started()
+        identifier = uuid4().hex
+        child = MicroVMTools(self.root, self.region, self.image, self.version, activity=self.activity)
+        child._parent, child._workspace_id = self, identifier
+        child.vm_id, child.profile = self.vm_id, self.profile
+        child._trusted_image = self._trusted_image
+        child._readonly = readonly
+        child.processes.root = self.processes.root.parent / f"cipher-agent-{identifier}" / "project"
+        create = asyncio.create_task(self._send("/fork", {"workspace_id": identifier, "readonly": readonly}))
+        try:
+            result = await asyncio.shield(create)
+            if result.get("workspace_id") != identifier:
+                raise RemoteError("The runner did not confirm the new workspace.")
+            child._isolated = self._isolated and result.get("isolation_verified") is True
+            child.original_upload = await child.snapshot_files()
+            child.baseline = [dict(item) for item in child.original_upload]
+            return child
+        except BaseException:
+            # A cancelled HTTP request can still create a workspace on the runner.
+            with suppress(RemoteError):
+                await create
+            with suppress(RemoteError):
+                await child.discard_workspace()
+            raise
+
+    async def merge_workspace(self, child: MicroVMTools) -> list[str]:
+        if child._parent is not self or child._closed or self._closed:
+            raise RemoteError("Expected an active child of this workspace.")
+        response = await self._send("/merge", {"workspace_id": child._workspace_id})
+        return self._changed_paths(response)
+
+    async def import_workspace(self, sibling: MicroVMTools) -> list[str]:
+        if (self._parent is None or sibling._parent is not self._parent or self is sibling
+                or self._closed or sibling._closed or self._parent._closed):
+            raise RemoteError("Only active siblings can share prerequisite changes.")
+        response = await self._parent._send("/import", {
+            "workspace_id": self._workspace_id, "source": sibling._workspace_id,
+        })
+        changes = self._changed_paths(response)
+        self.original_upload = await self.snapshot_files()
+        self.baseline = [dict(item) for item in self.original_upload]
+        return changes
+
+    @staticmethod
+    def _changed_paths(response) -> list[str]:
+        changes = response.get("changes")
+        if not isinstance(changes, list) or not all(isinstance(path, str) for path in changes):
+            raise RemoteError("Could not confirm the guest workspace merge.")
+        return changes
+
+    async def discard_workspace(self) -> None:
+        if self._parent is None:
+            raise RemoteError("The main workspace belongs to the MicroVM session.")
+        if not self._closed:
+            self._closed = True
+            self.processes.keys.clear()
+            if not self._parent._closed:
+                result = await self._parent._send("/discard", {"workspace_id": self._workspace_id})
+                if result.get("discarded") is not True:
+                    raise RemoteError("Could not confirm guest workspace cleanup.")
+
+    async def review_patch(self) -> RemotePatch | None:
+        if self._parent is not None:
+            raise RemoteError("Only the main guest workspace can be applied locally.")
+        await self.active_workspace()
+        files = await self.snapshot_files()
         patch = await asyncio.to_thread(build_patch, self.baseline, files)
         return None if patch.empty else RemotePatch(self, patch, files)
 
     async def close(self) -> None:
+        if self._parent is not None:
+            await self.discard_workspace()
+            return
         if self._closed:
             return
         self._closed = True

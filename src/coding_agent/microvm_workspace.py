@@ -27,7 +27,7 @@ _EXCLUDED_NAMES = frozenset({
 })
 _KEY_SUFFIXES = (".key", ".p8", ".p12", ".pem", ".pfx", ".tfstate", ".tfstate.backup")
 _PRIVATE_PATHS = (
-    ".codex/auth.json", ".config/cipher", ".config/gcloud", ".config/gh",
+    ".cipher/roles", ".codex/auth.json", ".config/cipher", ".config/gcloud", ".config/gh",
     ".config/git/credentials", ".config/glab-cli", ".config/rclone", ".local/share/keyrings",
     ".local/state/cipher", ".cargo/credentials", ".cargo/credentials.toml", ".m2/settings.xml",
 )
@@ -138,6 +138,7 @@ def decode_manifest(files: Sequence[object]) -> dict[str, FileEntry]:
 @contextmanager
 def open_parent(
     root: int, parts: tuple[str, ...], *, created: list[tuple[str, ...]] | None = None,
+    owner: tuple[int, int] | None = None,
 ) -> Iterator[int]:
     """Open parent directories without traversing any symlink."""
     directory = os.dup(root)
@@ -154,6 +155,8 @@ def open_parent(
                     pass
                 else:
                     created.append(parts[:index + 1])
+                    if owner:
+                        os.chown(part, *owner, dir_fd=directory, follow_symlinks=False)
                 child = os.open(part, _DIRECTORY_FLAGS, dir_fd=directory)
             os.close(directory)
             directory = child
