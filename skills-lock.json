@@ -8,6 +8,13 @@
       "skillPath": "skills/ask-emil/SKILL.md",
       "computedHash": "09ab846f80d96cc51260703542407e15bc2a916651f328d3397b0c2f41c94781"
     },
+    "break-ui": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/break-ui/SKILL.md",
+      "computedHash": "20d5c4a53d3c29bca37e78c3cc56380fb59565e5552bfe746edb146d6b4f83a3"
+    },
     "emil-design-eng": {
       "source": "emilkowalski/skills",
       "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
