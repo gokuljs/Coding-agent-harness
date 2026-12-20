@@ -189,6 +189,7 @@ class AgentSession:
         self._prompts: deque[str] = deque()
         self._steering: deque[str] = deque()
         self._task: asyncio.Task[None] | None = None
+        self._active_prompt: asyncio.Task | None = None
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._allow_all = False
         self._approve_all = False
@@ -258,6 +259,16 @@ class AgentSession:
             return
         self._record("input", {"message": message})
         kind = message.get("type")
+        if kind == "cancel_prompt":
+            if self._active_prompt and not self._active_prompt.done():
+                if not self._active_prompt.cancelling():
+                    self._active_prompt.cancel()
+            elif self._prompts and not self._command and not self._reviewing_patch:
+                self._prompts.popleft()
+                self._message("assistant", "Prompt cancelled.")
+            else:
+                self._error("There is no active prompt.")
+            return
         if kind == "approval":
             self._accept_approval(message)
             return
@@ -633,7 +644,18 @@ class AgentSession:
                     self._reviewing_patch = False
             while self._prompts:
                 prompt = self._prompts.popleft()
-                await self._run_turn(prompt)
+                history = list(self._history)
+                self._active_prompt = asyncio.create_task(self._run_turn(prompt))
+                try:
+                    await self._active_prompt
+                except asyncio.CancelledError:
+                    if self._closed or asyncio.current_task().cancelling():
+                        raise
+                    # Never send a half-finished tool exchange on the next turn.
+                    self._replace_history(history, "cancel")
+                    self._message("assistant", "Prompt cancelled.")
+                finally:
+                    self._active_prompt = None
         finally:
             self._task = None
             if not self._closed:
