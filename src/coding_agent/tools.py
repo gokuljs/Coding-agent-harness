@@ -247,7 +247,9 @@ class WorkspaceTools:
     def _prepare_glob(self, args: _Search) -> PreparedTool:
         return self._prepare_search(args, files_only=True)
 
-    def _prepare_search(self, args: _Search, *, files_only: bool) -> PreparedTool:
+    def _prepare_search(
+        self, args: _Search, *, files_only: bool, runner: _ProcessRunner | None = None,
+    ) -> PreparedTool:
         path = self._relative_path(args.path, allow_root=True)
         if "\x00" in args.pattern:
             raise WorkspaceToolError("Search patterns cannot contain a NUL character.")
@@ -265,7 +267,10 @@ class WorkspaceTools:
                 ])
             options.extend(["--iglob", "!.env"])
             search_path = "./-" if path == Path("-") else str(path)
-            result = await self._run_process([_host_executable("rg"), *options, "--", search_path], self.root, 10, stop_on_limit=True)
+            executable = "rg" if runner else _host_executable("rg")
+            result = await (runner or self._run_process)(
+                [executable, *options, "--", search_path], self.root, 10, stop_on_limit=True,
+            )
             if result.timed_out:
                 raise WorkspaceToolError("Search timed out. Narrow the search path or pattern.")
             if not result.truncated and result.exit_code not in (0, 1):

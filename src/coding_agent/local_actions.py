@@ -14,10 +14,24 @@ from .native_sandbox import NativeSandbox
 from .task_workspace import TaskWorkspace, _visible
 from .tools import (
     MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
-    _Edit, _LocalBash, _Read, _Write, _run,
+    _Edit, _LocalBash, _Read, _Search, _Write, _run,
 )
 
 _FILE_ACTIONS = {"read": _Read, "write": _Write, "edit": _Edit}
+
+
+def _ripgrep(root: Path) -> Path:
+    # PATH can include the project (including its package manager's bin
+    # directory). Search must never execute code supplied by the checkout.
+    for location in ("/usr/bin", "/opt/homebrew/bin", "/usr/local/bin", "/opt/local/bin",
+                     "~/.cargo/bin", "~/.local/bin"):
+        candidate = Path(location).expanduser() / "rg"
+        executable = candidate.resolve()
+        if executable.is_relative_to(root) or candidate.is_relative_to(root):
+            continue
+        if executable.is_file() and os.access(executable, os.X_OK):
+            return executable
+    raise WorkspaceToolError("Install ripgrep outside the workspace in a standard binary directory.")
 
 
 def _checked_path(value: str) -> Path:
@@ -131,17 +145,34 @@ class LocalActions:
                 arguments = {**arguments, "path": str(path.relative_to(self.tools.root))}
             if name == "read":
                 return await self.files.prepare(name, arguments)
-        if name not in {"write", "edit", "bash"}:
+        if name not in {"write", "edit", "bash", "grep", "glob"}:
             return await self.tools.prepare(name, arguments)
         try:
             await _blocking(self._start)
         except OSError as exc:
-            if name == "bash":
+            if name in {"bash", "grep", "glob"}:
                 raise WorkspaceToolError("Cannot verify the native sandbox. Command blocked.") from exc
             # Preserve normal diff review without advertising automatic execution.
             return await self.files.prepare(name, arguments)
         work, sandbox, tools = self.work, self.sandbox, self.copy
         assert work and sandbox and tools
+        if name in {"grep", "glob"}:
+            try:
+                search = _Search.model_validate(arguments)
+            except ValidationError as error:
+                raise WorkspaceToolError(f"Invalid {name} arguments.") from error
+            _checked_path(search.path)
+            executable = _ripgrep(self.tools.root)
+
+            async def run_search(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit=False):
+                command, directory, options = sandbox.launch(
+                    [str(executable), *argv[1:]], cwd, read_paths=(executable,),
+                )
+                return await _run(command, directory, timeout, stop_on_limit=stop_on_limit, sandbox_env=options["env"])
+
+            prepared = tools._prepare_search(search, files_only=name == "glob", runner=run_search)
+            await _blocking(work.prepare, dependencies=False)
+            return prepared
         if name != "bash":
             await _blocking(work.prepare, dependencies=False)
             # This writes only the isolated copy. Freeze the exact diff before asking.

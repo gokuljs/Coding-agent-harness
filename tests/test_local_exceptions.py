@@ -138,6 +138,36 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
                     read = await self.actions.prepare("read", {"path": path})
                     await read.execute()
 
+    async def test_search_only_sees_filtered_files_and_ignores_project_tools(self):
+        (self.root / "visible.txt").write_text("needle")
+        (self.root / "secret.pem").write_text("needle")
+        (self.root / "link.txt").symlink_to(self.root / "secret.pem")
+        os.link(self.root / "secret.pem", self.root / "alias.txt")
+        marker = self.base / "ran"
+        for name in ("git", "rg"):
+            executable = self.root / name
+            executable.write_text(f"#!/bin/sh\necho unsafe > {shlex.quote(str(marker))}\n")
+            executable.chmod(0o755)
+        with patch.dict(os.environ, {"PATH": f"{self.root}:{os.environ['PATH']}"}):
+            for name, pattern in (("grep", "needle"), ("glob", "*.txt"), ("glob", "*.pem")):
+                search = await self.actions.prepare(name, {"pattern": pattern})
+                self.assertIsNone(search.approval)
+                found = await search.execute()
+                self.assertFalse(marker.exists())
+                if pattern == "*.pem":
+                    self.assertEqual(found, "No matches.")
+                else:
+                    self.assertIn("visible.txt", found)
+                    self.assertNotIn("alias.txt", found)
+                    self.assertNotIn("link.txt", found)
+                    self.assertNotIn("secret.pem", found)
+
+    async def test_search_cannot_fall_back_to_unfiltered_files(self):
+        with patch.object(self.actions, "_start", side_effect=PermissionError):
+            for name in ("grep", "glob"):
+                with self.assertRaises(WorkspaceToolError):
+                    await self.actions.prepare(name, {"pattern": "x"})
+
     async def test_replay_recognizes_old_and_current_workspace_schemas(self):
         class Done:
             async def request(self, messages, tools):
