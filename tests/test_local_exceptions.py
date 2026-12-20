@@ -1,5 +1,6 @@
 """One-action exceptions cannot expand permissions for following calls."""
 
+import asyncio
 import os
 import shlex
 import socket
@@ -13,7 +14,10 @@ from pydantic_ai.messages import ModelResponse, TextPart
 
 from coding_agent.agent import AgentSession
 from coding_agent.local_actions import LocalActions
+from coding_agent.local_services import LocalServices
+from coding_agent.native_sandbox import IsolationError
 from coding_agent.replay import replay
+from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.tools import WorkspaceToolError, WorkspaceTools, workspace_tool_definitions
 
 
@@ -83,8 +87,6 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "file").exists())
 
     async def test_missing_isolation_explains_why_only_manual_edits_are_available(self):
-        from coding_agent.native_sandbox import IsolationError
-
         with patch("coding_agent.local_actions.NativeSandbox.verify", side_effect=IsolationError("No private network")):
             request = await self.actions.prepare("write", {"path": "file", "content": "review"})
             self.assertFalse(request.auto_eligible)
@@ -92,6 +94,32 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((self.root / "file").exists())
             with self.assertRaisesRegex(WorkspaceToolError, "No private network"):
                 await self.actions.prepare("bash", {"command": "true"})
+
+    async def test_failed_specialist_probe_takes_precedence_over_verified_sandboxes(self):
+        child = LocalActions(self.tools, self.fail)
+        self.addAsyncCleanup(child.end_task)
+        events = []
+        with monitor_sandboxes(events.append):
+            with patch("coding_agent.native_sandbox.NativeSandbox.verify", side_effect=IsolationError("blocked")):
+                with self.assertRaises(WorkspaceToolError):
+                    await asyncio.create_task(child.prepare("bash", {"command": "true"}))
+            with patch("coding_agent.native_sandbox.NativeSandbox.verify", return_value=None):
+                await self.actions.prepare("bash", {"command": "true"})
+            self.assertEqual([e["status"] for e in events], ["pending", "checking", "blocked"])
+            await child.end_task()
+            self.assertEqual(events[-1]["status"], "verified")
+            await self.actions.end_task()
+            self.assertEqual(events[-1]["status"], "pending")
+
+    async def test_service_isolation_clears_when_unlaunched_service_is_discarded(self):
+        services = LocalServices(self.root)
+        self.addAsyncCleanup(services.close)
+        events = []
+        with monitor_sandboxes(events.append), patch("coding_agent.native_sandbox.NativeSandbox.verify"):
+            await services.prepare("service", dict(name="web", action="start", argv=["echo", "ok"], ready_text="ok"))
+            self.assertEqual([e["status"] for e in events], ["pending", "checking", "verified"])
+            await services.end_task()
+            self.assertEqual(events[-1]["status"], "pending")
 
     async def test_external_file_access_requires_a_new_approval_for_every_call(self):
         file = self.base / "notes.txt"

@@ -158,6 +158,16 @@ test("the worker reports pending memory counts and completed exit reviews", () =
   expect(() => parseWorkerEvent('{"type":"memory_pending","count":-1}')).toThrow()
 })
 
+test("command isolation is reported separately from execution mode and approvals", () => {
+  for (const status of ["pending", "checking", "verified", "blocked"] as const) {
+    const event = { type: "sandbox_status", status } satisfies WorkerEvent
+    expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
+  }
+  for (const status of ["local", "microvm", true, "approved", undefined]) {
+    expect(() => parseWorkerEvent(JSON.stringify({ type: "sandbox_status", status }))).toThrow("invalid worker event")
+  }
+})
+
 test("sandbox activity is parsed and bounded without discarding the event", () => {
   const event = { type: "sandbox_activity", label: "VM ready", text: "Workspace seeded" } satisfies WorkerEvent
   expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)

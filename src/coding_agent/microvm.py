@@ -26,6 +26,7 @@ from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, routine
 from coding_agent.microvm_registry import personal_registries
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, WorkspaceError, decode_manifest, managed_memory, path_parts
+from coding_agent.sandbox_status import sandbox_status
 from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
@@ -286,6 +287,14 @@ class MicroVMTools:
         )
 
     async def _start(self) -> None:
+        sandbox_status(self, "checking")
+        try:
+            await self._initialize()
+        finally:
+            if not self._closed:
+                sandbox_status(self, "verified" if self._isolated else "blocked")
+
+    async def _initialize(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
         lifetime = self.spending.guest_lifetime(_VM_LIFETIME_SECONDS) if self.spending else _VM_LIFETIME_SECONDS
@@ -349,7 +358,7 @@ class MicroVMTools:
         while not self._closed:
             await asyncio.sleep(_HEARTBEAT_SECONDS)
             with suppress(RemoteError):
-                await self._send("/health")
+                await self.active_workspace()
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
@@ -494,8 +503,16 @@ class MicroVMTools:
         if self._closed or self._launch is None or self.vm_id is None:
             raise RemoteError("There is no active MicroVM workspace.")
         await asyncio.shield(self._launch)
-        if (await self._send("/health")).get("ready") is not True:
-            raise RemoteError("The MicroVM workspace is unavailable.")
+        try:
+            if (await self._send("/health")).get("ready") is not True:
+                raise RemoteError("The MicroVM workspace is unavailable.")
+        except RemoteError:
+            if not self._closed:
+                sandbox_status(self, "blocked")
+            raise
+        # Health can restore a previously verified guest, never establish isolation.
+        if not self._closed and self._isolated:
+            sandbox_status(self, "verified")
 
     async def snapshot_files(self) -> list[dict]:
         await self.ensure_started()
@@ -527,16 +544,21 @@ class MicroVMTools:
         child._trusted_image = self._trusted_image
         child._readonly = readonly
         child.processes.root = self.processes.root.parent / f"cipher-agent-{identifier}" / "project"
+        sandbox_status(child, "checking")
         create = asyncio.create_task(self._send("/fork", {"workspace_id": identifier, "readonly": readonly}))
         try:
             result = await asyncio.shield(create)
             if result.get("workspace_id") != identifier:
                 raise RemoteError("The runner did not confirm the new workspace.")
             child._isolated = self._isolated and result.get("isolation_verified") is True
+            if not self._closed:
+                sandbox_status(child, "verified" if child._isolated else "blocked")
             child.original_upload = await child.snapshot_files()
             child.baseline = [dict(item) for item in child.original_upload]
             return child
-        except BaseException:
+        except BaseException as error:
+            if isinstance(error, RemoteHTTPError) and error.status == 409 and str(error) == ISOLATION_REQUIRED:
+                sandbox_status(child, "blocked")
             # A cancelled HTTP request can still create a workspace on the runner.
             with suppress(RemoteError):
                 await create
@@ -574,6 +596,7 @@ class MicroVMTools:
             raise RemoteError("The main workspace belongs to the MicroVM session.")
         if not self._closed:
             self._closed = True
+            sandbox_status(self, "pending")
             self.processes.keys.clear()
             if not self._parent._closed:
                 result = await self._parent._send("/discard", {"workspace_id": self._workspace_id})
@@ -595,6 +618,7 @@ class MicroVMTools:
         if self._closed:
             return
         self._closed = True
+        sandbox_status(None, "pending")
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             await asyncio.gather(self._heartbeat_task, return_exceptions=True)

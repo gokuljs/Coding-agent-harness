@@ -1,12 +1,15 @@
 export const colors = {
-  background: "#10151b",
-  panel: "#171f28",
-  edge: "#344251",
-  text: "#edf2f7",
-  muted: "#aab7c4",
-  accent: "#80d5cb",
-  attention: "#f4ce85",
-  error: "#ff9f99",
+  background: "#000000",
+  panel: "#000000",
+  edge: "#414f67",
+  text: "#ebeef9",
+  muted: "#a6b3cd",
+  accent: "#76d8ff",
+  running: "#76d8ff",
+  thinking: "#c8a1ff",
+  success: "#72e4b8",
+  attention: "#ffca74",
+  error: "#ff858f",
 }
 
 // Show unprintable bytes from commands and model output as visible escapes.

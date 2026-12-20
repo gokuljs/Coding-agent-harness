@@ -11,6 +11,7 @@ from coding_agent.agent import AgentSession
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.permissions import TrustStore
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.tools import WorkspaceTools
 
 
@@ -74,6 +75,17 @@ class VerificationTest(unittest.IsolatedAsyncioTestCase):
         with patch("coding_agent.native_sandbox.NativeSandbox.verify", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 await self.checks.authorize(self.argv, self.root, ())
+
+    async def test_auto_approval_cannot_mask_a_failed_check_sandbox(self):
+        self.session._set_approval_state(True)
+        events = []
+        with monitor_sandboxes(events.append), patch("coding_agent.native_sandbox.NativeSandbox.verify",
+                                                     side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                await self.checks.authorize(self.argv, self.root, ())
+            self.assertEqual([e["status"] for e in events], ["pending", "checking", "blocked"])
+            await self.checks.end_task()
+            self.assertEqual(events[-1]["status"], "pending")
 
     async def test_destructive_check_always_requires_an_individual_decision(self):
         self.argv = ("/bin/sh", "-c", "git reset --hard")

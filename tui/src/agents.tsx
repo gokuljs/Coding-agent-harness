@@ -11,7 +11,54 @@ export function updateAgent(agents: Agent[], event: Agent) {
   return agents.with(index, event)
 }
 
-const priority = ["failed", "blocked", "running", "completed", "queued", "waiting", "cancelled"] as const
+// Keep problems and unfinished work above completed tasks in the limited space.
+const railStates: Record<Agent["status"], [string, string, string]> = {
+  failed: ["×", "failed", colors.error],
+  blocked: ["!", "blocked", colors.attention],
+  running: ["●", "working", colors.running],
+  waiting: ["◌", "waiting", colors.attention],
+  queued: ["·", "queued", colors.muted],
+  completed: ["✓", "done", colors.success],
+  cancelled: ["–", "cancelled", colors.muted],
+}
+
+function singleLine(value: string) {
+  return visibleText(value).replace(/[\n\t]+/g, " ")
+}
+
+export function AgentRail({ agents, focused, rows }: { agents: Agent[]; focused: boolean; rows: number }) {
+  const ordered = Object.keys(railStates).flatMap((state) => agents.filter((agent) => agent.status === state))
+  const shown = ordered.slice(0, Math.max(0, Math.floor((rows - 2) / 2)))
+  const hidden = agents.length - shown.length
+  return (
+    <box width={36} flexShrink={0} flexDirection="column" border={["left"]}
+      borderColor={focused ? colors.accent : colors.edge} paddingLeft={1} paddingRight={2} paddingTop={rows % 2}>
+      <box height={2} border={["bottom"]} borderColor={colors.edge} flexDirection="row" justifyContent="space-between">
+        <text fg={focused ? colors.accent : colors.text}>{focused ? "▸ Subagents" : "Subagents"}</text>
+        {hidden > 0 && <text fg={colors.muted}>+{hidden} more</text>}
+        <text fg={colors.muted}>/agents</text>
+      </box>
+      {!agents.length && <text fg={colors.muted}>No agents for this prompt.</text>}
+      {shown.map((agent) => {
+        const [symbol, label, color] = railStates[agent.status]
+        return (
+          <box key={agent.id} flexDirection="column" height={2}>
+            <box flexDirection="row" gap={2} height={1}>
+              <text fg={color} flexShrink={0}>{symbol}</text>
+              <text fg={colors.text} flexGrow={1} truncate wrapMode="none">{singleLine(agent.role)}</text>
+              <text fg={color} flexShrink={0}>{label}</text>
+            </box>
+            <text paddingLeft={3} fg={colors.muted} truncate wrapMode="none">
+              {singleLine(agent.detail.trim() || agent.assignment)}
+            </text>
+          </box>
+        )
+      })}
+    </box>
+  )
+}
+
+const priority = ["failed", "blocked", "running", "waiting", "queued", "completed", "cancelled"] as const
 
 export function AgentSummary({ agents, focused, position }: { agents: Agent[]; focused: boolean; position?: number }) {
   const { width } = useTerminalDimensions()
@@ -127,7 +174,6 @@ export function AgentInspector({ agents, usage, selected, select }: InspectorPro
       {rows.slice(first, first + count).map(({ agent, depth }) => (
         <text key={agent.id} paddingX={1} height={1} flexShrink={0} truncate
           fg={agent === current ? colors.accent : colors.text}
-          bg={agent === current ? colors.panel : colors.background}
         >
           {agent === current ? "▸ " : "  "}{depth ? "  ".repeat(depth - 1) + "↳ " : ""}
           {visibleText(agent.role)} · {agent.status} · @{visibleText(agent.id)}

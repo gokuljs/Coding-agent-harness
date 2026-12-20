@@ -10,6 +10,7 @@ from .feedback.execution.processes import ProcessManager
 from .feedback.providers.runtime import RuntimeTools, Service
 from .feedback.providers.terminal import TerminalRequest, _ATTACH
 from .native_sandbox import NativeSandbox
+from .sandbox_status import checking_sandbox, sandbox_status
 from .task_workspace import TaskWorkspace
 from .tools import PreparedTool, WorkspaceToolError
 
@@ -149,6 +150,7 @@ class _ServiceProcesses(ProcessManager):
         return command, folder, options
 
     async def close(self):
+        sandbox_status(self, "pending")
         if self.preview:
             await self.preview.close()
         await super().close()
@@ -198,7 +200,8 @@ class LocalServices:
         if start:
             self._pending = runtime
             try:
-                await runtime.processes.isolate()
+                with checking_sandbox(runtime.processes):
+                    await runtime.processes.isolate()
             except BaseException:
                 await self._discard_pending()
                 raise
