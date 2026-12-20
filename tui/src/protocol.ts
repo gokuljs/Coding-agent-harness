@@ -3,7 +3,9 @@ export const commands = ["context", "feedback", "verify", "checks", "diagnostics
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt" | "steer"; text: string }
-  | { type: "approval"; approval_id: string; approved: boolean; trust?: boolean; cancelled?: boolean }
+  | { type: "approval"; approval_id: string; approved: boolean; all?: true; trust?: true; cancelled?: boolean }
+  | { type: "approvals_off" }
+  | { type: "keep_service"; name: string }
   | { type: "apply_patch" }
   | { type: "cancel_verification" }
 
@@ -30,6 +32,7 @@ export type Approval = {
   approval_id: string
   name: string
   details: string
+  allow_all?: boolean
 }
 
 export type ContextUsage = {
@@ -67,6 +70,7 @@ export type WorkerEvent =
   | { type: "steering_applied"; text: string }
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
   | Approval
+  | { type: "approval_state"; active: boolean }
   | { type: "approval_resolved"; approval_id: string }
   | { type: "sandbox_activity"; label: string; text: string }
   | { type: "error" | "warning"; message: string }
@@ -162,7 +166,14 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       }
       break
     case "approval_required":
-      return { type: data.type, approval_id: string("approval_id"), name: string("name"), details: string("details") }
+      if (data.allow_all !== undefined && typeof data.allow_all !== "boolean") break
+      return {
+        type: data.type, approval_id: string("approval_id"), name: string("name"), details: string("details"),
+        ...(data.allow_all !== undefined && { allow_all: data.allow_all }),
+      }
+    case "approval_state":
+      if (typeof data.active === "boolean") return { type: data.type, active: data.active }
+      break
     case "approval_resolved":
       return { type: data.type, approval_id: string("approval_id") }
     case "sandbox_activity":
@@ -190,6 +201,16 @@ export function parseSubmission(text: string): WorkerRequest | undefined {
   if (draft === "/apply") return { type: "apply_patch" }
   if (draft.startsWith("/")) {
     const [verb, argument, extra] = draft.slice(1).split(/\s+/u, 3)
+    if (verb === "approvals") {
+      if (argument === "off" && !extra) return { type: "approvals_off" }
+      throw new Error("Use /approvals off.")
+    }
+    if (verb === "keep") {
+      if (argument && /^[a-zA-Z0-9_-]{1,64}$/u.test(argument) && !extra) {
+        return { type: "keep_service", name: argument }
+      }
+      throw new Error("Use /keep <service-name>.")
+    }
     const name = commands.find((command) => command === verb)
     if (name) {
       if (!argument) return { type: "command", name }
