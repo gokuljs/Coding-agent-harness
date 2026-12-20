@@ -18,6 +18,7 @@ from .context.limits import ModelLimits
 from .context.project import ProjectContext
 from .feedback.engine import FeedbackEngine
 from .feedback.providers.review import ReviewProvider
+from .feedback.repairs import RepairLedger
 from .local_actions import _blocking
 from .microvm_patch import PatchConflict, build_patch
 from .providers import configured_model
@@ -110,11 +111,14 @@ class Supervisor:
         self.conflicts.clear()
         self.events = {}
         self.repairs = {}
+        self.root.feedback.repairs = RepairLedger().scope()
+        self.unverified = {}
 
     async def finish(self):
         await self.scheduler.cancel()
         await self._discard(list(self.guests))
         self.proposal = None
+        self.unverified.clear()
         self.usage()
 
     def usage(self):
@@ -196,7 +200,11 @@ class Supervisor:
         try:
             for key in TopologicalSorter(graph).static_order():
                 result = by_id[key]
-                if result.status != "completed":
+                if result.revision in self.unverified:
+                    # A failed check blocks dependents. Keep the candidate only
+                    # in the supervisor's private tree for repair or review.
+                    result = replace(result, patch=self.unverified.pop(result.revision))
+                elif result.status != "completed":
                     continue
                 if any(by_id[dependency].status != "completed" for dependency in graph[key]):
                     result = replace(result, status="blocked", issues=("A prerequisite could not be merged.",))
@@ -213,10 +221,10 @@ class Supervisor:
                         detail = f"{error}\nIncoming changes:\n{await self._preview(result)}"
                         self.conflicts.append(detail)
                         result = replace(result, status="failed", issues=(detail,))
-                by_id[key] = result
-                if result.status != "completed":
+                if result.status != "completed" and result.status != by_id[key].status:
                     self._event({**self.events[key], "status": result.status, "detail": result.issues[0],
                                  "reason": "conflict" if result.status == "failed" else "dependency_failed"})
+                by_id[key] = result
             return json.dumps([_report(by_id[result.id]) for result in results])
         finally:
             await self._discard([key for key in graph if not self.proposal or self.proposal.id != key])
@@ -262,9 +270,12 @@ class Supervisor:
                     root = await _blocking(branch.prepare, tuple(value.patch for value in inputs if value.patch))
                 tools = WorkspaceTools(root)
             result = await self._specialist(task, tools, inputs)
-            if result.status == "completed" and role.writer and task.role != "debugger":
+            if (result.status == "completed" or result.revision) and role.writer and task.role != "debugger":
                 patch = tools if self.remote else await _blocking(branch.finish)
-                return replace(result, patch=patch)
+                if result.revision:
+                    self.unverified[result.revision] = patch
+                else:
+                    return replace(result, patch=patch)
             return result
         finally:
             if branch:
@@ -282,6 +293,9 @@ class Supervisor:
         self.models[task.id] = model
         limits = getattr(model, "limits", ModelLimits())
         engine = FeedbackEngine(tools.root, "microvm" if self.remote else "local")
+        parent = self.sessions[task.parent_id]
+        engine.repairs = parent.feedback.repairs.child()
+        engine.repair_attempts = engine.repairs.attempts
         answers = []
         errors = []
 
@@ -325,8 +339,12 @@ class Supervisor:
                 errors.extend([reason] if reason else [])
                 errors.extend(child._denials)
                 status = "failed"
+            revision = ""
+            if reason == "VerificationIncomplete" and not child._denials and task.role != "integration-agent":
+                revision = uuid4().hex
+                parent.feedback._declined.update(engine._declined)
             return TaskResult(status, answers[-1][:4000] if answers else "", tuple(sorted(engine.state.changed_files)),
-                              checks, tuple(errors[-5:]))
+                              checks, tuple(errors[-5:]), revision=revision)
         finally:
             child._in_turn = False
             await child._end_task()

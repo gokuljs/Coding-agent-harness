@@ -975,10 +975,14 @@ class AgentSession:
                 )
                 break
 
+            revision = self.feedback.state.revision if self.feedback else None
             results = [await self._run_tool(call) for call in calls]
             self._record_tool_results(results)
             if self.feedback:
                 await self.feedback.finish_batch()
+                if self.feedback.repairs:
+                    self.feedback.repairs.end_batch(changed=self.feedback.state.revision != revision)
+                    self.feedback.repair_attempts = self.feedback.repairs.attempts
             if self._steering:
                 self._apply_steering()
             elif self._repair_stop():
@@ -1204,6 +1208,8 @@ class AgentSession:
             if len(self._steering) > queued:
                 return self._result(call, _STEERED, "interrupted")
             check_grant()
+            if monitor and monitor.repairs and name in {"write", "edit", "delete", "bash"}:
+                monitor.repairs.reserve(monitor.max_repair_attempts)
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)

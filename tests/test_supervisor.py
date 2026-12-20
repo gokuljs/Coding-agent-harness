@@ -131,3 +131,34 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("private details", self.results("plan"))
         self.assertNotIn("private details", self.results())
         self.assertIn("plan ready", self.results())
+
+    async def test_three_failed_repairs_survive_three_different_implementers(self):
+        from coding_agent.feedback.state import Check, CheckResult, Finding
+        class AlwaysFails:
+            def checks(self, event, files):
+                return [Check("tests", "v1", frozenset({"a.md"}))] if event == "completion_requested" else []
+
+            async def run(self, check):
+                return CheckResult("failed", (Finding("a.md", "broken", "bad"),))
+
+        self.session.feedback.providers.append(AlwaysFails())
+        self.steps["main"] = [tool("write", path="a.md", content="zero"), answer("ready")]
+        for key in ("one", "two", "three", "four"):
+            self.steps["main"].extend([tool("delegate", tasks=[assign(key)]), answer("done")])
+            self.steps[key] = [tool("write", path="a.md", content=key), answer("done")]
+        answers = await self.run_prompt()
+        self.assertIn("3 repair attempts", answers[0], answers)
+        self.assertNotIn("four", self.requests)
+        self.assertFalse((self.root / "a.md").exists())
+        self.assertIn("/apply", answers[0])
+
+    async def test_unverified_specialist_change_remains_available_for_review(self):
+        self.steps = {
+            "main": [tool("delegate", tasks=[assign("code")]), answer("success")],
+            "code": [tool("write", path="app.py", content="value = 1"), answer("done")],
+        }
+        answers = await self.run_prompt()
+        self.assertIn("Unverified", answers[0])
+        self.assertIn("/apply", answers[0])
+        self.assertFalse((self.root / "app.py").exists())
+        self.assertIn("value = 1", self.session._pending_patch.preview)
