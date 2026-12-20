@@ -26,7 +26,9 @@ from typing import Any
 
 from coding_agent.feedback.execution.guest import GuestSession
 from coding_agent.microvm_image import health
-from coding_agent.feedback.execution.processes import ProcessManager, guest_environment
+from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, loopback, routine
+from coding_agent.microvm_registry import PUBLIC
+from coding_agent.microvm_workspace import exportable
 from coding_agent.feedback.providers.browser import BrowserResult
 from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
@@ -74,7 +76,7 @@ def _safe_path(value: Any) -> PurePosixPath:
     path = PurePosixPath(value)
     if (
         not path.parts or path.is_absolute() or str(path) != value or ".." in path.parts
-        or any(part.lower() in PROTECTED_NAMES for part in path.parts)
+        or not exportable(path.parts)
     ):
         raise RequestError(400, "A safe relative workspace path is required.")
     return path
@@ -253,6 +255,7 @@ class Call:
     cancelled: bool = False
     loop: asyncio.AbstractEventLoop | None = None
     task: asyncio.Task | None = None
+    finished: threading.Event = field(default_factory=threading.Event)
 
 
 class Runner:
@@ -275,21 +278,31 @@ class Runner:
     def initialize(self, token: str, body: dict[str, Any]) -> dict[str, bool]:
         with self.lock:
             if self.token is None:
+                registries = body.get("registries", PUBLIC)
+                if not isinstance(registries, dict) or any(
+                    not isinstance(host, str) or kind not in PUBLIC.values() for host, kind in registries.items()
+                ):
+                    raise RequestError(400, "Invalid guest registry settings.")
                 files = _upload_files(body.get("files"))
                 _seed_workspace(self.root, files, self.owner)
                 self.included = {str(part) for file in files for part in _path_chain(file.path)}
-                self.session = GuestSession(self.root, self.account)
+                self.session = GuestSession(self.root, self.account, registries)
                 self.tools = WorkspaceTools(
                     self.root, process_runner=self._guest_process, file_owner=self.owner,
-                    runtime=RuntimeTools(ProcessManager(self.root, account=self.account), guest=True),
+                    runtime=RuntimeTools(self.session.runtime_manager, guest=True),
                 )
                 self.token = token
             else:
                 self._authorize(token)
-            return {"ready": True}
+            return {"ready": True, "isolation_verified": self.session.isolated}
+
+    def _check_isolation(self):
+        if self.account is not None and not self.session.isolated:
+            raise RequestError(409, ISOLATION_REQUIRED)
 
     def process(self, token: str, body: dict[str, Any]):
         self._authorize(token)
+        self._check_isolation()
         assert self.session is not None
         try:
             return self.session.run(self.session.process(body))
@@ -306,7 +319,46 @@ class Runner:
             files = _snapshot(self.root, self.included)
             return {"files": [file.json() for _, file in sorted(files.items())]}
 
-    def prepare(self, token: str, identifier: str, body: dict[str, Any]) -> dict[str, str | None]:
+    def end_task(self, token, body):
+        with self.lock:
+            self._authorize(token)
+            keep = body.get("keep")
+            if not isinstance(keep, list) or not all(isinstance(name, str) for name in keep):
+                raise RequestError(400, "Expected a list of service names.")
+            active = self.active
+            for identifier, call in self.calls.items():
+                if call.status["state"] in {"pending", "running"}:
+                    self.cancel(token, identifier)
+        if active and not active.finished.wait(4):
+            raise RequestError(409, "The active guest command did not stop.")
+        self.session.run(self.session.end_task(self.tools.runtime, set(keep)))
+        self.tools.clear_logs()
+        return {"ended": True}
+
+    def _delete(self, arguments):
+        if set(arguments) != {"path"}:
+            raise RequestError(400, "Specify exactly one workspace path to delete.")
+        path = _safe_path(arguments["path"])
+
+        def version(parent):
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+            return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mode
+
+        with self.tools._directory(path.parent) as parent:
+            expected = version(parent)
+        directory = stat.S_ISDIR(expected[-1])
+
+        async def delete():
+            with self.tools._directory(path.parent) as parent:
+                if version(parent) != expected:
+                    raise WorkspaceToolError("The requested entry changed. Review it again.")
+                remove = os.rmdir if directory else os.unlink
+                remove(path.name, dir_fd=parent)
+            return f"Deleted {path} in the MicroVM."
+
+        return PreparedTool(f"Delete guest {'empty directory' if directory else 'file'} {path}?", delete)
+
+    def prepare(self, token: str, identifier: str, body: dict[str, Any]) -> dict[str, Any]:
         with self.lock:
             self._authorize(token)
             name, arguments = body.get("name"), body.get("arguments")
@@ -319,7 +371,16 @@ class Runner:
                 if len(self.calls) >= MAX_CALLS:
                     raise RequestError(409, "The call limit has been reached. Start a new session.")
                 assert self.tools is not None
-                prepared = asyncio.run(self.tools.prepare(name, arguments))
+                if name in PROCESS_TOOLS:
+                    self._check_isolation()
+                if name in {"read", "write", "edit"}:
+                    _safe_path(arguments.get("path"))
+                if name == "delete":
+                    prepared = self._delete(arguments)
+                else:
+                    prepared = asyncio.run(self.tools.prepare(name, arguments))
+                if name == "browser" and not loopback(arguments):
+                    raise RequestError(400, "Guest browsing is loopback-only. Use verify_http for an internet request.")
                 call = Call(name, arguments, prepared)
                 self.calls[identifier] = call
             elif call.name != name or call.arguments != arguments:
@@ -327,7 +388,7 @@ class Runner:
             approval = call.prepared.approval
             if name == "bash" and approval is not None:
                 approval = "Sandbox Bash" + approval.removeprefix("Host Bash")
-            return {"approval": approval}
+            return {"approval": approval, "auto_eligible": self.session.isolated and routine(name, arguments)}
 
     def _call(self, token: str, identifier: str) -> Call:
         self._authorize(token)
@@ -364,13 +425,18 @@ class Runner:
 
     def _execute(self, call: Call) -> None:
         started_at = monotonic_ns()
-        mutates = call.name in {"bash", "edit", "write"} or call.name in RUNTIME_TOOLS
+        mutates = call.name in {"bash", "edit", "write", "delete"} or call.name in RUNTIME_TOOLS
         before = None
         outcome: dict[str, Any]
         try:
             if mutates:
                 before = _snapshot(self.root, self.included)
-            result = self.session.run(self._invoke(call))
+            if call.name == "verify_http" and not loopback(call.arguments):
+                # A reviewed HTTP request runs on this trusted thread, never by
+                # granting the process or its descendants broader network access.
+                result = asyncio.run(self._invoke(call))
+            else:
+                result = self.session.run(self._invoke(call))
             outcome = {"state": "completed", "result": result}
             if isinstance(result, BrowserResult) and call.arguments.get("share_screenshot") is True:
                 outcome["screenshot"] = base64.b64encode(result.png).decode()
@@ -389,6 +455,7 @@ class Runner:
             outcome['duration_ms'] = (monotonic_ns() - started_at) // 1_000_000
             call.status.update(outcome)
             self.active = None
+            call.finished.set()
 
     async def _invoke(self, call: Call) -> str:
         with self.lock:
@@ -408,15 +475,14 @@ class Runner:
     async def _guest_process(
         self, argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False,
     ) -> _ProcessOutput:
-        environment = {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
-        credentials = {}
-        if self.account:
-            environment = guest_environment(self.account.pw_dir, self.account.pw_name)
-            credentials = {"user": self.account.pw_uid, "group": self.account.pw_gid, "extra_groups": []}
+        if self.session.guard:
+            argv, cwd, options = self.session.guard.launch(argv, cwd)
+        else:
+            options = {"env": {"PATH": "/usr/local/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}}
         spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-            *argv, cwd=cwd, env=environment, stdin=asyncio.subprocess.DEVNULL,
+            *argv, cwd=cwd, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            start_new_session=True, **credentials,
+            start_new_session=True, **options,
         ))
         try:
             process = await asyncio.shield(spawn)
@@ -547,7 +613,9 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 return runner.workspace(token)
             if self.path.startswith("/calls/"):
                 return runner.status(token, self._identifier(self.path.removeprefix("/calls/")))
-        elif self.command == "POST" and self.path in {"/initialize", "/prepare", "/execute", "/cancel", "/process"}:
+        elif self.command == "POST" and self.path in {
+            "/initialize", "/prepare", "/execute", "/cancel", "/process", "/end_task",
+        }:
             with runner.lock:
                 if self.path != "/initialize" or runner.token is not None:
                     runner._authorize(token)
@@ -556,6 +624,8 @@ class RunnerHandler(BaseHTTPRequestHandler):
                 return runner.initialize(token, body)
             if self.path == "/process":
                 return runner.process(token, body)
+            if self.path == "/end_task":
+                return runner.end_task(token, body)
             identifier = self._identifier(body.get("call_id"))
             if self.path == "/prepare":
                 return runner.prepare(token, identifier, body)

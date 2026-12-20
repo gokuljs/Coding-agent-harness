@@ -31,6 +31,9 @@ def package(output: Path, profile: str = "cipher-base") -> None:
         "coding_agent/microvm_workspace.py": repo / "src" / "coding_agent" / "microvm_workspace.py",
         "coding_agent/tools.py": repo / "src" / "coding_agent" / "tools.py",
     }
+    for module in ("isolation", "download", "registry", "policy"):
+        name = f"coding_agent/microvm_{module}.py"
+        files[name] = repo / "src" / name
     for module in (
         "configuration",
         "execution/__init__", "execution/processes", "execution/guest",

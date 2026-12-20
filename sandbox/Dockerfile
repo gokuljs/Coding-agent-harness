@@ -1,6 +1,6 @@
 FROM public.ecr.aws/lambda/microvms:al2023-minimal
 
-RUN dnf install -y bash git-core nodejs22 nodejs22-npm python3.12 python3.12-pip shadow-utils tar gzip \
+RUN dnf install -y bash git-core iproute util-linux-core nodejs22 nodejs22-npm python3.12 python3.12-pip shadow-utils tar gzip \
     && dnf clean all \
     && npm-22 install --global --prefix /usr/local bun@1.3.14 \
     && npm-22 cache clean --force \
