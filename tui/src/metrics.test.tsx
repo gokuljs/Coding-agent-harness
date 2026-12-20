@@ -39,6 +39,27 @@ test("resizing keeps the clock and readings visible and moves tool totals into t
   }
 })
 
+test("seven calls keep their two-second positions when resizing a full minute of history", async () => {
+  const tools = Array<number>(30).fill(0)
+  tools[13] = 3
+  for (const i of [24, 25, 28, 29]) tools[i] = 1
+  const terminal = await renderMetrics({ history: { ...history, tools } })
+  try {
+    for (const width of [120, 121, 132, 160, 120]) {
+      act(() => terminal.resize(width, 5))
+      await terminal.renderOnce()
+      const rows = terminal.captureCharFrame().split("\n")
+      expect(rows[0]).toMatch(/TOOL CALLS +7/)
+      const bars = rows.slice(1, 4).map((row) => row.split("│")[3].slice(0, -2).slice(-tools.length))
+      const counts = tools.map((_, i) => bars.filter((row) => row[i] === "█").length)
+      expect(counts).toEqual(tools)
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("graphs leave unobserved columns blank and scale by 100 percent, eight slots and peak calls", async () => {
   const terminal = await renderMetrics({ history: { context: [60], agents: [2], tools: [1] } })
   try {

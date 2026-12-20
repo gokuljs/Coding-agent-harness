@@ -1,4 +1,4 @@
-import type { ActivityHistory } from "./activity"
+import { historyBucketCount, type ActivityHistory } from "./activity"
 import { colors } from "./display"
 import type { ContextUsage } from "./protocol"
 
@@ -85,9 +85,11 @@ export function SessionMetrics({ width, elapsedMs, history, context, running }: 
   const wide = width >= 120
   const clockWidth = wide ? 29 : 27
   const available = width - 4 - clockWidth - (wide ? 9 : 6)
-  const contextWidth = Math.ceil(available / (wide ? 3 : 2))
-  const agentWidth = wide ? contextWidth : available - contextWidth
-  const toolWidth = available - contextWidth - agentWidth
+  // Unlike peak usage, each call belongs to a single two-second bucket.
+  // Keep the full minute visible, even at the narrowest dashboard width.
+  const toolWidth = wide ? Math.max(historyBucketCount, Math.floor(available / 3)) : 0
+  const contextWidth = Math.ceil((available - toolWidth) / 2)
+  const agentWidth = available - toolWidth - contextWidth
 
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000))
   const days = seconds >= 360000 ? Math.floor(seconds / 86400) : 0

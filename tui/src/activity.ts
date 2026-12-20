@@ -1,7 +1,7 @@
 import type { WorkerEvent } from "./protocol"
 
 const intervalMs = 2_000
-const windowSize = 30
+export const historyBucketCount = 30
 
 export class ActivityHistory {
   private readonly context: (number | null)[] = []
@@ -15,9 +15,9 @@ export class ActivityHistory {
   private advance(nowMs: number) {
     const next = Math.floor((nowMs - this.startMs) / intervalMs)
     // Skip expired intervals after a pause. Running agents carry over, tool starts do not.
-    const elapsed = Math.min(next - this.interval, windowSize)
+    const elapsed = Math.min(next - this.interval, historyBucketCount)
     if (elapsed > 0) {
-      this.buckets.splice(0, Math.max(0, this.buckets.length + elapsed - windowSize))
+      this.buckets.splice(0, Math.max(0, this.buckets.length + elapsed - historyBucketCount))
       for (let i = 0; i < elapsed; i++) {
         this.buckets.push({ peak: this.running.size, tools: new Set() })
       }
