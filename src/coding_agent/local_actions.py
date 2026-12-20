@@ -58,7 +58,9 @@ class LocalActions:
                 raise
             self.sandbox = sandbox
 
-    async def prepare(self, name: str, arguments: dict) -> PreparedTool:
+    async def prepare(
+        self, name: str, arguments: dict, *, guard: Callable[[], None] | None = None,
+    ) -> PreparedTool:
         if name == "command_output" and self.copy:
             return await self.copy.prepare(name, arguments)
         if name not in {"write", "edit", "bash"}:
@@ -82,6 +84,8 @@ class LocalActions:
                 raise WorkspaceToolError("This target cannot be published from the working copy.")
 
             async def publish():
+                if guard:
+                    guard()
                 patch.apply()
                 return result
 
@@ -105,12 +109,16 @@ class LocalActions:
 
         async def execute():
             await _blocking(work.prepare)
+            if guard:
+                guard()
             result = await tools._prepare_bash(request, runner=run).execute()
             if isinstance(result, CommandResult) and not result.timed_out and result.exit_code == 0:
                 patch = await _blocking(work.changes)
                 if not patch.empty:
                     if patch.needs_approval and not await self.review(patch.preview):
                         raise WorkspaceToolError("The user declined the changes. No files were applied.")
+                    if guard:
+                        guard()
                     patch.apply()
             return result
 

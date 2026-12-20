@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from pydantic_ai.messages import ModelResponse, TextPart
 
@@ -65,6 +66,20 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
             await request.execute()
         self.assertEqual((self.root / "keep").read_text(), "private work")
         self.assertIn("keep", self.reviewed[0])
+
+    async def test_revoked_during_copy_blocks_command_and_publication(self):
+        def revoked():
+            raise WorkspaceToolError("Permission expired")
+
+        command = await self.actions.prepare("bash", {"command": "echo changed > file"}, guard=revoked)
+        with patch.object(self.actions.sandbox, "launch") as launch:
+            with self.assertRaisesRegex(WorkspaceToolError, "expired"):
+                await command.execute()
+            launch.assert_not_called()
+        write = await self.actions.prepare("write", {"path": "file", "content": "changed"}, guard=revoked)
+        with self.assertRaisesRegex(WorkspaceToolError, "expired"):
+            await write.execute()
+        self.assertFalse((self.root / "file").exists())
 
     async def test_replay_recognizes_old_and_current_workspace_schemas(self):
         class Done:
