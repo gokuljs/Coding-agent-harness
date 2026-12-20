@@ -1,3 +1,4 @@
+import { RGBA } from "@opentui/core"
 import { historyBucketCount, type ActivityHistory } from "./activity"
 import { colors } from "./display"
 import type { ContextUsage } from "./protocol"
@@ -33,19 +34,36 @@ function clock(value: string) {
 
 function graph(values: (number | null)[], width: number, ceiling: number) {
   const columns = Math.min(width, values.length)
-  const rows = Array<string>(3).fill(" ".repeat(width - columns))
+  const rows = Array.from({ length: 3 }, () => Array<number>(width - columns).fill(0))
   for (let i = 0; i < columns; i++) {
     // Group neighboring samples by peak to preserve short bursts when shrinking.
     const start = Math.floor(i * values.length / columns)
     const end = Math.floor((i + 1) * values.length / columns)
     const peak = Math.max(-1, ...values.slice(start, end).filter((v) => v !== null))
-    const height = peak > 0 ? Math.max(1, Math.round(24 * peak / ceiling)) : 0
+    // Reserve the lowest eighth for an observed zero. Missing data stays blank.
+    const height = peak > 0 ? Math.max(2, Math.round(24 * peak / ceiling)) : peak === 0 ? 1 : 0
     for (let row = 0; row < 3; row++) {
       const level = Math.max(0, Math.min(8, height - (2 - row) * 8))
-      rows[row] += row === 2 && peak === 0 ? "─" : " ▁▂▃▄▅▆▇█"[level]
+      rows[row].push(level)
     }
   }
   return rows
+}
+
+function barLine(levels: number[], color: string, bottom: boolean) {
+  const { r, g, b } = RGBA.fromHex(color)
+  return levels.map((level, i) => {
+    const glyph = " ▁▂▃▄▅▆▇█"[level]
+    if (!level) return " "
+    if (bottom && level === 1) return <span key={i} fg={colors.edge}>{glyph}</span>
+    if (bottom && level < 8) return glyph
+
+    // The font may leave space between rows. Paint stacked cells edge to
+    // edge, shading partial caps by coverage. Keep the glyph for text copies.
+    const intensity = Math.sqrt(level / 8)
+    const fill = level === 8 ? color : RGBA.fromValues(r * intensity, g * intensity, b * intensity)
+    return <span key={i} fg={fill} bg={fill}>{glyph}</span>
+  })
 }
 
 interface Metric {
@@ -53,7 +71,7 @@ interface Metric {
   color: keyof typeof shades
   title: string
   value: string
-  chart: string[]
+  chart: string[] | number[][]
   label: string
   detail?: string
   detailColor?: string
@@ -66,9 +84,14 @@ function Column({ width, color, title, value, chart, label, detail, detailColor 
         <text fg={colors[color]}><b>{title}</b></text>
         <text fg={colors.text}><b>{value}</b></text>
       </box>
-      {chart.map((line, row) => (
-        <text key={row} height={1} fg={shades[color][row]} wrapMode="none">{line}</text>
-      ))}
+      {chart.map((line, row) => {
+        const shade = shades[color][row]
+        return (
+          <text key={row} height={1} fg={shade} wrapMode="none">
+            {typeof line === "string" ? line : barLine(line, shade, row === 2)}
+          </text>
+        )
+      })}
       <box height={1} flexDirection="row" justifyContent="space-between">
         <text fg={colors.text} truncate>{label}</text>
         {detail && label.length + detail.length < width && <text fg={detailColor ?? colors.muted}>{detail}</text>}
@@ -88,7 +111,7 @@ export function SessionMetrics({ width, elapsedMs, history, context, running }: 
   // Unlike peak usage, each call belongs to a single two-second bucket.
   // Keep the full minute visible, even at the narrowest dashboard width.
   const toolWidth = wide ? Math.max(historyBucketCount, Math.floor(available / 3)) : 0
-  const contextWidth = Math.ceil((available - toolWidth) / 2)
+  const contextWidth = Math.ceil(available / (wide ? 3 : 2))
   const agentWidth = available - toolWidth - contextWidth
 
   const seconds = Math.max(0, Math.floor(elapsedMs / 1000))

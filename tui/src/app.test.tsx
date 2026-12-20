@@ -34,9 +34,11 @@ test("the dashboard, conversation, review and composer all use a black backgroun
       emit({ type: "approval_required", name: "bash", approval_id: "check", details: "bun test" })
     })
     await terminal.waitForFrame((frame) => frame.includes("Approve once"))
-    const backgrounds = terminal.captureSpans().lines.flatMap((line) =>
-      line.spans.map((span) => span.bg.toInts().join(",")))
-    expect(new Set(backgrounds)).toEqual(new Set(["0,0,0,255"]))
+    const painted = terminal.captureSpans().lines.flatMap((line, row) =>
+      line.spans.filter((span) => span.bg.toInts().join(",") !== "0,0,0,255")
+        .map((span) => [row, span.text]))
+    // Only the two cells of the 60% context bar use a colored background.
+    expect(painted).toEqual([[3, "▆"], [4, "█"]])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

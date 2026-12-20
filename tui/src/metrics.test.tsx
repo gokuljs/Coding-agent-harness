@@ -43,13 +43,14 @@ test("seven calls keep their two-second positions when resizing a full minute of
   const tools = Array<number>(30).fill(0)
   tools[13] = 3
   for (const i of [24, 25, 28, 29]) tools[i] = 1
-  const terminal = await renderMetrics({ history: { ...history, tools } })
+  const terminal = await renderMetrics({ history: { ...history, tools, context: Array(28).fill(60) } })
   try {
     for (const width of [120, 121, 132, 160, 120]) {
       act(() => terminal.resize(width, 5))
       await terminal.renderOnce()
       const rows = terminal.captureCharFrame().split("\n")
       expect(rows[0]).toMatch(/TOOL CALLS +7/)
+      expect(rows[4]).toMatch(/~7,200 \/ 12,000 +28 samples.*Peak 6 +Last 60s/)
       const bars = rows.slice(1, 4).map((row) => row.split("│")[3].slice(0, -2).slice(-tools.length))
       const counts = tools.map((_, i) => bars.filter((row) => row[i] === "█").length)
       expect(counts).toEqual(tools)
@@ -75,12 +76,18 @@ test("graphs leave unobserved columns blank and scale by 100 percent, eight slot
   }
 })
 
-test("the clock and each full-height bar step down in brightness on solid black", async () => {
+test("graph bars paint full cells through font line spacing and keep the surrounding canvas black", async () => {
   const terminal = await renderMetrics({ history: { context: [100], agents: [8], tools: [1] } })
   try {
     const { lines } = terminal.captureSpans()
-    const backgrounds = lines.flatMap((line) => line.spans.map((span) => span.bg.toInts().join(",")))
-    expect(new Set(backgrounds)).toEqual(new Set(["0,0,0,255"]))
+    for (const [row, line] of lines.entries()) {
+      const bars = line.spans.filter((span) => /^█+$/.test(span.text))
+      expect(bars).toHaveLength(row >= 1 && row <= 3 ? 3 : 0)
+      for (const span of line.spans) {
+        if (bars.includes(span)) expect(span.bg.toInts()).toEqual(span.fg.toInts())
+        else expect(span.bg.toInts()).toEqual([0, 0, 0, 255])
+      }
+    }
     const rows = lines.slice(1, 4).map((line) => line.spans
       .filter((span) => /[▀▄█]/.test(span.text))
       .map((span) => {
@@ -92,6 +99,33 @@ test("the clock and each full-height bar step down in brightness on solid black"
       expect(rows[0][column]).toBeGreaterThan(rows[1][column])
       expect(rows[1][column]).toBeGreaterThan(rows[2][column])
     }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("partial caps stay joined to the bar below when the peak is uneven", async () => {
+  const terminal = await renderMetrics({ history: { context: [], agents: [], tools: [3, 5, 7, 8] } })
+  try {
+    const caps = terminal.captureSpans().lines.slice(1, 3).flatMap((line) =>
+      line.spans.filter((span) => /^[▁-▇]+$/.test(span.text)))
+    expect(caps.map((span) => span.text).sort()).toEqual(["▁", "▅", "▇"])
+    for (const cap of caps) {
+      expect(cap.bg.toInts()).toEqual(cap.fg.toInts())
+      expect(cap.bg.toInts()[0]).toBeGreaterThan(0)
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a quiet interval sits below even the smallest tool burst", async () => {
+  const terminal = await renderMetrics({ history: { ...history, tools: [32, 0, 1] } })
+  try {
+    const bottom = terminal.captureCharFrame().split("\n")[3].trimEnd()
+    expect(bottom.slice(-3)).toBe("█▁▂")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
