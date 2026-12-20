@@ -63,6 +63,14 @@ def _advance(old: bytes, new: bytes, protected: set[int], *, user: bool) -> tupl
     left, right = old.splitlines(True), new.splitlines(True)
     updated = set()
     overlaps = False
+    if len(left) == len(right):
+        # Repeated rows can make a replacement look like an insertion in one
+        # place and a deletion in another. Preserve both possible interpretations.
+        changed = {2 * i + 1 for i, (a, b) in enumerate(zip(left, right, strict=True)) if a != b}
+        overlaps = not protected.isdisjoint(changed)
+        updated.update(protected)
+        if user:
+            updated.update(changed)
     for op, i, j, k, end in SequenceMatcher(None, left, right).get_opcodes():
         if op == "equal":
             updated.update(p + 2 * (k - i) for p in range(2 * i, 2 * j + 1) if p in protected)

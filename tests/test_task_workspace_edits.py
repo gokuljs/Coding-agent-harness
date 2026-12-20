@@ -71,3 +71,10 @@ class TaskEditsTests(unittest.TestCase):
         self.assertTrue(edits.needs_review("other", b"draft", b"rewrite"))
         self.assertTrue(edits.needs_review(self.path.name, b"\x00\x01", b"new"))
         self.assertTrue(edits.needs_review("existing", b"old", None))
+
+    def test_repeated_lines_cannot_hide_a_replacement_of_user_text(self):
+        self.commit(b"a\nb\nb\n")
+        before = b"a\na\nb\n"
+        self.path.write_bytes(before)
+        edits = task_edits.TaskEdits(self.root)
+        self.assertTrue(edits.needs_review(self.path.name, before, b"a\nc\nb\n"))
