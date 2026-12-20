@@ -418,9 +418,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
-  // Reserve the header, workspace, one transcript row, both borders, review title and composer.
-  const reviewSpace = height - 7 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
-    - (context ? 1 : 0) - (verification ? 1 : 0)
+  const headerRows = 1 + (context ? 1 : 0) + (compact ? 1 : 0)
+  // Reserve one transcript row, both borders, review title and composer.
+  const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
+    - (verification ? 1 : 0)
   const reviewRows = Math.max(1, Math.min(10, reviewSpace))
   const collapseReview = transcriptFocused && reviewSpace < 1
   const tightReview = !!approval && !collapseReview && reviewSpace < -1
@@ -450,18 +451,24 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     )
   }
 
+  const workspaceInfo = (
+    <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0} height={1} paddingX={1}>
+      {transcriptFocused && <text fg={colors.accent} flexShrink={0}>▸ Transcript</text>}
+      <text fg={colors.muted} wrapMode="none" truncate>{visibleText(workspace).replaceAll("\n", "\\n")}</text>
+    </box>
+  )
+
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-      <box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0} height={1} paddingX={1}>
-        <text fg={colors.accent} flexShrink={0}>{title}</text>
-        <text fg={approval ? colors.attention : colors.muted} truncate>{statusLabel}</text>
+      <box flexDirection="column" flexShrink={0} backgroundColor={colors.panel}>
+        <box flexDirection="row" justifyContent="space-between" gap={1} height={1} paddingX={1}>
+          <text fg={colors.accent} flexShrink={0}>{title}</text>
+          {!compact && workspaceInfo}
+          <text fg={approval ? colors.attention : colors.muted} flexShrink={0}>{statusLabel}</text>
+        </box>
+        {context && <ContextLine context={context} width={width} />}
+        {compact && (!approval || reviewSpace >= 1 || transcriptFocused) && workspaceInfo}
       </box>
-      {context && <ContextLine context={context} width={width} />}
-      {(!approval || reviewSpace >= 1 || transcriptFocused) && (
-        <text paddingX={1} fg={colors.muted} truncate height={1} flexShrink={0}>
-          {transcriptFocused ? "▸ Transcript · " : ""}{visibleText(workspace)}
-        </text>
-      )}
       <scrollbox
         ref={transcript}
         flexGrow={1}

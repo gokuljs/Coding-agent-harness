@@ -77,17 +77,19 @@ test("the header shows the model, input usage and full window above the transcri
       emit({ type: "execution_mode", mode: "microvm" })
       emit({ type: "status", phase: "idle" })
       emit({ ...context, model: "gpt-5-mini" })
+      emit({ type: "message", role: "user", text: "Review this change" })
     })
     const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
-    const [title, usage, workspace] = ready.split("\n")
+    const [title, usage, transcript] = ready.split("\n")
     expect(title).toContain("Sandbox (MicroVM)")
+    expect(title).toContain("/test/workspace")
     expect(title).toContain("Ready")
     expect(usage).toContain("gpt-5-mini")
     expect(usage).toContain("~7,200 / 12,000")
     expect(usage).toContain("60%")
     expect(usage).toContain("16,000 window")
     expect(usage).toContain("█")
-    expect(workspace).toContain("/test/workspace")
+    expect(transcript).toContain("You")
     expect(ready.match(/60%/gu)).toHaveLength(1)
     act(() => {
       terminal.resize(48, 12)
@@ -639,13 +641,13 @@ test("Ctrl+C copies selected text before checking pending suggestions and exits 
   }
 })
 
-async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string) {
+async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string, workspace = "/test/workspace") {
   const sent: WorkerRequest[] = []
   let didExit = false
   let receive: ((event: WorkerEvent) => void) | undefined
   const terminal = await testRender(
     <App
-      workspace="/test/workspace"
+      workspace={workspace}
       devLogPath={devLogPath}
       startWorker={(handle) => {
         receive = handle
@@ -742,11 +744,13 @@ test("narrow verification keeps task approval and trust separately clickable", a
 })
 
 test("review restores transcript focus and cannot extend a one-time exception", async () => {
-  const { terminal, emit, sent } = await renderApp()
+  const workspace = "/long-path".repeat(10) + "/project"
+  const { terminal, emit, sent } = await renderApp(80, 24, false, undefined, workspace)
   try {
     act(() => emit({ type: "status", phase: "model" }))
     act(() => terminal.mockInput.pressTab())
-    await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
+    const focused = await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
+    expect(focused.split("\n")[0]).toMatch(/▸ Transcript .*\/project +Model running/u)
     act(() => emit({ type: "approval_required", approval_id: "outside", name: "edit", details: "Outside workspace" }))
     act(() => terminal.mockInput.pressTab({ shift: true }))
     const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
