@@ -108,8 +108,8 @@ class NativeSandbox:
                                     "/dev/null", "/dev/random", "/dev/urandom", "/dev/fd")))
             cmd = self._mac(paths, network, listen_port)
         else:
-            cmd = self._linux(paths, network)
-        return [*cmd, *argv], directory, {"env": env}
+            cmd = self._linux(paths, network, directory)
+        return [*cmd, *argv], directory, {"env": env, "close_fds": True}
 
     def _mac(self, paths, network, listen_port):
         # Parameterize paths so directory names can never change the policy.
@@ -133,7 +133,7 @@ class NativeSandbox:
             rules.append(f'(allow network-bind network-inbound (local tcp "localhost:{int(listen_port)}"))')
         return [*cmd, "-p", "\n".join(rules)]
 
-    def _linux(self, paths, network):
+    def _linux(self, paths, network, directory):
         cmd = [self.executable, "--die-with-parent", "--unshare-all", "--cap-drop", "ALL",
                "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"]
         if network:
@@ -143,4 +143,4 @@ class NativeSandbox:
                 cmd.extend(["--ro-bind", str(path), str(path)])
         for path in (self.home, self.root):
             cmd.extend(["--bind", str(path), str(path)])
-        return [*cmd, "--"]
+        return [*cmd, "--chdir", str(directory), "--"]

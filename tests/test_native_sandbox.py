@@ -6,8 +6,10 @@ import sys
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from coding_agent import native_sandbox as native
+from coding_agent.task_workspace import TaskWorkspace
 
 
 class NativeTest(unittest.TestCase):
@@ -23,6 +25,58 @@ class NativeTest(unittest.TestCase):
     def test_unavailable_launcher_never_falls_back_to_the_host(self):
         with self.assertRaises(native.IsolationError):
             native.NativeSandbox(self.copy, system="unknown")
+
+    def test_bubblewrap_requires_the_selected_directory_instead_of_falling_back_to_home(self):
+        folder = self.copy / "nested project"
+        folder.mkdir()
+        with patch.object(os, "access", return_value=True):
+            sandbox = native.NativeSandbox(self.copy, system="linux")
+        self.addCleanup(sandbox.close)
+        command, directory, _ = sandbox._command(["/bin/pwd"], folder)
+        flags = command[:command.index("--")]
+        self.assertIn("--chdir", flags)
+        self.assertEqual(flags[flags.index("--chdir") + 1], str(folder))
+        self.assertEqual(directory, folder)
+
+    def test_child_cannot_read_credentials_by_file_environment_or_inherited_descriptor(self):
+        secret = self.root / ".env"
+        secret.write_text("TEST_TOKEN=private-value")
+        workspace = TaskWorkspace(self.root)
+        self.addCleanup(workspace.close)
+        sandbox = native.NativeSandbox(workspace.prepare())
+        self.addCleanup(sandbox.close)
+        sandbox.verify()
+        code = """
+import os, sys
+from pathlib import Path
+for path in (Path('.env'), Path(sys.argv[1])):
+    try:
+        path.read_bytes()
+    except OSError:
+        continue
+    raise RuntimeError("credential file visible")
+if "TEST_TOKEN" in os.environ:
+    raise RuntimeError("host environment visible")
+try:
+    info = os.fstat(int(sys.argv[2]))
+except OSError:
+    pass
+else:
+    if (info.st_dev, info.st_ino) == (int(sys.argv[3]), int(sys.argv[4])):
+        raise RuntimeError("host file descriptor visible")
+"""
+        with secret.open("rb") as handle, patch.dict(os.environ, TEST_TOKEN="private-value"):
+            fd = handle.fileno()
+            os.set_inheritable(fd, True)
+            info = os.fstat(fd)
+            cmd, cwd, opts = sandbox.launch(
+                [sys._base_executable, "-IS", "-c", code, str(secret), str(fd), str(info.st_dev), str(info.st_ino)],
+                workspace.path,
+            )
+            # Even an adapter whose normal policy allows inheritance must close extra handles.
+            options = {"close_fds": False, **opts}
+            result = subprocess.run(cmd, cwd=cwd, capture_output=True, timeout=10, **options)
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_children_can_edit_copy_but_cannot_read_or_change_host_files_or_connect(self):
         if sys.platform == "linux" and not shutil.which("bwrap"):
