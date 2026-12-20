@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import sys
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -14,6 +15,7 @@ from opentelemetry.context import Context
 
 from coding_agent import trace_payloads
 from coding_agent.context.privacy import PRIVATE
+from coding_agent.roles import BUILTINS
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -31,9 +33,22 @@ _TOOL_CALL_ID = "gen_ai.tool.call.id"
 _TOOL_NAMES = frozenset({
     "read", "grep", "glob", "write", "edit", "bash", "command_output", "service", "terminal",
     "browser", "verify_http", "code_intelligence", "codebase_search", "codebase_status",
-    "lookup_skills", "activate_skill", "skill_resource", "read_memory",
+    "lookup_skills", "activate_skill", "skill_resource", "read_memory", "delegate", "review_integration",
 })
 _OUTCOMES = frozenset({"approved", "completed", "denied", "failed", "interrupted", "steered", "success"})
+_AGENT_ROLES = frozenset(role.name for role in BUILTINS)
+_AGENT_END = ("completed", "failed", "blocked", "cancelled")
+_AGENT_REASONS = {
+    "slots": "waiting for a slot",
+    "children": "waiting for specialists",
+    "dependencies": "waiting for prerequisites",
+    "retry": "retrying a temporary error",
+    "resume": "waiting to resume",
+    "steer": "applying steering",
+    "dependency_failed": "prerequisite failed",
+    "conflict": "conflicting changes",
+    "denied": "permission denied",
+}
 
 _START = {
     "model_request": "Cipher model call",
@@ -53,6 +68,7 @@ _END = {
 _INPUT_NAMES = {
     "prompt": "Cipher prompt received",
     "steer": "Cipher steering received",
+    "cancel_prompt": "Cipher prompt cancellation requested",
     "approval": "Cipher approval response received",
 }
 _OUTPUT_NAMES = {
@@ -95,6 +111,29 @@ def _preserve_payload(match: ScrubMatch) -> str | None:
     return None
 
 
+def _metrics(
+    data: dict[str, Any], prefix: str, *, counts: tuple[str, ...], costs: tuple[str, ...] = (),
+) -> dict[str, int | float]:
+    # Agent reports also contain prompts, paths and tool output. Only project
+    # numeric fields, leaving unknown prices absent instead of assuming zero.
+    result: dict[str, int | float] = {}
+    for key in counts:
+        value = data.get(key)
+        if type(value) is int and 0 <= value < 2**63:
+            result[f"{prefix}.{key}"] = value
+    for key in costs:
+        value = data.get(key)
+        if type(value) in (int, float) and 0 <= value <= sys.float_info.max:
+            result[f"{prefix}.{key}"] = float(value)
+    return result
+
+
+@dataclass
+class _AgentSpan:
+    span: trace.Span
+    interval: trace.Span | None = None
+
+
 @dataclass
 class _Turn:
     span: trace.Span
@@ -110,12 +149,16 @@ class _Turn:
     repairs: int = 0
     verification: str | None = None
     shared_text: dict[str, str] = field(default_factory=dict)
+    agent_numbers: dict[str, int] = field(default_factory=dict)
+    agents: dict[str, _AgentSpan] = field(default_factory=dict)
 
     def summary(self, outcome: str, error_type: str | None) -> str:
         parts = [outcome.capitalize()]
         if error_type and error_type.isidentifier():
             parts.append(error_type)
         parts.append(f"{self.model_calls} model call" + ("" if self.model_calls == 1 else "s"))
+        if self.agent_numbers:
+            parts.append(f"{len(self.agent_numbers)} specialist" + ("" if len(self.agent_numbers) == 1 else "s"))
         parts.extend(f"{action} ×{count}" for action, count in self.tools.items())
         parts.extend(f"{check} ×{count}" for check, count in self.checks.items())
         if self.repairs:
@@ -206,6 +249,8 @@ class SessionTrace:
     def _finish_turn_span(self, turn: _Turn, outcome: str, error_type: str | None) -> None:
         # Keep totals separate from the per-call usage that Logfire sums for billing.
         turn.span.set_attributes(turn.usage)
+        if turn.agent_numbers:
+            turn.span.set_attribute("cipher.agent.count", len(turn.agent_numbers))
         if turn.checks or turn.verification:
             turn.span.set_attribute("cipher.repairs", turn.repairs)
         if turn.verification:
@@ -254,6 +299,27 @@ class SessionTrace:
             self._start_step(event, tool_call_id)
         elif kind in _END:
             self._end_step(event, tool_call_id)
+        elif kind == "agent" and self._turn:
+            self._record_agent(self._turn, event)
+        elif kind == "usage":
+            span = self._span("Cipher session usage", event, self._parent())
+            span.set_attributes(_metrics(data, "cipher.session", counts=("tokens", "elapsed_ms"),
+                                         costs=("model_cost", "infrastructure_cost")))
+            span.end(end_time=event["time_ns"])
+        elif kind == "verdict" and self._turn:
+            status = data.get("status")
+            if status not in ("pass", "unverified", "retry", "blocked"):
+                return
+            self._turn.verification = status
+            metrics = _metrics(data, "cipher", counts=("repairs",))
+            if "cipher.repairs" in metrics:
+                self._turn.repairs = int(metrics["cipher.repairs"])
+            span = self._span(f"Cipher verification · {status}", event, self._turn.span)
+            span.set_attributes(metrics)
+            span.set_attribute("cipher.verification", status)
+            if status in ("blocked", "unverified"):
+                span.set_status(trace.StatusCode.ERROR)
+            span.end(end_time=event["time_ns"])
         elif kind == "check_result":
             # The scheduler reports completed checks, including time spent
             # waiting for approval. Backdate the span to the measured start.
@@ -283,6 +349,49 @@ class SessionTrace:
             self._outcome = self._outcome_from(data, self._outcome)
         elif kind in ("input", "output"):
             self._record_protocol_event(event)
+
+    def _record_agent(self, turn: _Turn, event: dict[str, Any]) -> None:
+        data = event["data"]
+        task, parent, status = data.get("id"), data.get("parent_id"), data.get("status")
+        if not isinstance(task, str) or not task or not isinstance(parent, str):
+            return
+        if status not in ("queued", "running", "waiting", *_AGENT_END):
+            return
+        # Task IDs and custom role names are free text. Resolve the hierarchy
+        # locally, keeping each specialist's intervals outside the root's steps.
+        number = turn.agent_numbers.setdefault(task, len(turn.agent_numbers) + 1)
+        agent = turn.agents.get(task)
+        if agent is None:
+            role = data.get("role")
+            if not isinstance(role, str) or role not in _AGENT_ROLES:
+                role = "custom"
+            supervisor = turn.agents.get(parent)
+            span = self._span(f"Cipher agent {number} · {role}", event, supervisor.span if supervisor else turn.span,
+                              attributes={"cipher.agent.index": number, "cipher.agent.role": role,
+                                          "cipher.agent.parent": turn.agent_numbers.get(parent, 0)})
+            agent = turn.agents[task] = _AgentSpan(span)
+        if agent.interval:
+            agent.interval.end(end_time=event["time_ns"])
+
+        reason = data.get("reason")
+        label = _AGENT_REASONS.get(reason) if isinstance(reason, str) else None
+        name = f"Cipher agent {status}" + (f" · {label}" if label else "")
+        agent.interval = self._span(name, event, agent.span)
+        agent.interval.set_attribute("cipher.agent.status", status)
+        if label:
+            agent.interval.set_attribute("cipher.agent.reason", reason)
+        metrics = _metrics(data, "cipher.agent", counts=("depth", "retries", "repairs", "tokens", "elapsed_ms"),
+                           costs=("cost",))
+        agent.interval.set_attributes(metrics)
+        if status in _AGENT_END:
+            agent.span.set_attributes(metrics)
+            agent.span.set_attribute("cipher.end_sequence", event["sequence"])
+            self._set_outcome(agent.span, status)
+            if status in ("failed", "blocked"):
+                agent.interval.set_status(trace.StatusCode.ERROR)
+            agent.interval.end(end_time=event["time_ns"])
+            agent.span.end(end_time=event["time_ns"])
+            del turn.agents[task]
 
     def _start_step(self, event: dict[str, Any], tool_call_id: str | None) -> None:
         kind = event["kind"]
@@ -417,7 +526,12 @@ class SessionTrace:
             self._outcome = "failed"
         elif kind == "approval" and isinstance(message.get("approved"), bool):
             span.set_attribute("cipher.approved", message["approved"])
-        self._record_payload(span, event)
+        if kind == "steer" and "task_id" in message:
+            task_id = message["task_id"]
+            if self._turn and isinstance(task_id, str) and task_id in self._turn.agent_numbers:
+                span.set_attribute("cipher.agent.index", self._turn.agent_numbers[task_id])
+        elif kind != "cancel_prompt":
+            self._record_payload(span, event)
         span.end(end_time=event["time_ns"])
 
     def _record_payload(self, parent: trace.Span, event: dict[str, Any]) -> None:
@@ -466,6 +580,13 @@ class SessionTrace:
         return self._turn.span if self._turn is not None else self._root
 
     def _interrupt_steps(self) -> None:
+        if self._turn:
+            for agent in reversed(self._turn.agents.values()):
+                if agent.interval:
+                    agent.interval.end()
+                self._set_outcome(agent.span, "interrupted")
+                agent.span.end()
+            self._turn.agents.clear()
         for span in reversed(self._active.values()):
             self._set_outcome(span, "interrupted")
             span.end()
