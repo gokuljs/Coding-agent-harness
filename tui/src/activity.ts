@@ -1,0 +1,58 @@
+import type { WorkerEvent } from "./protocol"
+
+const intervalMs = 2_000
+const windowSize = 30
+
+export class ActivityHistory {
+  private readonly context: (number | null)[] = []
+  private readonly running = new Set<string>()
+  private promptId?: string
+  private interval = 0
+  private readonly buckets = [{ peak: 0, tools: new Set<string>() }]
+
+  constructor(private readonly startMs: number) {}
+
+  private advance(nowMs: number) {
+    const next = Math.floor((nowMs - this.startMs) / intervalMs)
+    // Skip expired intervals after a pause. Running agents carry over, tool starts do not.
+    const elapsed = Math.min(next - this.interval, windowSize)
+    if (elapsed > 0) {
+      this.buckets.splice(0, Math.max(0, this.buckets.length + elapsed - windowSize))
+      for (let i = 0; i < elapsed; i++) {
+        this.buckets.push({ peak: this.running.size, tools: new Set() })
+      }
+      this.interval = next
+    }
+    return this.buckets[this.buckets.length - 1]
+  }
+
+  observe(event: WorkerEvent, nowMs: number) {
+    const bucket = this.advance(nowMs)
+    if (event.type === "context") {
+      const limit = event.input_limit
+      this.context.push(limit === null ? null : Math.min(100, Math.floor(event.used * 1000 / limit) / 10))
+      if (this.context.length > 28) this.context.shift()
+    } else if (event.type === "cleared" || (event.type === "message" && event.role === "user")) {
+      this.running.clear()
+    } else if (event.type === "agent") {
+      if (event.prompt_id !== this.promptId) {
+        this.promptId = event.prompt_id
+        this.running.clear()
+      }
+      if (event.status !== "running") this.running.delete(event.id)
+      else if (this.running.size < 8) this.running.add(event.id)
+      bucket.peak = Math.max(bucket.peak, this.running.size)
+    } else if (event.type === "stage_started" && event.kind === "tool") {
+      if (!this.buckets.some((entry) => entry.tools.has(event.stage_id))) bucket.tools.add(event.stage_id)
+    }
+  }
+
+  snapshot(nowMs: number) {
+    this.advance(nowMs)
+    return {
+      context: [...this.context],
+      agents: this.buckets.map((bucket) => bucket.peak),
+      tools: this.buckets.map((bucket) => bucket.tools.size),
+    }
+  }
+}
