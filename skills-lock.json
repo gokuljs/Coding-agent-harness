@@ -22,6 +22,13 @@
       "skillPath": "skills/break-ui/SKILL.md",
       "computedHash": "20d5c4a53d3c29bca37e78c3cc56380fb59565e5552bfe746edb146d6b4f83a3"
     },
+    "choreograph": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/choreograph/SKILL.md",
+      "computedHash": "256a0d3cd3468585b34a0fd63a625f9d7a9be1e3c6b5a325f84c9eac63796139"
+    },
     "emil-design-eng": {
       "source": "emilkowalski/skills",
       "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
