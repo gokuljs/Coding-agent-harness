@@ -14,7 +14,7 @@ from coding_agent.microvm import MicroVMTools, RemoteError, RemoteHTTPError
 from coding_agent.microvm_runner import Runner, RunnerHandler
 
 
-class GuestWorkspaces(unittest.IsolatedAsyncioTestCase):
+class GuestCase(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         top = Path(folder).resolve()
@@ -46,6 +46,8 @@ class GuestWorkspaces(unittest.IsolatedAsyncioTestCase):
         self.main = MicroVMTools(self.host, "region", "arn:aws:lambda:region:image", "1", aws=self.aws, request=request)
         self.addAsyncCleanup(self.main.close)
 
+
+class GuestWorkspaces(GuestCase):
     async def fork(self, parent=None, *, readonly=False):
         child = await (parent or self.main).fork_workspace(readonly=readonly)
         self.addAsyncCleanup(child.discard_workspace)
