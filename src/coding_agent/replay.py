@@ -246,9 +246,10 @@ class _ReplayModel:
 
 
 class _ReplayPreparedTool:
-    def __init__(self, cursor: _Cursor, approval: str | None) -> None:
+    def __init__(self, cursor: _Cursor, approval: str | None, auto_eligible: bool) -> None:
         self.cursor = cursor
         self.approval = approval
+        self.auto_eligible = auto_eligible
 
     async def execute(self) -> str:
         data = await self.cursor.result("tool_executed", "tool_execute_error")
@@ -276,10 +277,18 @@ class _ReplayTools:
     async def prepare(self, name: str, arguments: dict[str, Any]) -> _ReplayPreparedTool:
         data = await self.cursor.result("tool_prepared", "tool_prepare_error")
         approval = data.get("approval")
-        if "approval" in data and (approval is None or isinstance(approval, str)):
-            return _ReplayPreparedTool(self.cursor, approval)
-        self.cursor.fail("invalid recorded tool preparation")
-        raise asyncio.CancelledError
+        eligible = data.get("auto_eligible", False)
+        automatic = data.get("automatic", False)
+        if ("approval" not in data or not (approval is None or isinstance(approval, str))
+                or not isinstance(eligible, bool) or not isinstance(automatic, bool)
+                or (automatic and not eligible)):
+            self.cursor.fail("invalid recorded tool preparation")
+            raise asyncio.CancelledError
+        if automatic:
+            # A private verification prompt can activate a grant without an
+            # approval input on tape. Simulate its effect on recorded tools only.
+            self.cursor.session._set_approval_state(True)
+        return _ReplayPreparedTool(self.cursor, approval, eligible)
 
 
 async def replay(events: list[dict[str, Any]]) -> None:
