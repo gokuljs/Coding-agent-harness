@@ -76,11 +76,14 @@ class FeedbackEngine:
                 if notice := callback(name, outcome, content):
                     self.notices.append(notice[:512])
 
+    def _target(self, arguments: dict) -> str:
+        return str((self.root / arguments["path"]).relative_to(self.root))
+
     async def before_tool(self, name: str, arguments: dict) -> Snapshot | None:
         if self.refresh or self.state.environment == "local":
             await self._observe(self._observed)
         self.max_repair_attempts = load_settings(self.root).max_repair_attempts
-        targets = frozenset([str(Path(arguments["path"]))]) if name in {"write", "edit"} else frozenset()
+        targets = frozenset([self._target(arguments)]) if name in {"write", "edit", "delete"} else frozenset()
         for provider in self.providers:
             for check in provider.checks("before_mutation", targets):
                 if self._cancelled or check in self.baselines or check.name in self._declined:
@@ -132,8 +135,8 @@ class FeedbackEngine:
             return result
 
     async def after_tool(self, name: str, arguments: dict, before: Snapshot | None, result: object) -> None:
-        if name in {"write", "edit"}:
-            changed = {str(Path(arguments["path"]))} if result is not None else set()
+        if name in {"write", "edit", "delete"}:
+            changed = {self._target(arguments)} if result is not None else set()
         else:
             changed = {item["path"] for item in getattr(result, "changes", ())
                        if isinstance(item, dict) and isinstance(item.get("path"), str)}

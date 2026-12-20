@@ -9,6 +9,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic_ns
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -1000,7 +1001,11 @@ class AgentSession:
     async def _before_tool(
         self, name: str, arguments: dict[str, Any],
     ) -> tuple[FeedbackEngine | None, Snapshot | None]:
-        if self.feedback and name in {"write", "edit", "bash", "service", "terminal", "browser", "verify_http"}:
+        if self.feedback and name in {"write", "edit", "delete", "bash", "service", "terminal", "browser", "verify_http"}:
+            if name in {"write", "edit", "delete"}:
+                path = Path(arguments["path"])
+                if path.is_absolute() and not path.is_relative_to(self.feedback.root):
+                    return None, None
             return self.feedback, await self.feedback.before_tool(name, arguments)
         return None, None
 
