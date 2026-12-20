@@ -14,11 +14,12 @@ from pydantic_ai.messages import ModelMessage, ModelMessagesTypeAdapter, ModelRe
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.agent import AgentSession
-from coding_agent.context.privacy import private_event
+from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS
 from coding_agent.context.recovery import RecordedOverflow
 from coding_agent.feedback.verification import Verdict
 from coding_agent.recording import load_recording
+from coding_agent.supervisor import _DELEGATE, _REVIEW
 from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
 
@@ -88,10 +89,21 @@ class _Cursor:
         self.approval_ids: dict[str, str] = {}
         self.live_approval_ids: dict[str, str] = {}
         self.live_stage_ids: dict[str, str] = {}
+        self.delegating = False
+        self.child_approval: asyncio.Task | None = None
+        self.child_steered = False
 
     @property
     def next(self) -> dict[str, Any] | None:
         return self.events[self.position] if self.position < len(self.events) else None
+
+    def output(self, offset: int = 0) -> dict:
+        index = self.position + offset
+        if index < len(self.events) and self.events[index]["kind"] == "output":
+            event = self.events[index]["data"].get("event")
+            if isinstance(event, dict):
+                return event
+        return {}
 
     def _advance(self) -> None:
         self.position += 1
@@ -155,13 +167,20 @@ class _Cursor:
         try:
             if expected.get("private"):
                 data = private_event(kind, data)
+                if kind == "input":
+                    # Older cassettes kept the model's raw steering target.
+                    expected = private_event(kind, expected)
             if kind == "model_request":
                 if change := expected.get("history_change"):
                     # Context commands never run offline. Resume from the recorded
                     # conversation boundary, then compare every subsequent request.
-                    if change not in ("clear", "microcompact", "compact", "recovery"):
+                    if change not in ("clear", "microcompact", "compact", "recovery", "cancel"):
                         raise ValueError("Invalid history change.")
-                    if change == "clear":
+                    if change == "cancel":
+                        # Prompt cancellation runs in replay and must restore history itself.
+                        if data.get("history_change") != "cancel":
+                            raise ValueError("Expected cancellation.")
+                    elif change == "clear":
                         data["messages"] = [data["messages"][0], data["messages"][-1]]
                         self.session._history = [self.session._history[0], self.session._history[-1]]
                     else:
@@ -200,6 +219,37 @@ class _Cursor:
         # Summaries and private verification approvals may pause for steering.
         while not self.failure and self.next and self.next["kind"] in _REPLAY_INPUTS:
             await self.changed.wait()
+
+    async def delegate_approvals(self) -> None:
+        """Only the root's approval dialogue appears inside a recorded delegate call."""
+        self.delegating = True
+        try:
+            while not self.failure:
+                await self.wait_for_inputs()
+                stage = self.output()
+                if stage.get("type") != "stage_started" or stage.get("kind") != "approval":
+                    return
+                # _ask emits the stage, status and request without yielding. Re-run
+                # that dialogue, validating each event and decision with observe().
+                request = self.output(2)
+                if (request.get("type") != "approval_required" or not isinstance(stage.get("name"), str)
+                        or request.get("name") != stage["name"]):
+                    self.fail("invalid delegated approval")
+                    raise asyncio.CancelledError
+                self.child_approval = asyncio.create_task(self.session._ask(
+                    stage["name"], PRIVATE, tool_call_id="", allow_all=request.get("allow_all") is True,
+                ))
+                try:
+                    await self.child_approval
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
+                    # A targeted correction stopped just the child asking for approval.
+                finally:
+                    self.child_approval = None
+                    self.child_steered = False
+        finally:
+            self.delegating = False
 
     async def result(self, success: str, failure: str) -> dict[str, Any]:
         while not self.failure:
@@ -246,12 +296,15 @@ class _ReplayModel:
 
 
 class _ReplayPreparedTool:
-    def __init__(self, cursor: _Cursor, approval: str | None, auto_eligible: bool) -> None:
+    def __init__(self, cursor: _Cursor, name: str, approval: str | None, auto_eligible: bool) -> None:
         self.cursor = cursor
+        self.name = name
         self.approval = approval
         self.auto_eligible = auto_eligible
 
     async def execute(self) -> str:
+        if self.name == _DELEGATE.name:
+            await self.cursor.delegate_approvals()
         data = await self.cursor.result("tool_executed", "tool_execute_error")
         result = data.get("result")
         if isinstance(result, str):
@@ -272,7 +325,17 @@ class _ReplayPreparedTool:
 class _ReplayTools:
     def __init__(self, cursor: _Cursor, definitions: list[ToolDefinition]) -> None:
         self.cursor = cursor
-        self.definitions = definitions
+        self.base = definitions
+
+    @property
+    def definitions(self) -> list[ToolDefinition]:
+        # Solo turns and integration review change this list per request. Use
+        # real schemas for comparison without installing any live handlers.
+        event = self.cursor.next
+        if not event or event["kind"] != "model_request":
+            return self.base
+        names = {tool.get("name") for tool in event["data"].get("tools", [])}
+        return self.base + [tool for tool in (_REVIEW, _DELEGATE) if tool.name in names]
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> _ReplayPreparedTool:
         data = await self.cursor.result("tool_prepared", "tool_prepare_error")
@@ -288,7 +351,7 @@ class _ReplayTools:
             # A private verification prompt can activate a grant without an
             # approval input on tape. Simulate its effect on recorded tools only.
             self.cursor.session._set_approval_state(True)
-        return _ReplayPreparedTool(self.cursor, approval, eligible)
+        return _ReplayPreparedTool(self.cursor, name, approval, eligible)
 
 
 async def replay(events: list[dict[str, Any]]) -> None:
@@ -310,6 +373,23 @@ async def replay(events: list[dict[str, Any]]) -> None:
         definitions.append(LANGUAGE_TOOL)
     definitions.extend(tool for tool in PROJECT_TOOLS if tool.name in names)
     class ReplaySession(AgentSession):
+        async def handle(self, message: dict[str, Any]) -> None:
+            # The private cassette has no child context or original task IDs.
+            # Only an active delegate can acknowledge a recorded correction.
+            if (message.get("type") == "steer" and "task_id" in message and cursor.delegating
+                    and cursor.output(1).get("type") == "steering_applied"):
+                self._record("input", {"message": message})
+                self._emit({"type": "steering_applied", "text": message.get("text")})
+                cursor.child_steered = cursor.child_approval is not None
+            else:
+                await super().handle(message)
+            # Other inputs can arrive before the stopped child releases its
+            # approval. Leave an unrelated child's dialogue uninterrupted.
+            event = cursor.output()
+            if (cursor.child_steered and cursor.child_approval and event.get("type") == "stage_finished"
+                    and event.get("outcome") == "interrupted"):
+                cursor.child_approval.cancel()
+
         def _repair_stop(self) -> bool:
             return bool(cursor.next and cursor.next["kind"] == "verification_stop")
 

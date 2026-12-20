@@ -27,9 +27,10 @@ from typing import Any
 
 from coding_agent.feedback.execution.guest import GuestSession
 from coding_agent.microvm_image import health
-from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, loopback, routine
+from coding_agent.microvm_patch import _diff_entries, merge_entries
+from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, loopback, routine
 from coding_agent.microvm_registry import PUBLIC
-from coding_agent.microvm_workspace import exportable, read_entry
+from coding_agent.microvm_workspace import FileEntry, WorkspaceError, decode_manifest, exportable, read_entry
 from coding_agent.feedback.providers.browser import BrowserResult
 from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
@@ -41,6 +42,7 @@ MAX_FILES = 50_000
 MAX_CALLS = 512
 MAX_CHANGES = 512
 CALL_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
+WORKSPACE_ID = re.compile(r"[0-9a-f]{32}\Z")
 GENERATED_NAMES = {
     "node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
     "target", "test-results", "playwright-report",
@@ -191,7 +193,7 @@ def _snapshot(root: Path, included: set[str]) -> dict[str, WorkspaceFile]:
                     child = os.open(entry.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
                     with os.fdopen(child, "rb") as stream:
                         actual = os.fstat(stream.fileno())
-                        if not stat.S_ISREG(actual.st_mode):
+                        if not stat.S_ISREG(actual.st_mode) or actual.st_nlink != 1:
                             raise RequestError(409, "A workspace file changed during the snapshot.")
                         data = stream.read(MAX_WORKSPACE_BYTES - size + 1)
                     mode = 0o755 if actual.st_mode & 0o111 else 0o644
@@ -270,10 +272,18 @@ class Runner:
         self.calls: dict[str, Call] = {}
         self.active: Call | None = None
         self.session: GuestSession | None = None
+        self.registries = {}
+        self.readonly = False
+        self.children: dict[str, Runner] = {}
+        self.base: dict[str, FileEntry] | None = None
+        self.fork_base: dict[str, FileEntry] | None = None
+        self.closed = False
 
     def _authorize(self, token: str) -> None:
         if self.token is None or not hmac.compare_digest(token, self.token):
             raise RequestError(401, "Runner authentication is required.")
+        if self.closed:
+            raise RequestError(409, "The guest workspace is closed.")
 
     def initialize(self, token: str, body: dict[str, Any]) -> dict[str, bool]:
         with self.lock:
@@ -286,6 +296,7 @@ class Runner:
                 files = _upload_files(body.get("files"))
                 _seed_workspace(self.root, files, self.owner)
                 self.included = {str(part) for file in files for part in _path_chain(file.path)}
+                self.registries = registries
                 self.session = GuestSession(self.root, self.account, registries)
                 self.tools = WorkspaceTools(
                     self.root, process_runner=self._guest_process, file_owner=self.owner,
@@ -296,12 +307,123 @@ class Runner:
                 self._authorize(token)
             return {"ready": True, "isolation_verified": self.session.isolated}
 
+    def child(self, token: str, identifier: str) -> Runner:
+        self._authorize(token)
+        child = self.children.get(identifier)
+        if child is None:
+            raise RequestError(404, "Unknown guest workspace.")
+        return child
+
+    def fork(self, token: str, identifier: str, readonly: bool) -> dict[str, Any]:
+        """Give a task its own files, scratch home, network, calls and process manager."""
+        with self.lock:
+            self._authorize(token)
+            if not WORKSPACE_ID.fullmatch(identifier) or not isinstance(readonly, bool):
+                raise RequestError(400, "Invalid workspace request.")
+            if self.readonly and not readonly:
+                raise RequestError(403, "This workspace only permits inspection.")
+            if identifier in self.children:
+                raise RequestError(409, "That workspace already exists.")
+            files = self.workspace(token)["files"]
+            base = decode_manifest(files)
+            directory = self.root.parent / f"cipher-agent-{identifier}"
+            directory.mkdir(mode=0o711)
+            child = Runner(directory / "project", self.account)
+            try:
+                if self.account:
+                    home = directory / "home"
+                    home.mkdir(mode=0o700)
+                    os.chown(home, *self.owner)
+                    child.account = pwd.struct_passwd((*self.account[:5], str(home), self.account.pw_shell))
+                child.readonly = readonly
+                child.fork_base = child.base = base
+                info = child.initialize(token, {"files": files, "registries": self.registries})
+                if self.account and (not self.session.isolated or not child.session.isolated):
+                    raise RequestError(409, ISOLATION_REQUIRED)
+            except BaseException:
+                child.close()
+                shutil.rmtree(directory)
+                raise
+            self.children[identifier] = child
+            return {"workspace_id": identifier, **info}
+
+    def _publish(self, current, combined):
+        if len(combined) > MAX_FILES or sum(len(item.data) for item in combined.values()) > MAX_WORKSPACE_BYTES:
+            raise RequestError(413, "The combined workspace exceeds its limits.")
+        patch = _diff_entries(current, combined, context=3)
+        patch.apply(self.root, owner=self.owner)
+        return {"changes": [change.path for change in patch._changes]}
+
+    def import_workspace(self, token: str, identifier: str, source: str) -> dict[str, list[str]]:
+        """Seed a fresh sibling with a prerequisite and its transitive inputs."""
+        with self.lock:
+            child = self.child(token, identifier)
+            sibling = self.child(token, source)
+            with child.lock, sibling.lock:
+                if (child is sibling or child.calls or child.children or child.base is None
+                        or sibling.base is None or sibling.children or child.session.children):
+                    raise RequestError(409, "Expected a fresh workspace and a completed prerequisite.")
+                current = decode_manifest(child.workspace(token)["files"])
+                if current != child.base:
+                    raise RequestError(409, "A prerequisite cannot overwrite work already started.")
+                incoming = decode_manifest(sibling.workspace(token)["files"])
+                inherited = merge_entries(sibling.fork_base, current, sibling.base)
+                combined = merge_entries(sibling.base, inherited, incoming)
+                result = child._publish(current, combined)
+                child.base = combined
+                return result
+
+    def merge(self, token: str, identifier: str) -> dict[str, list[str]]:
+        with self.lock:
+            child = self.child(token, identifier)
+            with child.lock:
+                if child.base is None or child.children:
+                    raise RequestError(409, "The child already merged or still has unfinished work.")
+                incoming = decode_manifest(child.workspace(token)["files"])
+                if (self.readonly or child.readonly) and incoming != child.base:
+                    raise RequestError(403, "A read-only workspace cannot publish changes.")
+                current = decode_manifest(self.workspace(token)["files"])
+                combined = merge_entries(child.base, current, incoming)
+                result = self._publish(current, combined)
+                child.base = None
+                return result
+
+    def discard(self, token: str, identifier: str) -> dict[str, bool]:
+        with self.lock:
+            self._authorize(token)
+            child = self.children.pop(identifier, None)
+        if child:
+            child.close()
+            shutil.rmtree(child.root.parent)
+        return {"discarded": True}
+
+    def close(self):
+        if not self.session or self.closed:
+            return
+        with self.lock:
+            for identifier, call in self.calls.items():
+                if call.status["state"] in ("pending", "running"):
+                    self.cancel(self.token, identifier)
+            active = self.active
+            self.closed = True
+        if active and not active.finished.wait(4):
+            raise RequestError(409, "The active guest command did not stop.")
+        for child in self.children.values():
+            child.close()
+            shutil.rmtree(child.root.parent)
+        self.children.clear()
+        if self.tools:
+            self.session.run(self.tools.runtime.close())
+        self.session.close()
+
     def _check_isolation(self):
         if self.account is not None and not self.session.isolated:
             raise RequestError(409, ISOLATION_REQUIRED)
 
     def process(self, token: str, body: dict[str, Any]):
         self._authorize(token)
+        if self.readonly:
+            raise RequestError(403, "This workspace only permits inspection.")
         self._check_isolation()
         assert self.session is not None
         try:
@@ -326,11 +448,14 @@ class Runner:
             if not isinstance(keep, list) or not all(isinstance(name, str) for name in keep):
                 raise RequestError(400, "Expected a list of service names.")
             active = self.active
+            children = list(self.children)
             for identifier, call in self.calls.items():
                 if call.status["state"] in {"pending", "running"}:
                     self.cancel(token, identifier)
         if active and not active.finished.wait(4):
             raise RequestError(409, "The active guest command did not stop.")
+        for identifier in children:
+            self.discard(token, identifier)
         self.session.run(self.session.end_task(self.tools.runtime, set(keep)))
         self.tools.clear_logs()
         return {"ended": True}
@@ -371,6 +496,8 @@ class Runner:
             name, arguments = body.get("name"), body.get("arguments")
             if not isinstance(name, str) or not isinstance(arguments, dict):
                 raise RequestError(400, "A tool name and argument object are required.")
+            if self.readonly and name not in READ_TOOLS:
+                raise RequestError(403, "This workspace only permits inspection.")
             call = self.calls.get(identifier)
             if call is None:
                 if self.active is not None:
@@ -553,10 +680,7 @@ class RunnerServer(ThreadingHTTPServer):
         super().__init__(address, RunnerHandler)
 
     def server_close(self):
-        if self.runner.session:
-            if self.runner.tools:
-                self.runner.session.run(self.runner.tools.runtime.close())
-            self.runner.session.close()
+        self.runner.close()
         super().server_close()
 
 
@@ -615,18 +739,37 @@ class RunnerHandler(BaseHTTPRequestHandler):
             return health()
         token = self._token()
         runner = self.server.runner
+        while self.path.startswith("/workspaces/"):
+            identifier, _, rest = self.path.removeprefix("/workspaces/").partition("/")
+            runner = runner.child(token, identifier)
+            self.path = "/" + rest
         if self.command == "GET":
             if self.path == "/workspace":
                 return runner.workspace(token)
             if self.path.startswith("/calls/"):
                 return runner.status(token, self._identifier(self.path.removeprefix("/calls/")))
         elif self.command == "POST" and self.path in {
-            "/initialize", "/prepare", "/execute", "/cancel", "/process", "/end_task",
+            "/initialize", "/prepare", "/execute", "/cancel", "/process", "/end_task", "/fork", "/merge", "/discard",
+            "/import",
         }:
             with runner.lock:
                 if self.path != "/initialize" or runner.token is not None:
                     runner._authorize(token)
             body = self._body()
+            if self.path in {"/fork", "/merge", "/discard", "/import"}:
+                identifier = body.get("workspace_id")
+                if not isinstance(identifier, str) or not WORKSPACE_ID.fullmatch(identifier):
+                    raise RequestError(400, "Invalid workspace ID.")
+                if self.path == "/fork":
+                    return runner.fork(token, identifier, body.get("readonly"))
+                if self.path == "/merge":
+                    return runner.merge(token, identifier)
+                if self.path == "/import":
+                    source = body.get("source")
+                    if not isinstance(source, str) or not WORKSPACE_ID.fullmatch(source):
+                        raise RequestError(400, "Invalid prerequisite ID.")
+                    return runner.import_workspace(token, identifier, source)
+                return runner.discard(token, identifier)
             if self.path == "/initialize":
                 return runner.initialize(token, body)
             if self.path == "/process":
@@ -648,6 +791,8 @@ class RunnerHandler(BaseHTTPRequestHandler):
             self._reply(error.status, {"error": str(error)})
         except WorkspaceToolError as error:
             self._reply(400, {"error": str(error)})
+        except WorkspaceError as error:
+            self._reply(409, {"error": str(error)})
         except OSError:
             self._reply(409, {"error": "The workspace could not be accessed."})
 

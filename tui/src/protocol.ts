@@ -2,7 +2,9 @@ export const commands = ["context", "feedback", "verify", "checks", "diagnostics
 
 export type WorkerRequest =
   | { type: "command"; name: typeof commands[number]; argument?: string }
-  | { type: "prompt" | "steer"; text: string }
+  | { type: "prompt"; text: string }
+  | { type: "steer"; text: string; task_id?: string }
+  | { type: "cancel_prompt" }
   | { type: "approval"; approval_id: string; approved: boolean; all?: true; trust?: true; cancelled?: boolean }
   | { type: "approvals_off" }
   | { type: "keep_service"; name: string }
@@ -55,7 +57,38 @@ export type Verification = {
   repairs: number
 }
 
+const agentStates = ["queued", "running", "waiting", "completed", "failed", "blocked", "cancelled"] as const
+
+export type Agent = {
+  type: "agent"
+  prompt_id: string
+  id: string
+  parent_id: string
+  role: string
+  assignment: string
+  status: typeof agentStates[number]
+  detail: string
+  files: string[]
+  checks: string[]
+  elapsed_ms: number
+  tokens: number
+  cost: number | null
+  retries?: number
+  repairs?: number
+}
+
+export type SessionUsage = {
+  type: "usage"
+  prompt_id: string
+  elapsed_ms: number
+  tokens: number
+  model_cost: number | null
+  infrastructure_cost: number | null
+}
+
 export type WorkerEvent =
+  | Agent
+  | SessionUsage
   | Verification
   | ContextUsage
   | { type: "cleared" }
@@ -79,6 +112,14 @@ function count(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0
 }
 
+function cost(value: unknown): value is number | null {
+  return value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)
+}
+
+function strings(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string")
+}
+
 function limit(value: unknown): value is number | null {
   return value === null || (count(value) && value > 0)
 }
@@ -99,6 +140,29 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "agent": {
+      const status = agentStates.find((state) => state === data.status)
+      if (status && string("id") && strings(data.files) && strings(data.checks) &&
+          (data.retries === undefined || count(data.retries)) && (data.repairs === undefined || count(data.repairs)) &&
+          count(data.elapsed_ms) && count(data.tokens) && cost(data.cost)) {
+        return {
+          type: data.type, prompt_id: string("prompt_id"), id: string("id"), parent_id: string("parent_id"),
+          role: string("role"), assignment: string("assignment"), status, detail: string("detail"),
+          files: data.files, checks: data.checks, elapsed_ms: data.elapsed_ms, tokens: data.tokens, cost: data.cost,
+          ...(data.retries !== undefined && { retries: data.retries }),
+          ...(data.repairs !== undefined && { repairs: data.repairs }),
+        }
+      }
+      break
+    }
+    case "usage":
+      if (count(data.elapsed_ms) && count(data.tokens) && cost(data.model_cost) && cost(data.infrastructure_cost)) {
+        return {
+          type: data.type, prompt_id: string("prompt_id"), elapsed_ms: data.elapsed_ms, tokens: data.tokens,
+          model_cost: data.model_cost, infrastructure_cost: data.infrastructure_cost,
+        }
+      }
+      break
     case "verification":
       if (count(data.duration_ms) && count(data.existing) && count(data.repairs)) {
         return {
@@ -198,9 +262,11 @@ export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
   if (draft === "/verify cancel") return { type: "cancel_verification" }
+  if (draft === "/cancel") return { type: "cancel_prompt" }
   if (draft === "/apply") return { type: "apply_patch" }
   if (draft.startsWith("/")) {
     const [verb, argument, extra] = draft.slice(1).split(/\s+/u, 3)
+    if (verb === "cancel") throw new Error("Use /cancel without arguments.")
     if (verb === "approvals") {
       if (argument === "off" && !extra) return { type: "approvals_off" }
       throw new Error("Use /approvals off.")
@@ -231,5 +297,10 @@ export function parseSubmission(text: string): WorkerRequest | undefined {
   if (!steering) return { type: "prompt", text: draft }
   const instruction = draft.slice(steering[0].length)
   if (!instruction) throw new Error("Provide an instruction after /steer.")
+  if (instruction.startsWith("@")) {
+    const target = /^@([a-zA-Z0-9_-]{1,64})\s+(.+)$/su.exec(instruction)
+    if (!target) throw new Error("Use /steer @task-id followed by an instruction.")
+    return { type: "steer", task_id: target[1], text: target[2] }
+  }
   return { type: "steer", text: instruction }
 }

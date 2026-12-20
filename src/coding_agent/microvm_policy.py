@@ -6,6 +6,7 @@ from .destructive import destructive_git
 from .feedback.providers.http import LOOPBACK
 
 PROCESS_TOOLS = {"bash", "grep", "glob", "terminal", "service", "browser", "verify_http"}
+READ_TOOLS = {"read", "grep", "glob", "command_output"}
 ISOLATION_REQUIRED = (
     "MicroVM command isolation is unavailable. Rebuild the runner with enable_runner_namespaces "
     "and verify that the guest supports Linux namespaces and Landlock ABI 3."

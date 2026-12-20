@@ -7,8 +7,7 @@ from typing import Literal
 from .engine import FeedbackEngine
 from .state import Check
 
-_SOURCE = {".py", ".pyi", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".go", ".rs"}
-_BUILD = {"package.json", "pyproject.toml", "Cargo.toml", "go.mod", "tsconfig.json", "Makefile"}
+_DOCUMENTS = {".md", ".rst", ".txt"}
 
 
 @dataclass(frozen=True)
@@ -21,14 +20,14 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
     required = {check for check in checks if check.required}
     limits, problems = [], []
     uncovered = {path for path in engine.state.changed_files
-                 if Path(path).suffix in _SOURCE or Path(path).name in _BUILD}
+                 if Path(path).suffix.lower() not in _DOCUMENTS or Path(path).name == "requirements.txt"}
     for check in required:
         uncovered.difference_update(check.files or engine.state.changed_files)
     if uncovered:
-        limits.append(f"No applicable verification was available for {len(uncovered)} changed files.")
+        limits.append("No applicable verification was available for " + ", ".join(sorted(uncovered)) + ".")
     if not required and not limits:
         return Verdict("pass")
-    existing = 0
+    existing = []
     for check in sorted(required, key=lambda c: c.name):
         result = engine.state.results.get(check)
         if result is None:
@@ -38,7 +37,8 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
             limits.append(f"{check.name} {result.status}")
             continue
         diff = engine.comparison(check)
-        existing += len(diff.existing)
+        existing.extend(f"{check.name} {finding.path} {finding.symbol or finding.code}".strip()
+                        for finding in diff.existing if finding.severity == "error")
         if result.status == "passed":
             continue
         if (result.status == "failed" and diff.existing and not diff.new and not diff.unknown
@@ -53,5 +53,5 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
         return Verdict("unverified", " · ".join(limits))
     detail = f"{len(required)} checks reviewed"
     if existing:
-        detail += f" · {existing} existing findings remain"
+        detail += f" · {len(existing)} existing findings remain in " + ", ".join(existing)
     return Verdict("pass", detail)

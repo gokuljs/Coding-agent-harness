@@ -1,9 +1,10 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
+import { AgentInspector, AgentSummary, updateAgent } from "./agents"
 import { contextDetails, contextMeter } from "./context"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type Verification, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type Phase, type SessionUsage, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
 type WorkerStatus = Phase | "starting" | "disconnected"
@@ -16,7 +17,7 @@ const phaseLabels: Record<WorkerStatus, [string, string]> = {
   approval: ["Approval needed", "Review"],
 }
 
-const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name>"
+const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
 function memoryReview(name?: string) {
@@ -37,7 +38,7 @@ type StageEntry = {
   finished?: StageFinish
 }
 type Entry = { type: "message"; label: string; text: string; color: string } | StageEntry
-type Focus = "composer" | "review" | "transcript"
+type Focus = "composer" | "review" | "transcript" | "agents"
 type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
 type ReviewAction = ReviewChoice | "trust"
 
@@ -59,6 +60,11 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const reviewActionSent = useRef<string | null>(null)
   const pressedChoice = useRef<ReviewAction | null>(null)
   const previousFocus = useRef<Focus>("composer")
+  const agentOrigin = useRef<Focus>("composer")
+  const [agents, setAgents] = useState<Agent[]>([])
+  const [usage, setUsage] = useState<SessionUsage | null>(null)
+  const [agentOpen, setAgentOpen] = useState(false)
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null)
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
@@ -92,8 +98,19 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     confirmTrust: "Trust command",
   }
   const stacked = choices.reduce((total, choice) => total + labels[choice].length + 4, 0) > width
-  const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
-  const activeFocus = surfaces.includes(focus) ? focus : previousFocus.current
+  const surfaces: Focus[] = ["composer"]
+  if (approval) surfaces.push("review")
+  if (agents.length || agentOpen) surfaces.push("agents")
+  surfaces.push("transcript")
+  const activeFocus = surfaces.includes(focus) ? focus : surfaces.includes(previousFocus.current) ? previousFocus.current : "composer"
+  const agentsFocused = !choosingExit && activeFocus === "agents"
+  const inspecting = agentsFocused && agentOpen
+
+  function resetAgents() {
+    setAgents([])
+    setSelectedAgent(null)
+    setAgentOpen(false)
+  }
 
   function addEntry(label: string, text: string, color = colors.muted) {
     setEntries((current) => [...current, { type: "message", label, text, color }])
@@ -109,6 +126,12 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "agent":
+          setAgents((current) => updateAgent(current, event))
+          break
+        case "usage":
+          setUsage(event)
+          break
         case "verification":
           setVerification(event)
           break
@@ -121,7 +144,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "cleared":
           setEntries([])
-          setApproveAll(false)
+          resetAgents()
           setVerification(null)
           setPending(0)
           setExitChoice(null)
@@ -136,6 +159,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "message":
           if (event.role === "user") {
+            resetAgents()
             setVerification(null)
             addEntry("You", event.text, colors.accent)
           }
@@ -204,6 +228,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       setExitChoice(null)
       setPending(0)
       setConnected(false)
+      resetAgents()
       setStatus("disconnected")
       const endedAt = performance.now()
       setEntries((current) => current.map((entry) => entry.type === "stage" && !entry.finished
@@ -228,7 +253,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   }, [startWorker])
 
   useEffect(() => {
-    if (activeFocus !== "review") previousFocus.current = activeFocus
+    if (activeFocus === "composer" || activeFocus === "transcript") previousFocus.current = activeFocus
     if (focus !== activeFocus) setFocus(activeFocus)
   }, [focus, activeFocus])
 
@@ -250,6 +275,14 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (!input || !worker || !connected || choosingExit) return
     const draft = input.plainText
     try {
+      if (/^\/agents(?:\s|$)/u.test(draft.trim())) {
+        if (draft.trim() !== "/agents") throw new Error("Use /agents without arguments.")
+        input.setText("")
+        agentOrigin.current = "composer"
+        setAgentOpen(true)
+        setFocus("agents")
+        return
+      }
       const request = parseSubmission(draft)
       if (!request) return
       const requestsContext = request.type === "command" && request.name === "context"
@@ -264,7 +297,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         addEntry("Draft kept", "Finish the review first. Press Tab to select a decision.", colors.attention)
         return
       }
-      const superseding = request.type === "steer" && approval && reviewActionSent.current !== approval.approval_id
+      const superseding = request.type === "steer" && !request.task_id && approval && reviewActionSent.current !== approval.approval_id
         ? approval.approval_id
         : null
       if (superseding) markReviewAction(superseding, "Sending steering…")
@@ -337,6 +370,26 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       }
       return
     }
+    if (key.name === "tab") {
+      key.preventDefault()
+      const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
+      const target = surfaces[(next + surfaces.length) % surfaces.length]
+      if (target === "agents") agentOrigin.current = activeFocus
+      setAgentOpen(false)
+      setFocus(target)
+      return
+    }
+    if (agentsFocused) {
+      if (key.name === "escape" || key.name === "f3") {
+        key.preventDefault()
+        setAgentOpen(false)
+        setFocus(agentOrigin.current)
+      } else if (key.name === "return" || key.name === "enter") {
+        key.preventDefault()
+        setAgentOpen(true)
+      }
+      return
+    }
     if (checking && (key.name === "escape" || key.name === "f3")) {
       key.preventDefault()
       void connection.current?.send({ type: "cancel_verification" }).catch((error: unknown) => {
@@ -348,12 +401,6 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       key.preventDefault()
       const scrollbox = activeFocus === "review" ? preview.current : transcript.current
       scrollbox?.scrollBy(key.name === "pageup" ? -0.5 : 0.5, "viewport")
-      return
-    }
-    if (key.name === "tab") {
-      key.preventDefault()
-      const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
-      setFocus(surfaces[(next + surfaces.length) % surfaces.length])
       return
     }
     if (activeFocus !== "review") return
@@ -399,30 +446,35 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (!connected) return "Waiting for the worker"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (width >= composerHint.length + 2) return composerHint
-    return hints("Message cipher", "/context", "/verify", "/feedback", "/checks")
+    return hints("Message cipher", "/context", "/agents", "/verify", "/feedback", "/checks")
   }
 
   function footerHint() {
     if (!connected) return "Ctrl+C exit"
     if (choosingExit) return hints(width < 40 ? "↑↓" : "↑↓ select", "Enter confirm", "Esc cancel")
+    if (inspecting) return agents.length ? hints("↑↓ select", "Esc back", "PgUp/PgDn details", "Tab transcript") : "Esc back"
+    if (agentsFocused) return hints("Enter inspect", "Esc back", "Tab transcript")
+    const nextPane = agents.length ? "Tab agents" : "Tab transcript"
     if (checking) return transcriptFocused
       ? hints("Esc stop checks", "Tab compose", "PgUp/PgDn scroll")
-      : hints("Esc stop checks", "Enter send", "Tab transcript")
+      : hints("Esc stop checks", nextPane, "/cancel", "Enter send")
     if (reviewFocused) {
-      if (reviewFeedback) return hints("Esc compose", "Tab transcript", "PgUp/PgDn preview", "Ctrl+C exit")
+      if (reviewFeedback) return hints("Esc compose", nextPane, "PgUp/PgDn preview", "Ctrl+C exit")
       const escape = confirmingTrust ? "Esc back" : memory ? "Esc cancel" : "Esc compose"
-      return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", "Tab transcript")
+      return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", nextPane)
     }
     if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", "Ctrl+C copy/exit")
     if (memory || approval?.name === "apply_patch") return hints("Tab review", "/context", "Ctrl+C copy/exit")
-    if (approval) return hints("Tab review", "Enter send", "/steer", "Shift+Enter newline", "Ctrl+C copy/exit")
-    return executionMode === "microvm"
-      ? hints("Enter send", "Tab transcript", "/apply review patch", "/steer", "Ctrl+C exit")
-      : hints("Enter send", "Tab transcript", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
+    if (approval) return hints("Tab review", "Enter send", "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
+    if (status === "model" || status === "tool") return hints("Enter send", nextPane, "/cancel", "/steer", "Shift+Enter newline")
+    return executionMode === "microvm" || (executionMode === "local" && status === "idle")
+      ? hints("Enter send", nextPane, "/apply review patch", "/steer", "Ctrl+C exit")
+      : hints("Enter send", nextPane, "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
-  const scopeHint = width < 66 ? "Approve all · this task only" : "Approve all applies to the current task only."
+  const scopeHint = width < 66 ? "This folder · this session" : "Approve all covers this folder for this session."
+  const patchTitle = executionMode === "local" ? "Review local patch" : "Review sandbox patch"
   const trustHint = "Trust across tasks. Revoke with /trust."
   const separateTrust = canTrust && allowAll && width < scopeHint.length + 20
   const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
@@ -431,7 +483,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const headerRows = 1 + (context ? 1 : 0) + (compact ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
-    - (verification ? 1 : 0)
+    - (verification ? 1 : 0) - (agents.length ? 1 : 0)
   const reviewRows = Math.max(1, Math.min(10, reviewSpace))
   const collapseReview = transcriptFocused && reviewSpace < 1
   const tightReview = !!approval && !collapseReview && reviewSpace < -1
@@ -477,10 +529,14 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           <text fg={approval ? colors.attention : colors.muted} flexShrink={0}>{statusLabel}</text>
         </box>
         {context && <ContextLine context={context} width={width} />}
-        {compact && (!approval || reviewSpace >= 1 || transcriptFocused) && workspaceInfo}
+        {compact && !inspecting && (!approval || reviewSpace >= 1 || transcriptFocused) && workspaceInfo}
       </box>
+      {inspecting && (
+        <AgentInspector agents={agents} usage={usage} selected={selectedAgent} select={setSelectedAgent} />
+      )}
       <scrollbox
         ref={transcript}
+        visible={!inspecting}
         flexGrow={1}
         flexShrink={1}
         minHeight={approval && reviewSpace < 0 ? 0 : 1}
@@ -499,6 +555,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </box>
         ))}
       </scrollbox>
+      {agents.length > 0 && !inspecting && !choosingExit && <AgentSummary agents={agents} focused={agentsFocused} />}
       {choosingExit && (
         <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
           <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
@@ -511,7 +568,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       )}
       {approval && !choosingExit && (
         <box
-          visible={!collapseReview}
+          visible={!collapseReview && !inspecting}
           flexShrink={0}
           flexDirection="column"
           paddingX={1}
@@ -520,7 +577,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
           <text fg={colors.attention} truncate>
-            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? "Review sandbox patch" : `Review ${visibleText(approval.name)}`)}
+            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? patchTitle : `Review ${visibleText(approval.name)}`)}
           </text>
           <scrollbox
             key={approval.approval_id}
@@ -546,7 +603,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
               </>}
         </box>
       )}
-      {verification && (
+      {verification && !inspecting && (
         <text paddingX={1} fg={verification.status === "failed" ? colors.error : colors.muted} truncate flexShrink={0}>
           {width >= 72 ? "Verification · " : ""}{visibleText(verification.name)} {visibleText(verification.status)}
           {verification.status !== "running" && ` · ${verification.duration_ms}ms`}
@@ -555,7 +612,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         </text>
       )}
       <box
-        visible={!choosingExit}
+        visible={!choosingExit && !inspecting}
         flexDirection="column"
         flexShrink={0}
         border={tightReview ? [] : ["top"]}

@@ -12,6 +12,7 @@ from .baseline import Comparison, compare
 from .changes import Snapshot, difference, snapshot
 from .configuration import load_settings
 from .discovery import discover
+from .repairs import RepairScope
 from .state import Check, CheckResult, Evidence, Run
 
 
@@ -39,6 +40,7 @@ class FeedbackEngine:
         self._cancelled = False
         # Approvals and the guest runner each handle one request at a time.
         self._slot = asyncio.Lock()
+        self.repairs: RepairScope | None = None
         self.max_repair_attempts = 3
         self.repair_attempts = 0
         self._failed: dict[str, int] = {}
@@ -248,12 +250,20 @@ class FeedbackEngine:
         # Several edits and the following completion check may all recheck
         # one correction. Only a later batch can spend another attempt.
         cycle = self._batch_revision or run.revision
-        if previous is not None and previous < cycle and self._last_cycle != cycle:
+        if not self.repairs and previous is not None and previous < cycle and self._last_cycle != cycle:
             self.repair_attempts += 1
             self._last_cycle = cycle
         diff = self.comparison(run.check)
-        if result.status != "passed" and (not diff.existing or diff.new or diff.unknown):
+        failed = result.status != "passed" and (
+            not diff.existing or diff.new or diff.unknown or
+            any(not finding.path or finding.path in self.state.changed_files
+                for finding in diff.existing if finding.severity == "error"))
+        if failed:
             self._failed[run.check.name] = run.revision
+        if self.repairs:
+            errors = [finding for finding in result.findings if finding.severity == "error"]
+            self.repairs.observe(run.check.name, errors if failed else None)
+            self.repair_attempts = self.repairs.attempts
 
     @property
     def exhausted(self) -> bool:

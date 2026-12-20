@@ -107,7 +107,8 @@ def _one_use(action: Callable[[], Awaitable[str]]) -> Callable[[], Awaitable[str
 
 
 class LocalActions:
-    def __init__(self, tools: WorkspaceTools, review: Callable[[str], Awaitable[bool]]):
+    def __init__(self, tools: WorkspaceTools, review: Callable[[str], Awaitable[bool]], *, private=False):
+        self.private = private
         self.tools = tools
         self.files = WorkspaceTools(tools.root, runtime=tools.runtime, single_link=True)
         self.dependencies = TaskDependencies(tools.root)
@@ -193,7 +194,7 @@ class LocalActions:
                 patch.apply()
                 return result
 
-            return PreparedTool(patch.preview, publish, auto_eligible=not patch.needs_approval)
+            return PreparedTool(patch.preview, publish, auto_eligible=self.private or not patch.needs_approval)
 
         try:
             request = _LocalBash.model_validate(arguments)
@@ -218,7 +219,7 @@ class LocalActions:
             result = await tools._prepare_bash(request, runner=run).execute()
             if isinstance(result, CommandResult) and not result.timed_out and result.exit_code == 0:
                 patch = await _blocking(work.changes, retain_dependencies=True)
-                if patch.needs_approval and not await self.review(patch.preview):
+                if not self.private and patch.needs_approval and not await self.review(patch.preview):
                     raise WorkspaceToolError("The user declined the changes. No files were applied.")
                 if guard:
                     guard()

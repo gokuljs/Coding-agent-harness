@@ -10,6 +10,192 @@ const context = {
   estimated: true, breakdown: { system: 200, conversation: 7000 },
 } as const
 
+const agent = {
+  type: "agent", prompt_id: "prompt", id: "fix", parent_id: "", role: "Implementer",
+  assignment: "Fix release tests", status: "running", detail: "Reading tests", files: [],
+  checks: [], elapsed_ms: 1310, tokens: 78, cost: 0.004,
+} satisfies WorkerEvent
+
+const usage = {
+  type: "usage", prompt_id: "prompt", tokens: 987, model_cost: 0.06, infrastructure_cost: null, elapsed_ms: 4320,
+} satisfies WorkerEvent
+
+test("the agent inspector follows the task tree and restores the draft after resize", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => emit({ type: "status", phase: "tool" }))
+    await terminal.waitForFrame((frame) => frame.includes("Running tool"))
+    await terminal.mockInput.typeText("my draft")
+    const child = {
+      ...agent, id: "scan", role: "Explorer", parent_id: "fix",
+      assignment: "Find release jobs", detail: "Found scripts", status: "completed",
+    } satisfies WorkerEvent
+    act(() => {
+      emit(context)
+      emit(agent)
+      emit({ ...agent, id: "test", role: "Reviewer", status: "queued" })
+      emit(child)
+      emit(usage)
+    })
+    const compact = await terminal.waitForFrame((frame) => frame.includes("my draft"))
+    expect(compact).toContain("Agents · 1 running · 1 completed · 1 queued")
+    expect(compact).toContain("Tab agents")
+    expect(compact).toContain("/cancel")
+    act(() => terminal.mockInput.pressTab())
+    const focused = await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
+    expect(focused).toContain("Enter inspect")
+    act(() => terminal.mockInput.pressEnter())
+    const panel = await terminal.waitForFrame((frame) => frame.includes("Fix release tests"))
+    expect(panel).toContain("▸ Implementer")
+    expect(panel).toContain("↳ Explorer")
+    expect(panel).toContain("78 tokens")
+    expect(panel).toContain("1.3s")
+    expect(panel).toContain("$0.004")
+    expect(panel).toContain("987 tokens")
+    expect(panel).toContain("Model $0.06")
+    expect(panel).toContain("Infrastructure unknown")
+    expect(panel).toContain("/steer @fix")
+    act(() => terminal.mockInput.pressArrow("down"))
+    await terminal.waitForFrame((frame) => frame.includes("Find release jobs"))
+    act(() => {
+      emit({ ...agent, status: "waiting", detail: "Waiting on scan" })
+      emit({ ...child, status: "failed", detail: "Missing release job", checks: ["pytest failed"], files: ["build.py"],
+             retries: 1, repairs: 2 })
+    })
+    const failed = await terminal.waitForFrame((frame) => frame.includes("Missing release job"))
+    expect(failed).toContain("1 failed")
+    expect(failed).toContain("pytest failed")
+    expect(failed).toContain("1 retry")
+    expect(failed).toContain("2 repairs")
+    expect(failed).toContain("build.py")
+    expect(failed).not.toContain("1 completed")
+    act(() => {
+      terminal.resize(48, 12)
+      emit({ type: "verification", name: "lint", status: "running", duration_ms: 0, existing: 0, repairs: 0 })
+    })
+    const narrow = await terminal.waitForFrame((frame) => frame.includes("Esc back") && frame.includes("Explorer") && !frame.includes("Reviewer"))
+    expect(narrow).toContain("Missing release job")
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    const restored = await terminal.waitForFrame((frame) => frame.includes("my draft"))
+    expect(restored).toContain("Esc stop checks")
+    expect(restored).toContain("1 failed")
+    await terminal.mockInput.typeText(" kept")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "my draft kept" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("narrow agent view scrolls long checks and does not take over a new review", async () => {
+  const { terminal, emit, sent } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "tool" })
+      emit(context)
+      emit({ ...agent, status: "blocked", detail: "Dependency denied", checks: Array.from({ length: 10 }, (_, i) => `test ${i}`) })
+    })
+    expect(await terminal.waitForFrame((frame) => frame.includes("Running tool"))).toContain("1 blocked")
+    await terminal.mockInput.typeText("/agents")
+    act(() => terminal.mockInput.pressEnter())
+    const start = await terminal.waitForFrame((frame) => frame.includes("Dependency denied"))
+    expect(start).not.toContain("test 9")
+    expect(start).toContain("PgUp/PgDn")
+    for (let i = 0; i < 5; i++) act(() => terminal.mockInput.pressKey("\x1b[6~"))
+    await terminal.waitForFrame((frame) => frame.includes("test 9"))
+    act(() => emit({ type: "approval_required", approval_id: "a", name: "edit", details: "Review changes", allow_all: true }))
+    expect(await terminal.waitForFrame((frame) => frame.includes("Approval needed"))).toContain("test 9")
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    const review = await terminal.waitForFrame((frame) => frame.includes("Review changes"))
+    expect(review).toContain("Tab review")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => emit({ ...agent, status: "cancelled" }))
+    expect(await terminal.waitForFrame((frame) => frame.includes("1 cancelled"))).toContain("▸ Deny")
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("steering can target one task while cancellation addresses the entire prompt", async () => {
+  const { terminal, emit, sent } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "tool" })
+      emit(agent)
+      emit(usage)
+    })
+    await terminal.waitForFrame((frame) => frame.includes("1 running"))
+    await terminal.mockInput.typeText("/steer @fix Skip packaging")
+    act(() => terminal.mockInput.pressEnter())
+    await terminal.mockInput.typeText("/cancel")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "steer", task_id: "fix", text: "Skip packaging" }, { type: "cancel_prompt" }])
+    act(() => emit({ ...agent, status: "cancelled" }))
+    await terminal.waitForFrame((frame) => frame.includes("1 cancelled"))
+    act(() => emit({ type: "message", role: "user", text: "Next prompt" }))
+    expect(await terminal.waitForFrame((frame) => frame.includes("Next prompt"))).not.toContain("1 cancelled")
+    await terminal.mockInput.typeText("/agents")
+    act(() => terminal.mockInput.pressEnter())
+    const next = await terminal.waitForFrame((frame) => frame.includes("987 tokens"))
+    expect(next).toContain("No agents")
+    expect(next).not.toContain("Fix release tests")
+    expect(sent).toHaveLength(2)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("the inspector keeps selection as parents report and returns from an expired review", async () => {
+  const { terminal, emit, sent } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "tool" })
+      emit({ ...agent, parent_id: "plan" })
+      emit({ type: "approval_required", approval_id: "a", name: "edit", details: "Review changes" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Tab review"))
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressEnter())
+    await terminal.waitForFrame((frame) => frame.includes("Fix release tests"))
+    act(() => {
+      emit({ ...agent, id: "plan", role: "Planner", assignment: "Plan the release", status: "waiting" })
+      for (const status of ["completed", "queued", "failed", "cancelled", "blocked"] as const) {
+        emit({ ...agent, id: status, status })
+      }
+      emit({ type: "approval_resolved", approval_id: "a" })
+      emit({ type: "status", phase: "tool" })
+    })
+    const update = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
+    expect(update).toContain("1 failed")
+    expect(update).toContain("1 blocked")
+    expect(update).toContain("Fix release tests")
+    expect(update).toContain("2/7")
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Enter send"))
+    await terminal.mockInput.typeText("continue")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "continue" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("/context fits all six categories without sending a prompt or moving focus", async () => {
   const { terminal, emit, sent } = await renderApp(80, 24)
   try {
@@ -282,7 +468,7 @@ test("review defaults to deny and preserves the composer draft", async () => {
   }
 })
 
-test("Approve all covers the current task and waits for worker confirmation", async () => {
+test("Approve all covers this folder for the session after worker confirmation", async () => {
   const { terminal, emit, sent } = await renderApp()
   try {
     act(() => {
@@ -292,7 +478,7 @@ test("Approve all covers the current task and waits for worker confirmation", as
     })
     const review = await terminal.waitForFrame((frame) => frame.includes("Review edit"))
     expect(review).toContain("Approve all")
-    expect(review).toContain("current task only")
+    expect(review).toContain("this folder for this session")
     act(() => terminal.mockInput.pressTab())
     await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
     act(() => terminal.mockInput.pressArrow("right"))
@@ -312,9 +498,41 @@ test("Approve all covers the current task and waits for worker confirmation", as
     const active = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
     expect(active.split("\n")[0]).toContain("cipher · Local · Approve all active")
     expect(active).toContain("/approvals off")
+    act(() => {
+      emit({ type: "cleared" })
+      emit({ type: "message", role: "user", text: "Next prompt" })
+    })
+    expect(await terminal.waitForFrame((frame) => frame.includes("Next prompt"))).toContain("Approve all active")
     await terminal.mockInput.typeText("/keep web")
     act(() => terminal.mockInput.pressEnter())
     expect(sent[1]).toEqual({ type: "keep_service", name: "web" })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test.each([
+  ["local", "Review local patch"],
+  ["microvm", "Review sandbox patch"],
+] as const)("/apply requires a separate %s patch review", async (mode, title) => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode })
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "approval_state", active: true })
+    })
+    expect(await terminal.waitForFrame((frame) => frame.includes("Ready"))).toContain("/apply")
+    await terminal.mockInput.typeText("/apply")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "apply_patch" }])
+    act(() => emit({ type: "approval_required", approval_id: "a", name: "apply_patch", details: "+new", allow_all: true }))
+    act(() => terminal.mockInput.pressTab())
+    const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    expect(review).toContain(title)
+    expect(review).toContain("Apply locally")
+    expect(review).not.toContain("this session")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

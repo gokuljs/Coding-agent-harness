@@ -78,7 +78,7 @@ class EvidenceTests(IsolatedAsyncioTestCase):
         self.assertIn("failed", outcomes)
         self.assertEqual(outcomes[-1], "passed")
         self.assertEqual(path.read_text(), "valid")
-        self.assertFalse(session._approve_all)
+        self.assertTrue(session._approve_all)
 
     async def test_checks_and_servers_can_read_task_packages(self):
         self.session.configure_verification()

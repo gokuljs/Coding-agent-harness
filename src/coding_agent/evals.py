@@ -294,15 +294,34 @@ def _print_report(report: EvaluationReport[str, dict[str, bool], None]) -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    from .agent_eval import CASES as AGENT_CASES, run_agent_evals
     from .feedback.evaluation import CASES, LIVE_CASES
 
-    parser.add_argument("--suite", choices=("behavior", "feedback"), default="behavior")
-    parser.add_argument("--live", action="store_true", help="Run supported feedback fixtures with the configured model.")
-    parser.add_argument("--case", choices=(*_CASE_NAMES, *CASES), help="Run one named case.")
-    parser.add_argument("--trials", type=int, default=1, help="Repeat each feedback scenario.")
-    parser.add_argument("--report", type=Path, help="Save feedback metrics to a new JSON file.")
+    parser.add_argument("--suite", choices=("behavior", "feedback", "agents"), default="behavior")
+    parser.add_argument("--live", action="store_true", help="Run supported fixtures with the configured model.")
+    parser.add_argument("--case", choices=tuple(dict.fromkeys((*_CASE_NAMES, *CASES, *AGENT_CASES))),
+                        help="Run one named case.")
+    parser.add_argument("--trials", type=int, default=1, help="Repeat each scenario or pair.")
+    parser.add_argument("--report", type=Path, help="Save metrics to a new JSON file.")
     parser.add_argument("--compare", type=Path, help="Show changes from a saved feedback report.")
     args = parser.parse_args(argv)
+    if args.suite == "agents":
+        if args.compare or args.trials < 1 or (args.case and args.case not in AGENT_CASES):
+            parser.error(f"Use positive paired trials with --case {', '.join(AGENT_CASES)}. Omit --compare.")
+        try:
+            settings = load_settings() if args.live else {}
+            model = configured_model(settings) if args.live else None
+            label = f'{settings["CODING_AGENT_PROVIDER"]}/{model.limits.model}' if model else "scripted-v1"
+            results = asyncio.run(run_agent_evals(label, model, args.case, args.trials, settings=settings))
+            print(json.dumps(results, indent=2))
+            if args.report:
+                with args.report.open("x") as stream:
+                    json.dump(results, stream, indent=2)
+                    stream.write("\n")
+            return int(any(not case["quality_gate"] for case in results["cases"].values()))
+        except (ProviderConfigurationError, ValueError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
     if args.suite == "feedback":
         if args.case and args.case not in (LIVE_CASES if args.live else CASES):
             parser.error("This case is unavailable for the selected feedback mode.")
@@ -333,9 +352,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(error, file=sys.stderr)
             return 1
     if args.live or args.trials != 1 or args.report or args.compare:
-        parser.error("Use --suite feedback for feedback options.")
+        parser.error("Use --suite feedback or --suite agents for evaluation options.")
     if args.case and args.case not in _CASE_NAMES:
-        parser.error("Use --suite feedback for that case.")
+        parser.error("Use --suite feedback or --suite agents for that case.")
     settings = load_settings()
     try:
         model = configured_model(settings)

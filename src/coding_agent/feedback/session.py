@@ -35,6 +35,7 @@ class VerificationSession:
             engine.root.mkdir()
             engine.refresh = self.refresh
         self.root = engine.root
+        self.workspace = self.root
         self.manager = remote.processes if remote else None
         self.provider = ProviderSet(self.root, self, self.authorize, self.execute,
                                     effective_root=self.manager.root if remote else self.root)
@@ -84,7 +85,7 @@ class VerificationSession:
             )
         packages = self.dependencies.installed_paths() if self.dependencies else {}
         return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions,
-                                       packages=packages)
+                                       packages=packages, workspace=self.workspace)
 
     async def authorize(self, argv, cwd, definitions) -> str | None:
         self._pending = None

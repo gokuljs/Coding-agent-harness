@@ -7,6 +7,7 @@ import re
 import stat
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -155,6 +156,13 @@ class SkillRegistry:
                     if skill.explicit_only:
                         self._manual.add(skill.name)
         self._catalog = self._fit_catalog(token_budget, count_tokens)
+
+    def fork(self, token_budget: int, count_tokens: Callable[[str], int]) -> SkillRegistry:
+        """Keep explicitly selected instructions, with independent child activations."""
+        child = copy(self)
+        child._active = self._active.copy()
+        child._catalog = child._fit_catalog(token_budget, count_tokens)
+        return child
 
     @property
     def has_local_skills(self) -> bool:

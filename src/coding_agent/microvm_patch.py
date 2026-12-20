@@ -32,6 +32,67 @@ class PatchConflict(WorkspaceError):
     """A local path no longer matches the state from which the patch was built."""
 
 
+def _merge_lines(path: str, base: FileEntry, ours: FileEntry, theirs: FileEntry) -> FileEntry:
+    conflict = PatchConflict(f"Conflicting changes to {path!r}.")
+
+    def lines(entry):
+        if (entry.kind != "file" or entry.mode != base.mode or len(entry.data) > MAX_TEXT_DIFF_BYTES
+                or b"\0" in entry.data):
+            raise conflict
+        try:
+            rows = entry.data.decode().splitlines(keepends=True)
+        except UnicodeDecodeError:
+            raise conflict from None
+        if len(rows) > MAX_TEXT_DIFF_LINES:
+            raise conflict
+        return rows
+
+    original = lines(base)
+    edits = set()
+    for version in (ours, theirs):
+        rows = lines(version)
+        for op, start, end, first, last in difflib.SequenceMatcher(None, original, rows).get_opcodes():
+            if op != "equal":
+                edits.add((start, end, tuple(rows[first:last])))
+
+    result = []
+    cursor = 0
+    insertion = None
+    for start, end, replacement in sorted(edits):
+        if start < cursor or (start == end and start == insertion):
+            raise conflict
+        result.extend(original[cursor:start])
+        result.extend(replacement)
+        cursor = end
+        insertion = start if start == end else None
+    result.extend(original[cursor:])
+    return FileEntry("file", base.mode, "".join(result).encode())
+
+
+def merge_entries(
+    base: dict[str, FileEntry], ours: dict[str, FileEntry], theirs: dict[str, FileEntry],
+) -> dict[str, FileEntry]:
+    """Merge a child's edits into current parent files without changing either snapshot."""
+    merged = dict(ours)
+    for path in sorted(base.keys() | theirs.keys()):
+        old, current, incoming = base.get(path), ours.get(path), theirs.get(path)
+        if old == incoming or current == incoming:
+            continue
+        if current != old:
+            if old is None or current is None or incoming is None:
+                raise PatchConflict(f"Conflicting changes to {path!r}.")
+            merged[path] = _merge_lines(path, old, current, incoming)
+        elif incoming is None:
+            del merged[path]
+        else:
+            merged[path] = incoming
+    for path in merged:
+        parts = path_parts(path)
+        if any("/".join(parts[:i]) in merged for i in range(1, len(parts))):
+            raise PatchConflict(f"Conflicting file and directory changes at {path!r}.")
+    return merged
+
+
 @dataclass(frozen=True)
 class _Change:
     path: str
@@ -49,7 +110,9 @@ class WorkspacePatch:
     def empty(self) -> bool:
         return not self._changes
 
-    def apply(self, root: Path, *, expected_root: os.stat_result | None = None) -> None:
+    def apply(
+        self, root: Path, *, expected_root: os.stat_result | None = None, owner: tuple[int, int] | None = None,
+    ) -> None:
         if self.empty:
             return
         try:
@@ -65,17 +128,17 @@ class WorkspacePatch:
                 _check_baseline(root_fd, change)
                 _check_symlink(root, change)
             for change in self._changes:
-                with open_parent(root_fd, change.parts, created=created) as parent:
+                with open_parent(root_fd, change.parts, created=created, owner=owner) as parent:
                     name = change.parts[-1]
                     if read_entry(parent, name) != change.before:
                         raise PatchConflict(f"Local path {change.path!r} changed after the sandbox started.")
                     permissions = _permissions(parent, name, change.before)
-                    _replace(parent, name, change.after, _result_permissions(change, permissions))
+                    _replace(parent, name, change.after, _result_permissions(change, permissions), owner)
                     applied.append((change, permissions))
             for change in self._changes:
                 _check_symlink(root, change)
         except BaseException as error:
-            if _rollback(root_fd, applied, created):
+            if _rollback(root_fd, applied, created, owner):
                 raise WorkspaceError("The patch failed and could not be fully rolled back. Inspect the local workspace.") from error
             if isinstance(error, OSError):
                 raise WorkspaceError("The patch could not be applied. Local changes were rolled back.") from error
@@ -162,7 +225,7 @@ def _result_permissions(change: _Change, old_mode: int | None) -> int | None:
     return permissions
 
 
-def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None) -> None:
+def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None, owner: tuple[int, int] | None) -> None:
     if entry is None:
         os.unlink(name, dir_fd=parent)
         return
@@ -172,9 +235,13 @@ def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None) 
     else:
         fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
     try:
+        if owner and entry.kind == "symlink":
+            os.chown(temporary, *owner, dir_fd=parent, follow_symlinks=False)
         if entry.kind == "file":
             with os.fdopen(fd, "wb") as stream:
                 stream.write(entry.data)
+                if owner:
+                    os.fchown(stream.fileno(), *owner)
                 os.fchmod(stream.fileno(), entry.mode if mode is None else mode)
         os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
     except BaseException:
@@ -185,7 +252,9 @@ def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None) 
         raise
 
 
-def _rollback(root: int, applied: list[tuple[_Change, int | None]], created: list[tuple[str, ...]]) -> bool:
+def _rollback(
+    root: int, applied: list[tuple[_Change, int | None]], created: list[tuple[str, ...]], owner: tuple[int, int] | None,
+) -> bool:
     incomplete = False
     for change, mode in reversed(applied):
         try:
@@ -194,7 +263,7 @@ def _rollback(root: int, applied: list[tuple[_Change, int | None]], created: lis
                 if read_entry(parent, name) != change.after:
                     incomplete = True
                     continue
-                _replace(parent, name, change.before, mode)
+                _replace(parent, name, change.before, mode, owner)
         except (OSError, WorkspaceError):
             incomplete = True
     for parts in reversed(created):
