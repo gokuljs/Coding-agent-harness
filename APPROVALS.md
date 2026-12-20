@@ -1,5 +1,7 @@
 # Task approvals in Cipher
 
+Read [the supervisor guide](docs/plans/cipher-subagents-review.md) for agent controls, role permissions, budgets and verification.
+
 ## Local
 
 When a review opens, use the arrow keys and Enter or click a choice. Focus starts on **Deny**. Tab switches between the review and the composer.
