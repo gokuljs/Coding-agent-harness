@@ -3,14 +3,68 @@
 from __future__ import annotations
 
 import asyncio
+import os
+import stat
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 from pydantic import ValidationError
 
 from .native_sandbox import NativeSandbox
-from .task_workspace import TaskWorkspace
-from .tools import CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools, _LocalBash, _run
+from .task_workspace import TaskWorkspace, _visible
+from .tools import (
+    MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
+    _Edit, _LocalBash, _Read, _Write, _run,
+)
+
+_FILE_ACTIONS = {"read": _Read, "write": _Write, "edit": _Edit}
+
+
+def _checked_path(value: str) -> Path:
+    path = Path(value)
+    if not value.isprintable() or "\\" in value or ".." in path.parts or path.anchor == "//":
+        raise WorkspaceToolError("Use a file path without parent segments or control characters.")
+    if not all(_visible(path.parts[:end]) for end in range(1, len(path.parts) + 1)):
+        raise WorkspaceToolError("This path is protected.")
+    return path
+
+
+def _external_version(files: WorkspaceTools, path: Path):
+    # Check metadata only until the user approves. Pin the parent even for a
+    # new file, and traverse every component without following any links.
+    with files._directory(path.parent) as parent:
+        directory = os.fstat(parent)
+        try:
+            info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            version = None
+        else:
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise WorkspaceToolError("Choose a regular file without symbolic or hard links.")
+            version = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_ctime_ns)
+        return directory.st_dev, directory.st_ino, version
+
+
+def _external_file(files: WorkspaceTools, name: str, request: _Read | _Write | _Edit) -> PreparedTool:
+    path = Path(request.path).relative_to("/")
+    if path == Path(".") or path.parts[0] in {"proc", "sys", "dev"} or any(p.startswith(".") for p in path.parts):
+        raise WorkspaceToolError("Cannot request access to system files or private configuration.")
+    try:
+        version = _external_version(files, path)
+    except OSError as exc:
+        raise WorkspaceToolError("Choose an existing parent directory without symlinks.") from exc
+    action = {"write": "Create or overwrite", "edit": "Edit", "read": "Read"}[name]
+    preview = f"{action} one file outside the workspace?\n{request.model_dump_json(indent=2)}"
+    if len(preview.encode()) > MAX_PREVIEW_BYTES:
+        raise WorkspaceToolError("The approval preview exceeds 64 KiB. Propose a smaller change.")
+
+    async def execute():
+        if version != _external_version(files, path):
+            raise WorkspaceToolError("The external file changed while awaiting approval.")
+        prepared = await files.prepare(name, {**request.model_dump(), "path": str(path)})
+        return await prepared.execute()
+
+    return PreparedTool(preview, _one_use(execute))
 
 
 async def _blocking(function, *args, **kwargs):
@@ -40,6 +94,7 @@ def _one_use(action: Callable[[], Awaitable[str]]) -> Callable[[], Awaitable[str
 class LocalActions:
     def __init__(self, tools: WorkspaceTools, review: Callable[[str], Awaitable[bool]]):
         self.tools = tools
+        self.files = WorkspaceTools(tools.root, runtime=tools.runtime, single_link=True)
         self.review = review
         self.work: TaskWorkspace | None = None
         self.sandbox: NativeSandbox | None = None
@@ -63,6 +118,19 @@ class LocalActions:
     ) -> PreparedTool:
         if name == "command_output" and self.copy:
             return await self.copy.prepare(name, arguments)
+        if name in _FILE_ACTIONS:
+            try:
+                request = _FILE_ACTIONS[name].model_validate(arguments)
+            except ValidationError as error:
+                raise WorkspaceToolError(f"Invalid {name} arguments.") from error
+            path = _checked_path(request.path)
+            if path.is_absolute():
+                if not path.is_relative_to(self.tools.root):
+                    external = WorkspaceTools(Path("/"), runtime=self.tools.runtime, single_link=True)
+                    return _external_file(external, name, request)
+                arguments = {**arguments, "path": str(path.relative_to(self.tools.root))}
+            if name == "read":
+                return await self.files.prepare(name, arguments)
         if name not in {"write", "edit", "bash"}:
             return await self.tools.prepare(name, arguments)
         try:
@@ -71,7 +139,7 @@ class LocalActions:
             if name == "bash":
                 raise WorkspaceToolError("Cannot verify the native sandbox. Command blocked.") from exc
             # Preserve normal diff review without advertising automatic execution.
-            return await self.tools.prepare(name, arguments)
+            return await self.files.prepare(name, arguments)
         work, sandbox, tools = self.work, self.sandbox, self.copy
         assert work and sandbox and tools
         if name != "bash":

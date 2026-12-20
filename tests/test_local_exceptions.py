@@ -1,5 +1,6 @@
 """One-action exceptions cannot expand permissions for following calls."""
 
+import os
 import shlex
 import socket
 import sys
@@ -80,6 +81,62 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(WorkspaceToolError, "expired"):
             await write.execute()
         self.assertFalse((self.root / "file").exists())
+
+    async def test_external_file_access_requires_a_new_approval_for_every_call(self):
+        file = self.base / "notes.txt"
+        for name, args, expected in (
+            ("write", {"content": "alpha"}, "alpha"),
+            ("edit", {"old_text": "alpha", "new_text": "beta"}, "beta"),
+            ("read", {}, "beta"),
+        ):
+            with self.subTest(name=name):
+                request = await self.actions.prepare(name, {"path": str(file), **args})
+                self.assertIn(str(file), request.approval)
+                self.assertIn("outside", request.approval)
+                self.assertFalse(request.auto_eligible)
+                if name == "read":
+                    self.assertNotIn("beta", request.approval)
+                result = await request.execute()
+                self.assertEqual(file.read_text(), expected)
+                if name == "read":
+                    self.assertIn("beta", result)
+                with self.assertRaises(WorkspaceToolError):
+                    await request.execute()
+
+    async def test_external_approval_is_bound_to_the_original_path_and_file(self):
+        file = self.base / "notes.txt"
+        file.write_text("alpha")
+        write = await self.actions.prepare("write", {"path": str(file), "content": "beta"})
+        file.write_text("changed manually")
+        with self.assertRaises(WorkspaceToolError):
+            await write.execute()
+        self.assertEqual(file.read_text(), "changed manually")
+        directory = self.base / "docs"
+        directory.mkdir()
+        new = await self.actions.prepare("write", {"path": str(directory / "notes.txt"), "content": "beta"})
+        directory.rename(self.base / "moved")
+        directory.symlink_to(self.base)
+        with self.assertRaises(WorkspaceToolError):
+            await new.execute()
+        self.assertEqual(file.read_text(), "changed manually")
+
+    async def test_single_file_exceptions_block_secrets_link_and_parent_traversal(self):
+        blocked = (
+            ".git/config", ".ssh/id_rsa", ".env.dev", ".config/cipher/registries.toml",
+            ".local/state/cipher/trust", ".cipher/memory/project.md", "token.pem", ".aws/credentials",
+            "../notes", "linked", "linked-dir/name", "aliased",
+        )
+        secret = self.base / ".env"
+        secret.write_text("TOKEN=private")
+        for root in (self.root, self.base):
+            (root / "linked").symlink_to(secret)
+            (root / "linked-dir").symlink_to(self.base)
+            os.link(secret, root / "aliased")
+            for name in blocked:
+                path = name if root == self.root else str(root / name)
+                with self.subTest(path=path), self.assertRaises(WorkspaceToolError):
+                    read = await self.actions.prepare("read", {"path": path})
+                    await read.execute()
 
     async def test_replay_recognizes_old_and_current_workspace_schemas(self):
         class Done:

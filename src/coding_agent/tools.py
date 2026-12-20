@@ -98,6 +98,10 @@ def workspace_tool_definitions(*, local: bool = False) -> list[ToolDefinition]:
             description = "Run a command inside the Local sandbox. Network access is disabled by default."
         parameters = schema.model_json_schema()
         parameters.pop("title", None)
+        if local and name in {"read", "write", "edit"}:
+            parameters["properties"]["path"]["description"] = (
+                "Workspace-relative file path. An absolute path outside the workspace needs one-time approval."
+            )
         for field in parameters["properties"].values():
             field.pop("title", None)
             field.pop("default", None)
@@ -180,11 +184,12 @@ class WorkspaceTools:
 
     def __init__(
         self, root: Path, *, process_runner: _ProcessRunner | None = None,
-        file_owner: tuple[int, int] | None = None, runtime=None,
+        file_owner: tuple[int, int] | None = None, runtime=None, single_link: bool = False,
     ):
         self._run_process = process_runner or _run
         self._logs: dict[str, str] = {}
         self._file_owner = file_owner
+        self._single_link = single_link
         self.root = root.resolve(strict=True)
         info = self.root.stat()
         if not stat.S_ISDIR(info.st_mode):
@@ -450,8 +455,7 @@ class WorkspaceTools:
             raise WorkspaceToolError(f"File {path} does not exist.")
         return snapshot
 
-    @staticmethod
-    def _snapshot_in(parent: int, name: str) -> _FileSnapshot | None:
+    def _snapshot_in(self, parent: int, name: str) -> _FileSnapshot | None:
         try:
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         except FileNotFoundError:
@@ -460,6 +464,8 @@ class WorkspaceTools:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise WorkspaceToolError("File operations require a regular file.")
+            if self._single_link and info.st_nlink != 1:
+                raise WorkspaceToolError("Cannot access a hard-linked file.")
             data = stream.read(MAX_TEXT_BYTES + 1)
         if len(data) > MAX_TEXT_BYTES:
             raise WorkspaceToolError("This file exceeds the 2 MiB text tool limit.")
