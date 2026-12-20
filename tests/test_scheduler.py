@@ -157,6 +157,47 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(attempts, {"recover": 3, "deny": 1, "unknown": 1, "temporary": 3})
         self.assertEqual([r.status for r in results], ["completed", "denied", "failed", "failed"])
         self.assertEqual(max(e["retries"] for e in self.events), 2)
+        self.assertEqual(Counter(e["reason"] for e in self.events if e["reason"]),
+                         {"retry": 4, "slots": 4, "denied": 1})
+
+    async def test_slot_reuse_cannot_inflate_visible_active_count(self):
+        async def run(task, prerequisites):
+            await asyncio.sleep(0)
+            return TaskResult()
+
+        scheduler = Scheduler(self.roles, run, self.events.append, max_active=1)
+        await scheduler.batch([Assignment(f"read{i}", "explorer", "inspect") for i in range(3)])
+        running = set()
+        for event in self.events:
+            if event["status"] == "running":
+                running.add(event["id"])
+            else:
+                running.discard(event["id"])
+            self.assertLessEqual(len(running), 1)
+
+    async def test_cancellation_discards_earlier_patches_and_ignores_late_success(self):
+        ready = asyncio.Event()
+
+        def emit(event):
+            if event["id"] == "early" and event["status"] == "completed":
+                ready.set()
+
+        async def run(task, prerequisites):
+            if task.id == "slow":
+                try:
+                    await asyncio.Future()
+                except asyncio.CancelledError:
+                    pass
+            return TaskResult(patch="should not escape")
+
+        scheduler = Scheduler(self.roles, run, emit)
+        async with asyncio.timeout(2):
+            work = asyncio.create_task(scheduler.batch([Assignment(key, "implementer", "fix")
+                                                        for key in ("early", "slow")]))
+            await ready.wait()
+            await scheduler.cancel()
+            results = await work
+        self.assertTrue(all(result.patch is None for result in results))
 
     async def test_steering_restarts_only_affected_work_and_ignores_stale_results(self):
         independent = asyncio.Event()

@@ -44,7 +44,7 @@ class _Node:
     task: Assignment
     changed: asyncio.Event
     created: int = field(default_factory=monotonic_ns)
-    job: asyncio.Task[TaskResult] | None = None
+    job: asyncio.Task[None] | None = None
     result: TaskResult | None = None
     active: bool = False
     superseded: bool = False
@@ -67,12 +67,12 @@ class Scheduler:
         self._parents: dict[str, str | None] = {}
         self._cancelled = False
 
-    def _report(self, node: _Node, status: str, detail: str = "") -> None:
+    def _report(self, node: _Node, status: str, detail: str = "", reason: str = "") -> None:
         if self._emit:
             task, result = node.task, node.result
             self._emit({
                 "type": "agent", "id": task.id, "role": task.role, "parent_id": task.parent_id or "",
-                "depth": task.depth, "assignment": task.assignment, "status": status, "detail": detail,
+                "depth": task.depth, "assignment": task.assignment, "status": status, "detail": detail, "reason": reason,
                 "retries": node.retries, "elapsed_ms": (monotonic_ns() - node.created) // 1_000_000,
                 "files": list(result.files) if result else [], "checks": list(result.checks) if result else [],
             })
@@ -87,7 +87,7 @@ class Scheduler:
         for task in tasks:
             if not isinstance(task.id, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", task.id):
                 raise ValueError("Use a short task ID with letters, digits, hyphens or underscores.")
-            if task.id in graph or task.id in self._parents:
+            if task.id in graph or task.id in self._parents or task.id in self._open:
                 raise ValueError(f"Duplicate task ID {task.id}.")
             if task.role not in self.roles or task.role not in allowed:
                 raise ValueError(f"Unknown or forbidden role for {task.id}.")
@@ -118,31 +118,39 @@ class Scheduler:
             node.active = False
             self._slots.release()
 
-    async def _run(self, node: _Node, inputs: tuple[TaskResult, ...]) -> TaskResult:
+    async def _run(self, node: _Node, inputs: tuple[TaskResult, ...]) -> None:
         while True:
             try:
                 await self._acquire(node)
-                return await self._runner(node.task, inputs)
+                result = await self._runner(node.task, inputs)
+                if not isinstance(result, TaskResult):
+                    raise TypeError("Expected a specialist result.")
             except TransientError:
-                if node.retries >= 2:
-                    return TaskResult("failed", "Temporary error persisted after two retries.")
-                node.retries += 1
-                self._report(node, "queued", "Retrying a temporary error.")
+                if node.retries < 2 and not self._cancelled and not node.superseded:
+                    node.retries += 1
+                    self._report(node, "queued", "Retrying a temporary error.", "retry")
+                    self._release(node)
+                    # Let ready siblings join the queue before this retry.
+                    await asyncio.sleep(0)
+                    continue
+                result = TaskResult("failed", "Temporary error persisted after two retries.")
             except PermissionError:
-                return TaskResult("denied", "Permission denied.")
+                result = TaskResult("denied", "Permission denied.")
             except Exception as exc:
                 # Error bodies may contain credentials or raw model inputs.
-                return TaskResult("failed", f"Specialist failed ({type(exc).__name__}).")
+                result = TaskResult("failed", f"Specialist failed ({type(exc).__name__}).")
             finally:
                 self._release(node)
-            # Let ready siblings join the queue before this retry.
-            await asyncio.sleep(0)
+            if not node.superseded and not self._cancelled:
+                self._finish(node, result)
+            return
 
     def _finish(self, node: _Node, result: TaskResult) -> None:
         node.result = replace(result, id=node.task.id, role=node.task.role,
                               patch=result.patch if result.status == "completed" else None)
         status = result.status if result.status in {"completed", "blocked", "cancelled"} else "failed"
-        self._report(node, status, "\n".join(filter(None, (result.summary, *result.issues))))
+        reason = {"blocked": "dependency_failed", "denied": "denied"}.get(result.status, "")
+        self._report(node, status, "\n".join(filter(None, (result.summary, *result.issues))), reason)
 
     def _advance(self, node: _Node, batch: dict[str, _Node]) -> None:
         if node.result is not None:
@@ -151,11 +159,10 @@ class Scheduler:
             if not job.done():
                 return
             node.job = None
+            if not job.cancelled():
+                job.result()
             if node.superseded:
                 node.superseded = False
-            elif not self._cancelled and not job.cancelled():
-                self._finish(node, job.result())
-                return
             else:
                 self._finish(node, TaskResult("cancelled", "Assignment cancelled."))
                 return
@@ -168,6 +175,8 @@ class Scheduler:
             self._finish(node, TaskResult("blocked", "Blocked by " + ", ".join(blocked)))
         elif all(dependencies):
             inputs = tuple(r for r in dependencies if r is not None)
+            if dependencies:
+                self._report(node, "queued", "Waiting for a slot.", "slots")
             node.job = asyncio.create_task(self._run(node, inputs))
             node.job.add_done_callback(lambda _: node.changed.set())
 
@@ -192,13 +201,15 @@ class Scheduler:
         batch = {task.id: _Node(replace(task, parent_id=parent_id, depth=depth), changed) for task in tasks}
         if parent:
             self._release(parent)
-            self._report(parent, "waiting", "Waiting for specialists.")
+            self._report(parent, "waiting", "Waiting for specialists.", "children")
         self._open.update(batch)
         try:
             for key, node in batch.items():
                 self._parents[key] = parent_id
-                reason = "Waiting for prerequisites." if node.task.depends_on else "Waiting for a slot."
-                self._report(node, "queued", reason)
+                if node.task.depends_on:
+                    self._report(node, "queued", "Waiting for prerequisites.", "dependencies")
+                else:
+                    self._report(node, "queued", "Waiting for a slot.", "slots")
             while True:
                 changed.clear()
                 for key in order:
@@ -218,7 +229,7 @@ class Scheduler:
             for key in batch:
                 del self._open[key]
         if parent:
-            self._report(parent, "queued", "Waiting to resume.")
+            self._report(parent, "queued", "Waiting to resume.", "resume")
             await self._acquire(parent)
         return [node.result for node in batch.values() if node.result is not None]
 
@@ -246,7 +257,7 @@ class Scheduler:
             node.result = None
             node.superseded = node.job is not None
             self._stop(node)
-            self._report(node, "queued", "Updated by user steering.")
+            self._report(node, "queued", "Updated by user steering.", "steer")
         return True
 
     async def cancel(self) -> None:
@@ -254,5 +265,7 @@ class Scheduler:
         self._cancelled = True
         nodes = list(self._open.values())
         for node in nodes:
+            if node.result and node.result.patch is not None:
+                self._finish(node, TaskResult("cancelled", "Prompt cancelled."))
             self._stop(node)
         await asyncio.gather(*(n.job for n in nodes if n.job), return_exceptions=True)
