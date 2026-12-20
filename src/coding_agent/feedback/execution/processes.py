@@ -44,6 +44,10 @@ class ProcessManager:
         env["PATH"] = os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
         return {"env": env}
 
+    def _launch(self, argv: Sequence[str], directory: Path) -> tuple[Sequence[str], Path, dict]:
+        """Resolve the final executable, working directory and privileges at launch."""
+        return argv, directory, self._options()
+
     async def start(
         self, key: str, argv: Sequence[str], cwd: Path | None = None, *, terminal_fd: int | None = None,
     ) -> asyncio.subprocess.Process:
@@ -63,12 +67,12 @@ class ProcessManager:
                 return child
             if len(self._children) >= 32:
                 raise ValueError("Stop an existing process before starting another.")
-            options = self._options()
+            launch, launch_dir, options = self._launch(command, directory)
             if terminal_fd is not None:
                 options["env"]["TERM"] = "xterm-256color"
             stream = terminal_fd if terminal_fd is not None else asyncio.subprocess.PIPE
             spawn = asyncio.create_task(asyncio.create_subprocess_exec(
-                *command, cwd=directory, **options, start_new_session=True,
+                *launch, cwd=launch_dir, **options, start_new_session=True,
                 stdin=stream, stdout=stream, stderr=stream,
             ))
             try:
