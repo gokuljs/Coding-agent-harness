@@ -43,6 +43,13 @@
       "skillPath": "skills/find-animation-opportunities/SKILL.md",
       "computedHash": "8162dda54b3dfef95244c130ceef9bf2ddb0aab0aeeca620d4e6b18cb0f87a97"
     },
+    "improve-animations": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/improve-animations/SKILL.md",
+      "computedHash": "98aea687d8c6f2eca0083dbed44d775facbcbe433785876d86352c18f6664163"
+    },
     "learn-taste": {
       "source": "emilkowalski/skills",
       "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
