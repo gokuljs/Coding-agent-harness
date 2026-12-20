@@ -57,6 +57,13 @@
       "computedHash": "ef5e81dfdc080f7aa142d7c6d1f11aa1edecfe94220b868230468373f36da80f",
       "wellKnownDigest": "sha256:ecfa87fdbfdab137e58785a0409efd48e0d92cf53aa2b84412ff6827db113b78"
     },
+    "remove-animations": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/remove-animations/SKILL.md",
+      "computedHash": "2d5be5df7b136e2f2a9fef5efeddd1647f67fb011407ac57c276a93a68977c3c"
+    },
     "ui-research": {
       "source": "emilkowalski/skills",
       "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
