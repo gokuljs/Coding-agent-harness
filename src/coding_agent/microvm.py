@@ -358,7 +358,7 @@ class MicroVMTools:
         while not self._closed:
             await asyncio.sleep(_HEARTBEAT_SECONDS)
             with suppress(RemoteError):
-                await self._send("/health")
+                await self.active_workspace()
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
@@ -503,8 +503,16 @@ class MicroVMTools:
         if self._closed or self._launch is None or self.vm_id is None:
             raise RemoteError("There is no active MicroVM workspace.")
         await asyncio.shield(self._launch)
-        if (await self._send("/health")).get("ready") is not True:
-            raise RemoteError("The MicroVM workspace is unavailable.")
+        try:
+            if (await self._send("/health")).get("ready") is not True:
+                raise RemoteError("The MicroVM workspace is unavailable.")
+        except RemoteError:
+            if not self._closed:
+                sandbox_status(self, "blocked")
+            raise
+        # Health can restore a previously verified guest, never establish isolation.
+        if not self._closed and self._isolated:
+            sandbox_status(self, "verified")
 
     async def snapshot_files(self) -> list[dict]:
         await self.ensure_started()
@@ -548,7 +556,9 @@ class MicroVMTools:
             child.original_upload = await child.snapshot_files()
             child.baseline = [dict(item) for item in child.original_upload]
             return child
-        except BaseException:
+        except BaseException as error:
+            if isinstance(error, RemoteHTTPError) and error.status == 409 and str(error) == ISOLATION_REQUIRED:
+                sandbox_status(child, "blocked")
             # A cancelled HTTP request can still create a workspace on the runner.
             with suppress(RemoteError):
                 await create
