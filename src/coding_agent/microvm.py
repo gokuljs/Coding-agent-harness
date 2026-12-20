@@ -186,6 +186,7 @@ class MicroVMTools:
         self._launch_token = uuid4().hex
         self._trusted_image = True
         self._isolated = False
+        self.spending = None
         self._parent: MicroVMTools | None = None
         self._workspace_id: str | None = None
         self._readonly = False
@@ -287,6 +288,7 @@ class MicroVMTools:
     async def _start(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
+        lifetime = self.spending.guest_lifetime(_VM_LIFETIME_SECONDS) if self.spending else _VM_LIFETIME_SECONDS
         registries = await asyncio.to_thread(personal_registries, self.root) if self._trusted_image else {}
         self.original_upload = await asyncio.to_thread(collect_workspace, self.root)
         # /apply advances the local patch baseline, never the original review snapshot.
@@ -299,9 +301,11 @@ class MicroVMTools:
             ingressNetworkConnectors=[prefix + "HTTP_INGRESS"],
             egressNetworkConnectors=[prefix + "INTERNET_EGRESS"], logging={"disabled": {}},
             idlePolicy={"maxIdleDurationSeconds": _VM_IDLE_SECONDS, "suspendedDurationSeconds": 0, "autoResumeEnabled": False},
-            maximumDurationInSeconds=_VM_LIFETIME_SECONDS,
+            maximumDurationInSeconds=lifetime,
         )
         self.vm_id = response["microvmId"]
+        if self.spending:
+            self.spending.guest_started()
         self.report("Sandbox launched", f"{self.vm_id} · image {self.version}")
         endpoint = response["endpoint"]
         self._endpoint = endpoint if endpoint.startswith("https://") else f"https://{endpoint}"
@@ -601,6 +605,8 @@ class MicroVMTools:
             await self.processes.close()
             self.report("Sandbox termination requested", self.vm_id)
             await self._aws_call("terminate_microvm", microvmIdentifier=self.vm_id)
+            if self.spending:
+                self.spending.guest_stopped()
             if self.activity is not None:
                 for _ in range(4):
                     try:
