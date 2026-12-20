@@ -61,14 +61,14 @@ function Spinner({ color }: { color: string }) {
   return <text fg={color} flexShrink={0}>{reduce ? "›" : frames[frame]}</text>
 }
 
-function PhaseLine({ status, stage, now }: Pick<HeaderProps, "status" | "stage"> & { now: number }) {
+function PhaseLine({ status, stage, now, width }: Pick<HeaderProps, "status" | "stage" | "width"> & { now: number }) {
   const [label, color] = phases[status]
   const busy = status === "model" || status === "tool"
   const name = busy && stage ? visibleText(stage.label).replace(/[\n\t]/g, " ") : label
   return (
     <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
       {busy ? <Spinner color={color} /> : <text fg={color}>{status === "approval" ? "!" : status === "disconnected" ? "×" : "·"}</text>}
-      <text fg={color} truncate wrapMode="none">{name}</text>
+      <text fg={color} truncate wrapMode="none">{width < 44 && stage ? name.replace(/^Running /, "") : name}</text>
       {busy && stage && <text fg={colors.text} flexShrink={0}>{duration(now - stage.startedAt, false)}</text>}
     </box>
   )
@@ -118,7 +118,7 @@ export function SessionHeader(props: HeaderProps) {
   </>
   const focus = transcriptFocused && <text fg={colors.accent} flexShrink={0}>▸ Transcript</text>
   const warning = grant && <text fg={colors.attention} flexShrink={0}>Approve all active</text>
-  const phase = <PhaseLine status={status} stage={stage} now={now} />
+  const phase = <PhaseLine status={status} stage={stage} now={now} width={width} />
 
   if (rows === 7) return (
     <box height={rows} flexDirection="column" flexShrink={0}>
@@ -161,7 +161,9 @@ export function SessionHeader(props: HeaderProps) {
       <box height={1} flexDirection="row" gap={1}>
         {rows === 2 && focus}
         {phase}
-        <text fg={colors.success} flexShrink={0}>{running} active</text>
+        {agentsFocused
+          ? <text fg={colors.accent} flexShrink={0}>▸ Agents</text>
+          : <text fg={colors.success} flexShrink={0}>{running} active</text>}
       </box>
     </box>
   )

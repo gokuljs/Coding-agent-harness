@@ -58,7 +58,7 @@ export function AgentRail({ agents, focused, rows }: { agents: Agent[]; focused:
   )
 }
 
-const priority = ["failed", "blocked", "running", "completed", "queued", "waiting", "cancelled"] as const
+const priority = ["failed", "blocked", "running", "waiting", "queued", "completed", "cancelled"] as const
 
 export function AgentSummary({ agents, focused, position }: { agents: Agent[]; focused: boolean; position?: number }) {
   const { width } = useTerminalDimensions()

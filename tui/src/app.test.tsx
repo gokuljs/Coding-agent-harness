@@ -346,7 +346,8 @@ test("steering can target one task while cancellation addresses the entire promp
       emit(agent)
       emit(usage)
     })
-    await terminal.waitForFrame((frame) => frame.includes("1 running"))
+    const running = await terminal.waitForFrame((frame) => frame.includes("1 active"))
+    expect(running).not.toContain("1 running")
     await terminal.mockInput.typeText("/steer @fix Skip packaging")
     act(() => terminal.mockInput.pressEnter())
     await terminal.mockInput.typeText("/cancel")
@@ -618,6 +619,13 @@ test("the smallest header keeps the sandbox result, timer, context and active co
     expect(budget).toMatch(/MicroVM +Sandbox verified +~31.5%/)
     expect(stage).toContain("Running tool")
     expect(stage).toContain("1 active")
+    act(() => {
+      emit({ ...agent, id: "review", status: "waiting" })
+      emit({ type: "stage_started", stage_id: "test", kind: "tool", name: "verify_http" })
+    })
+    const work = await terminal.waitForFrame((frame) => frame.includes("1 waiting"))
+    expect(work.split("\n")[2]).toMatch(/verify_http +00:00 +1 active/)
+    expect(work).not.toContain("1 running")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
@@ -1250,6 +1258,28 @@ test("persistent trust requires a separate confirmation and cannot grant task ap
     await terminal.waitForFrame((frame) => frame.includes("▸ Trust command"))
     act(() => terminal.mockInput.pressEnter())
     expect(sent).toEqual([{ type: "approval", approval_id: "check", approved: true, trust: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a small review keeps both the approval shortcut and agent focus visible", async () => {
+  const { terminal, emit } = await renderApp(34, 12)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "approval" })
+      emit({ ...agent, status: "waiting" })
+      emit({ type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0 })
+      emit({ type: "approval_required", approval_id: "check", name: "verification", details: "pytest", allow_all: true })
+    })
+    const review = await terminal.waitForFrame((frame) => frame.includes("Trust command"))
+    expect(review).toContain("Tab review")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => terminal.mockInput.pressTab())
+    const agents = await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
+    expect(agents).toContain("Enter inspect")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

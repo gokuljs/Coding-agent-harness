@@ -239,9 +239,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           break
         case "stage_started": {
           const startedAt = now
-          const label = event.kind === "model"
-            ? "Thinking"
-            : event.kind === "approval" ? "Waiting for approval" : `Running ${event.name ?? "tool"}`
+          const label = event.kind === "model" ? "Thinking"
+            : event.kind === "approval" ? "Waiting for approval"
+            : event.name === "delegate" ? "Delegating" : `Running ${event.name ?? "tool"}`
           setEntries((current) => [...current, { type: "stage", id: event.stage_id, kind: event.kind, label, startedAt }])
           break
         }
@@ -571,7 +571,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   const compactReview = approval && height <= 12 && controlRows >= 4
   const headerRows = dashboard ? 7 : compactReview ? 2 : contextReport || height < 14 ? 3 : 4
   const showRail = width >= 120 && dashboard && !approval
-  const showSummary = !dashboard && agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace
+  // Running agents are already counted in the header. Leave room for approval shortcuts.
+  const otherAgents = agents.filter((agent) => agent.status !== "running")
+  const showSummary = !dashboard && !inspecting && !choosingExit && !confirmWorkspace && !compactReview
+    && (agentsFocused || otherAgents.length > 0)
   const railRows = height - headerRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
@@ -611,7 +614,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
       <SessionHeader
         width={width} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
         sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
-        history={history} stage={stage} agents={agents} agentsFocused={!showRail && agentsFocused}
+        history={history} stage={stage} agents={agents} agentsFocused={!showRail && !showSummary && !inspecting && agentsFocused}
         transcriptFocused={transcriptFocused}
       />
       {inspecting && (
@@ -641,7 +644,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
         </scrollbox>
         {showRail && <AgentRail agents={agents} focused={agentsFocused} rows={railRows} />}
       </box>
-      {showSummary && <AgentSummary agents={agents} focused={agentsFocused} />}
+      {showSummary && <AgentSummary agents={otherAgents} focused={agentsFocused} />}
       {choosingExit && (
         <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
           <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
