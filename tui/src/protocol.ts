@@ -13,6 +13,7 @@ export type WorkerRequest =
   | { type: "cancel_verification" }
 
 export type ExecutionMode = "local" | "microvm"
+export type SandboxStatus = "pending" | "checking" | "verified" | "blocked"
 
 export type Phase = "idle" | "model" | "tool" | "approval"
 
@@ -100,6 +101,7 @@ export type WorkerEvent =
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
   | { type: "execution_mode"; mode: ExecutionMode }
+  | { type: "sandbox_status"; status: SandboxStatus }
   | StageStarted
   | StageFinished
   | { type: "queued"; kind: "prompt" | "steer"; count: number; text: string }
@@ -203,6 +205,11 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "execution_mode":
       if (data.mode === "local" || data.mode === "microvm") {
         return { type: data.type, mode: data.mode }
+      }
+      break
+    case "sandbox_status":
+      if (data.status === "pending" || data.status === "checking" || data.status === "verified" || data.status === "blocked") {
+        return { type: data.type, status: data.status }
       }
       break
     case "stage_started":
