@@ -155,4 +155,7 @@ class NativeSandbox:
                 cmd.extend(["--ro-bind", str(path), str(path)])
         for path in (self.home, self.root):
             cmd.extend(["--bind", str(path), str(path)])
-        return [*cmd, "--chdir", str(directory), "--"]
+        # Bubblewrap creates parent directories for binds. Prevent commands
+        # from silently creating shadow files in those parents. The two
+        # nested writable mounts above remain available, including TMPDIR.
+        return [*cmd, "--remount-ro", "/tmp", "--remount-ro", "/", "--chdir", str(directory), "--"]
