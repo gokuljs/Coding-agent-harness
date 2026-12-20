@@ -14,6 +14,45 @@ test("ordinary text stays a prompt and only /steer redirects a run", () => {
   expect(() => parseSubmission("/steer")).toThrow("Provide an instruction")
 })
 
+test("targeted steering and prompt cancellation keep their scope", () => {
+  expect(parseSubmission("/steer @fix_1-a check\nfixtures")).toEqual({
+    type: "steer", task_id: "fix_1-a", text: "check\nfixtures",
+  })
+  expect(parseSubmission("/steer discuss @fix_1-a")).toEqual({ type: "steer", text: "discuss @fix_1-a" })
+  expect(parseSubmission("/cancel")).toEqual({ type: "cancel_prompt" })
+  expect(parseSubmission("/verify cancel")).toEqual({ type: "cancel_verification" })
+  for (const input of ["/cancel all", "/steer @unknown!", "/steer @task", "/steer @ try"]) {
+    expect(() => parseSubmission(input)).toThrow("Use /")
+  }
+})
+
+test("agent progress accepts known states and strips private fields", () => {
+  const agent = {
+    type: "agent", prompt_id: "p", id: "build", parent_id: "", role: "Implementer",
+    assignment: "Fix the build", status: "running", detail: "Running tests", files: ["build.py"],
+    checks: ["pytest passed"], elapsed_ms: 180, tokens: 120, cost: 0.0001,
+  } satisfies WorkerEvent
+  for (const status of ["queued", "running", "waiting", "completed", "failed", "blocked", "cancelled"] as const) {
+    expect(parseWorkerEvent(JSON.stringify({ ...agent, status, stdout: "private" }))).toEqual({ ...agent, status })
+  }
+  for (const invalid of [
+    { status: "denied" }, { id: "" }, { parent_id: 3 }, { files: [null] }, { checks: {} },
+    { elapsed_ms: -1 }, { tokens: 0.3 }, { cost: "0" }, { cost: -1 },
+  ]) {
+    expect(() => parseWorkerEvent(JSON.stringify({ ...agent, ...invalid }))).toThrow()
+  }
+})
+
+test("usage reports preserve unknown prices and independent totals", () => {
+  const usage = {
+    type: "usage", prompt_id: "p", tokens: 120, model_cost: null, infrastructure_cost: 0, elapsed_ms: 678,
+  } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(usage))).toEqual(usage)
+  for (const invalid of [{ tokens: -1 }, { elapsed_ms: 0.5 }, { model_cost: -1 }, { infrastructure_cost: "free" }]) {
+    expect(() => parseWorkerEvent(JSON.stringify({ ...usage, ...invalid }))).toThrow()
+  }
+})
+
 test("worker events survive fragmented lines and UTF-8 across chunks", async () => {
   const events: WorkerEvent[] = []
   const bytes = new TextEncoder().encode(
