@@ -54,6 +54,29 @@ test("graphs leave unobserved columns blank and scale by 100 percent, eight slot
   }
 })
 
+test("the clock and each full-height bar step down in brightness on solid black", async () => {
+  const terminal = await renderMetrics({ history: { context: [100], agents: [8], tools: [1] } })
+  try {
+    const { lines } = terminal.captureSpans()
+    const backgrounds = lines.flatMap((line) => line.spans.map((span) => span.bg.toInts().join(",")))
+    expect(new Set(backgrounds)).toEqual(new Set(["0,0,0,255"]))
+    const rows = lines.slice(1, 4).map((line) => line.spans
+      .filter((span) => /[▀▄█]/.test(span.text))
+      .map((span) => {
+        const [r, g, b] = span.fg.toInts()
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+      }))
+    for (const row of rows) expect(row).toHaveLength(4)
+    for (let column = 0; column < 4; column++) {
+      expect(rows[0][column]).toBeGreaterThan(rows[1][column])
+      expect(rows[1][column]).toBeGreaterThan(rows[2][column])
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("a short peak survives grouping and unknown context never shows an invented percentage", async () => {
   const agents = Array(30).fill(0)
   agents[0] = 8

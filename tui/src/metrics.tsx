@@ -13,6 +13,12 @@ interface MetricsProps {
 const digits = ["75557", "26227", "71747", "71717", "55711", "74717", "74757", "71111", "75757", "75717"]
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format
 const tokens = new Intl.NumberFormat("en-US").format
+const shades = {
+  accent: ["#d6f2ff", colors.accent, "#569efa"],
+  thinking: [colors.thinking, "#ad8bdf", "#9073bf"],
+  success: [colors.success, "#5dc49e", "#49a585"],
+  attention: [colors.attention, "#dda962", "#bb8c50"],
+}
 
 // Each octal digit encodes three pixels. Pair two rows in one terminal cell.
 function clock(value: string) {
@@ -22,12 +28,12 @@ function clock(value: string) {
     const top = Number(mask[row])
     const bottom = Number(mask[row + 1] ?? 0)
     return [4, 2, 1].map((bit) => " ▄▀█"[(top & bit ? 2 : 0) + (bottom & bit ? 1 : 0)]).join("")
-  }).join(" ")).join("\n")
+  }).join(" "))
 }
 
 function graph(values: (number | null)[], width: number, ceiling: number) {
   const columns = Math.min(width, values.length)
-  const rows = Array(3).fill(" ".repeat(width - columns))
+  const rows = Array<string>(3).fill(" ".repeat(width - columns))
   for (let i = 0; i < columns; i++) {
     // Group neighboring samples by peak to preserve short bursts when shrinking.
     const start = Math.floor(i * values.length / columns)
@@ -39,15 +45,15 @@ function graph(values: (number | null)[], width: number, ceiling: number) {
       rows[row] += row === 2 && peak === 0 ? "─" : " ▁▂▃▄▅▆▇█"[level]
     }
   }
-  return rows.join("\n")
+  return rows
 }
 
 interface Metric {
   width: number
-  color: string
+  color: keyof typeof shades
   title: string
   value: string
-  chart: string
+  chart: string[]
   label: string
   detail?: string
   detailColor?: string
@@ -57,10 +63,12 @@ function Column({ width, color, title, value, chart, label, detail, detailColor 
   return (
     <box width={width} flexDirection="column">
       <box height={1} flexDirection="row" justifyContent="space-between">
-        <text fg={color}><b>{title}</b></text>
+        <text fg={colors[color]}><b>{title}</b></text>
         <text fg={colors.text}><b>{value}</b></text>
       </box>
-      <text height={3} fg={color} wrapMode="none">{chart}</text>
+      {chart.map((line, row) => (
+        <text key={row} height={1} fg={shades[color][row]} wrapMode="none">{line}</text>
+      ))}
       <box height={1} flexDirection="row" justifyContent="space-between">
         <text fg={colors.text} truncate>{label}</text>
         {detail && label.length + detail.length < width && <text fg={detailColor ?? colors.muted}>{detail}</text>}
@@ -99,19 +107,19 @@ export function SessionMetrics({ width, elapsedMs, history, context, running }: 
 
   return (
     <box width={width} height={5} flexShrink={0} backgroundColor={colors.background} flexDirection="row" paddingX={2} gap={1}>
-      <Column width={clockWidth} title="◷ SESSION" color={colors.accent}
+      <Column width={clockWidth} title="◷ SESSION" color="accent"
         value={days ? days + "d " + time : time} chart={clock(time)}
         label={wide ? "Started " + started : "Tool calls · 60s"} detail={wide ? undefined : total} detailColor={colors.attention} />
       <Divider />
-      <Column width={contextWidth} title="◐ CONTEXT" color={colors.thinking} value={percent}
+      <Column width={contextWidth} title="◐ CONTEXT" color="thinking" value={percent}
         chart={graph(history.context, contextWidth, 100)} label={label.length <= contextWidth ? label : counts(compact)}
         detail={wide ? samples + (samples === 1 ? " sample" : " samples") : "input"} />
       <Divider />
-      <Column width={agentWidth} title="◆ SUBAGENTS" color={colors.success} value={running + " active"}
+      <Column width={agentWidth} title="◆ SUBAGENTS" color="success" value={running + " active"}
         chart={graph(history.agents, agentWidth, 8)} label={"Peak " + Math.max(0, ...history.agents)} detail="Last 60s" />
       {wide && <>
         <Divider />
-        <Column width={toolWidth} title="▥ TOOL CALLS" color={colors.attention} value={total}
+        <Column width={toolWidth} title="▥ TOOL CALLS" color="attention" value={total}
           chart={graph(history.tools, toolWidth, Math.max(1, ...history.tools))} label="Main agent" detail="Last 60s" />
       </>}
     </box>
