@@ -1,6 +1,7 @@
 """Linux-only process boundary for the runner. The launcher runs with python -IS."""
 
 import ctypes
+import errno
 import os
 import platform
 import socket
@@ -28,8 +29,14 @@ def private_network():
 _PROBE = """
 import os, socket, subprocess, sys
 from pathlib import Path
-if os.getuid() == 0 or os.getpid() != 1 or [name for _, name in socket.if_nameindex()] != ['lo']:
+if os.getuid() == 0 or os.getppid() != 1 or [name for _, name in socket.if_nameindex()] != ['lo']:
     sys.exit(1)
+try:
+    socket.socket(socket.AF_UNIX).close()
+except PermissionError:
+    pass
+else:
+    sys.exit(5)
 try:
     Path(sys.argv[1]).read_bytes()
 except PermissionError:
@@ -145,15 +152,67 @@ def _restrict(root):
     os.close(rules)
 
 
+def _restrict_sockets():
+    """Block guest-host transports that do not use the task's IP network."""
+    lib = ctypes.CDLL("libseccomp.so.2")
+    lib.seccomp_init.restype = ctypes.c_void_p
+    context = ctypes.c_void_p(lib.seccomp_init(0x7fff0000))  # SCMP_ACT_ALLOW
+    if not context:
+        raise PermissionError("Unable to create the guest syscall filter.")
+
+    def deny(name, comparison=None):
+        action = 0x00050000 | errno.EPERM  # SCMP_ACT_ERRNO
+        number = lib.seccomp_syscall_resolve_name(name)
+        if number < 0 or lib.seccomp_rule_add_array(context, action, number, int(comparison is not None), comparison):
+            raise PermissionError("Unable to restrict the guest socket families.")
+
+    try:
+        # scmp_arg_cmp compares argument 0 (the socket domain). socketpair
+        # remains available for private communication between child processes.
+        families = (socket.AF_INET, socket.AF_INET6, socket.AF_NETLINK)
+        equal, greater = 4, 6
+        for domain in range(max(families)):
+            if domain not in families:
+                deny(b"socket", struct.pack("=IIQQ", 0, equal, domain, 0))
+        deny(b"socket", struct.pack("=IIQQ", 0, greater, max(families), 0))
+        deny(b"io_uring_setup")
+        if lib.seccomp_load(context):
+            raise PermissionError("Unable to enable the guest syscall filter.")
+    finally:
+        lib.seccomp_release(context)
+
+
+def _check_caps(status):
+    fields = {key: value for key, _, value in (line.partition(":") for line in status.splitlines())}
+    if any(int(fields.get(key, "1"), 16) for key in ("CapInh", "CapPrm", "CapEff", "CapAmb")):
+        raise PermissionError("The guest command retained OS capabilities.")
+
+
+def _supervise(child):
+    # UID changes clear the parent-death signal set by unshare --kill-child.
+    # Keep it on trusted PID 1. Its exit also kills detached descendants.
+    while True:
+        pid, status = os.wait()
+        if pid == child:
+            code = os.waitstatus_to_exitcode(status)
+            return code if code >= 0 else 128 - code
+
+
 def _exec():
     network, uid, gid, root, directory, *argv = sys.argv[1:]
     if (os.getpid() != 1 or os.readlink("/proc/self/ns/net") != network
             or int(uid) <= 0 or int(gid) <= 0):
         raise PermissionError("Refusing to launch outside the task namespaces.")
+    child = os.fork()
+    if child:
+        sys.exit(_supervise(child))
+    os.setsid()
     os.setgroups([])
     os.setgid(int(gid))
     os.setuid(int(uid))
+    _check_caps(Path("/proc/self/status").read_text())
     _restrict(Path(root))
+    _restrict_sockets()
     os.chdir(directory)
     os.execvpe(argv[0], argv, os.environ)
 

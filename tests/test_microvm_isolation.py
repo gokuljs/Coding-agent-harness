@@ -1,5 +1,6 @@
 import os
 import pwd
+import signal
 import sys
 import tempfile
 import unittest
@@ -59,3 +60,18 @@ class IsolationTests(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.guard.verify()
         self.assertFalse(self.guard.ready)
+
+    def test_pid_one_reaps_orphans_until_the_owned_command_finishes(self):
+        from coding_agent.microvm_isolation import _supervise
+        with patch("os.wait", side_effect=[(8, 0), (2, 7 << 8)]):
+            self.assertEqual(_supervise(2), 7)
+        with patch("os.wait", return_value=(2, signal.SIGTERM)):
+            self.assertEqual(_supervise(2), 128 + signal.SIGTERM)
+
+    def test_clear_capabilities_are_required_before_execution(self):
+        from coding_agent.microvm_isolation import _check_caps
+        status = "CapInh: 0\nCapPrm: 0\nCapEff: 0\nCapAmb: 0\n"
+        _check_caps(status)
+        for invalid in ("", status.replace("CapEff: 0", "CapEff: 10"), status.replace("CapPrm: 0", "CapPrm: 1")):
+            with self.assertRaises(PermissionError):
+                _check_caps(invalid)

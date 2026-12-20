@@ -106,5 +106,5 @@ class GuestTests(unittest.TestCase):
         with ZipFile(artifact) as archive:
             for name in ("isolation", "download", "registry", "policy"):
                 self.assertIn(f"coding_agent/microvm_{name}.py", archive.namelist())
-            for package_name in (b"iproute", b"util-linux"):
+            for package_name in (b"iproute", b"util-linux", b"libseccomp"):
                 self.assertIn(package_name, archive.read("Dockerfile"))
