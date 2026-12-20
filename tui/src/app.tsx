@@ -384,31 +384,41 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     .filter(Boolean).join(width < 44 ? "  " : " · ")
   const statusLabel = title.length + fullStatus.length + 3 <= width ? fullStatus : shortStatus
   const arrows = stacked ? "↑↓" : "←→"
+
+  // Keep whole shortcuts on one line, in priority order for the focused surface.
+  function hints(first: string, ...rest: string[]) {
+    let line = first
+    for (const hint of rest) {
+      const next = `${line} · ${hint}`
+      if (next.length <= width - 2) line = next
+    }
+    return line
+  }
+
   function placeholder() {
     if (!connected) return "Waiting for the worker"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (width >= composerHint.length + 2) return composerHint
-    if (width >= 50) return "Message cipher · /verify /feedback /checks"
-    return width >= 36 ? "Message cipher · /feedback /checks" : "Message cipher"
+    return hints("Message cipher", "/context", "/verify", "/feedback", "/checks")
   }
 
   function footerHint() {
     if (!connected) return "Ctrl+C exit"
-    if (choosingExit) return "↑↓ select · Enter confirm · Esc cancel"
-    if (checking) return width < 44 ? "Esc stop checks · Enter send" : "Esc stop checks · Tab focus · Enter send"
+    if (choosingExit) return hints(width < 40 ? "↑↓" : "↑↓ select", "Enter confirm", "Esc cancel")
+    if (checking) return transcriptFocused
+      ? hints("Esc stop checks", "Tab compose", "PgUp/PgDn scroll")
+      : hints("Esc stop checks", "Enter send", "Tab transcript")
     if (reviewFocused) {
-      if (reviewFeedback) return compact ? "Tab focus · Esc compose" : "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
-      if (confirmingTrust) return `${arrows} · Enter confirm · Esc back`
-      if (memory) return compact ? `${arrows} · Enter confirm · Esc cancel` : "←→ select · Enter confirm · Esc cancel · Tab focus · PgUp/PgDn preview"
-      if (compact) return `${arrows} · Enter confirm · Tab focus`
-      return "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
+      if (reviewFeedback) return hints("Esc compose", "Tab transcript", "PgUp/PgDn preview", "Ctrl+C exit")
+      const escape = confirmingTrust ? "Esc back" : memory ? "Esc cancel" : "Esc compose"
+      return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", "Tab transcript")
     }
-    if (transcriptFocused) return compact ? "PgUp/PgDn scroll · Tab focus" : "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-    if (memory || approval?.name === "apply_patch") return "Tab review · /context · Ctrl+C copy/exit"
-    if (compact) return "Enter send · /steer · Tab focus"
+    if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", "Ctrl+C copy/exit")
+    if (memory || approval?.name === "apply_patch") return hints("Tab review", "/context", "Ctrl+C copy/exit")
+    if (approval) return hints("Tab review", "Enter send", "/steer", "Shift+Enter newline", "Ctrl+C copy/exit")
     return executionMode === "microvm"
-      ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
-      : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+      ? hints("Enter send", "Tab transcript", "/apply review patch", "/steer", "Ctrl+C exit")
+      : hints("Enter send", "Tab transcript", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
