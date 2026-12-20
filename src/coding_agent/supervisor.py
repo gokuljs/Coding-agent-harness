@@ -338,10 +338,12 @@ class Supervisor:
             elif event["type"] == "error":
                 errors.append(event["message"][:500])
 
+        project = None
+        if parent._project:
+            project = ProjectContext(self.workspace, limits, inherited_skills=parent._project.skills)
         child = AgentSession(
             self.spending.wrap(model, task.id), tools, receive, feedback=engine,
-            project=ProjectContext(self.workspace, limits) if self.root._project else None,
-            limits=limits, trust=self.root.trust, sandbox_activity=self.root._sandbox_activity,
+            project=project, limits=limits, trust=self.root.trust, sandbox_activity=self.root._sandbox_activity,
             max_model_calls=self.root._max_model_calls,
         )
         child._owner = self.root

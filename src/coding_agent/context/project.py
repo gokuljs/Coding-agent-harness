@@ -36,10 +36,11 @@ PROJECT_TOOLS = [
 
 
 class ProjectContext:
-    def __init__(self, root: Path, limits: ModelLimits):
+    def __init__(self, root: Path, limits: ModelLimits, *, inherited_skills: SkillRegistry | None = None):
         self.corrections = Corrections()
         self.memory = ProjectMemory(root, limits.memory_budget, count_tokens)
-        self.skills = SkillRegistry(root, limits.skill_budget, count_tokens)
+        self.skills = (inherited_skills.fork(limits.skill_budget, count_tokens) if inherited_skills
+                       else SkillRegistry(root, limits.skill_budget, count_tokens))
         self.reload()
 
     def reload(self) -> None:

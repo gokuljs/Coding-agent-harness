@@ -13,7 +13,7 @@ from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.tools import WorkspaceTools
 
 
-def tool(name, **args):
+def tool(name, /, **args):
     return ModelResponse([ToolCallPart(name, args)])
 
 
@@ -251,3 +251,22 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("retry", [e["reason"] for e in events])
         self.assertTrue(any("read" in e["detail"] for e in events if e["status"] == "running"))
         self.assertNotIn("private server address", str(events))
+
+    async def test_child_inherits_explicit_skills_but_cannot_activate_them_for_parent(self):
+        from coding_agent.context.limits import ModelLimits
+        from coding_agent.context.project import ProjectContext
+
+        for name in ("selected", "other"):
+            folder = self.root / ".agents/skills" / name
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(
+                f"---\nname: {name}\ndescription: Project knowledge\n---\nFollow rule {name}.")
+        self.session._project = ProjectContext(self.root, ModelLimits())
+        self.steps = {
+            "Use $selected": [tool("delegate", tasks=[assign("look", "explorer")]), answer("done")],
+            "look": [tool("activate_skill", name="other"), answer("done")],
+        }
+        await self.run_prompt("Use $selected")
+        self.assertIn("Follow rule selected.", repr(self.requests["look"][0][0]))
+        self.assertIn("Follow rule other.", repr(self.requests["look"][1][0]))
+        self.assertNotIn("Follow rule other.", self.session._project.skills.active_instructions())
