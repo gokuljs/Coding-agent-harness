@@ -74,3 +74,29 @@ class VerificationTest(unittest.IsolatedAsyncioTestCase):
         with patch("coding_agent.native_sandbox.NativeSandbox.verify", side_effect=PermissionError):
             with self.assertRaises(PermissionError):
                 await self.checks.authorize(self.argv, self.root, ())
+
+    async def test_destructive_check_always_requires_an_individual_decision(self):
+        self.argv = ("/bin/sh", "-c", "git reset --hard")
+        self.session._set_approval_state(True)
+        self.session.trust.grant(await self.checks._resolve(self.argv, self.root, ()))
+        async with asyncio.timeout(4):
+            pending = asyncio.create_task(self.checks.authorize(self.argv, self.root, ()))
+            try:
+                request = asyncio.create_task(self.events.get())
+                while True:
+                    await asyncio.wait((request, pending), return_when=asyncio.FIRST_COMPLETED)
+                    self.assertFalse(pending.done(), "An automatic grant bypassed Git review")
+                    event = request.result()
+                    if event["type"] == "approval_required":
+                        break
+                    request = asyncio.create_task(self.events.get())
+                self.assertFalse(event.get("allow_all"))
+                self.assertNotEqual(event["name"], "verification")
+                await self.session.handle({"type": "approval", "approved": False,
+                                           "approval_id": event["approval_id"]})
+                self.assertIsNone(await pending)
+                self.assertTrue(self.session._approve_all)
+            finally:
+                pending.cancel()
+                request.cancel()
+                await asyncio.gather(request, pending, return_exceptions=True)

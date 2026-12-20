@@ -535,27 +535,30 @@ class AgentSession:
         if self._closed or self._steering or self._approval:
             return False
         request = await resolve()
-        local = self._in_turn and self.verification is not None and self.verification.isolated
+        protected = destructive_git("verification", {"argv": request.argv})
+        local = (not protected and self._in_turn and self.verification is not None
+                 and self.verification.isolated)
         if local and self._approve_all:
             self.verification.guard_launch = self._grant_guard()
             return True
-        if (self._in_turn and self._sandbox_activity is not None
+        if (not protected and self._in_turn and self._sandbox_activity is not None
                 and getattr(self._tools, "automatic_ready", False) is True):
             return True
-        if self.trust.trusted(request):
+        if not protected and self.trust.trusted(request):
             return True
         self._trust_requested = False
         self._verification_prompt = True
         try:
             decision = await self._request_approval(
-                "verification", request.preview, tool_call_id=uuid4().hex, allow_all=local,
+                "destructive_git" if protected else "verification", request.preview,
+                tool_call_id=uuid4().hex, allow_all=local,
             )
             if decision != "approved" or self._closed or self._steering:
                 return False
             if request != await resolve():
                 self._send({"type": "warning", "message": "The check changed during approval. It did not run."})
                 return False
-            if self._trust_requested:
+            if self._trust_requested and not protected:
                 self.trust.grant(request)
             elif local and self._approve_all:
                 self.verification.guard_launch = self._grant_guard()

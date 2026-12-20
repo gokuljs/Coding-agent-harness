@@ -66,6 +66,6 @@ def _shell(text, depth=0):
 def destructive_git(name: str, arguments: dict) -> bool:
     if name == "bash":
         return _shell(arguments.get("command", ""))
-    if name in {"service", "terminal"}:
+    if name in {"service", "terminal", "verification"}:
         return _argv(arguments.get("argv", [])) or _shell(arguments.get("keys", ""))
     return False
