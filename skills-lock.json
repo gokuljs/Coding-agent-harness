@@ -64,6 +64,13 @@
       "skillPath": "skills/remove-animations/SKILL.md",
       "computedHash": "2d5be5df7b136e2f2a9fef5efeddd1647f67fb011407ac57c276a93a68977c3c"
     },
+    "review-animations": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/review-animations/SKILL.md",
+      "computedHash": "6a54582e52a21dce84fc011706476dcd7866e355ed3f896f3f843a0ec0244aaf"
+    },
     "ui-research": {
       "source": "emilkowalski/skills",
       "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
