@@ -99,3 +99,21 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 await self.respond(request, False)
             self.assertEqual((await self.prompt()).get("phase"), "idle")
             self.assertEqual((self.root / "last").read_text(), "ok")
+
+    async def test_only_user_can_keep_a_sandboxed_service(self):
+        import sys
+
+        server = ("service", {"action": "start", "name": "web",
+                              "argv": [sys._base_executable, "-IS", "-c", "import time; time.sleep(20)"]})
+        await self.run_task(create("start"), server, ("bash", {"command": "true", "network": True}))
+        await self.respond(await self.prompt(), all=True)
+        review = await self.prompt()
+        self.assertEqual(review.get("name"), "bash", self.trail)
+        self.assertFalse(self.session._services._kept)
+        await self.session.handle({"type": "keep_service", "name": "web"})
+        await self.respond(review, False)
+        self.assertEqual((await self.prompt()).get("phase"), "idle")
+        self.assertFalse(self.session._approve_all)
+        self.assertTrue(self.session._services.keep("web"))
+        await self.session.close()
+        self.assertFalse(self.session._services.keep("web"))

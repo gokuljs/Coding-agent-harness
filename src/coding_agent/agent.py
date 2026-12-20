@@ -49,6 +49,7 @@ from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.memory.extraction import redact
 from coding_agent.local_actions import LocalActions
+from coding_agent.local_services import LocalServices
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
@@ -153,6 +154,9 @@ class AgentSession:
         self._tools = tools
         local = getattr(tools, "tools", tools)
         self._local = LocalActions(local, self._review_changes) if isinstance(local, WorkspaceTools) else None
+        self._services = LocalServices(local.root) if self._local else None
+        self._running_servers: set[str] = set()
+        self._keep_servers: set[str] = set()
         self._reviewing_changes = False
         self._send = emit
         self._max_model_calls = max_model_calls
@@ -220,6 +224,15 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "keep_service":
+            name = message.get("name")
+            if (not self._in_turn or not isinstance(name, str) or name not in self._running_servers
+                    or (self._services and not self._services.keep(name))):
+                self._error("Choose a running service from this task.")
+                return
+            self._keep_servers.add(name)
+            self._send({"type": "warning", "message": f"Keeping {name} running until stopped or Cipher exits."})
+            return
         if message.get("type") == "approvals_off":
             self._record("input", {"message": message})
             if self._approve_all:
@@ -504,6 +517,8 @@ class AgentSession:
             clear_logs()
         if runtime := getattr(self._tools, "runtime", None):
             await runtime.close()
+        if self._services:
+            await self._services.close()
         if self.feedback:
             await self.feedback.close()
         if self.verification:
@@ -656,12 +671,7 @@ class AgentSession:
         finally:
             self._in_turn = False
             self._set_approval_state(False)
-            if self.verification:
-                if self.feedback:
-                    await self.feedback.cancel()
-                await self.verification.end_task()
-            if self._local:
-                await self._local.end_task()
+            await self._end_task()
             if self._project and not self._closed:
                 if self.feedback and outcome == "completed":
                     self._project.memory.propose_lessons(self.feedback.state.history)
@@ -669,6 +679,37 @@ class AgentSession:
                     self._update_pending()
                     self._notify_pending = True
             self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
+
+    async def _end_task(self):
+        keep, self._keep_servers = self._keep_servers, set()
+        self._running_servers.clear()
+        try:
+            if self.verification:
+                if self.feedback:
+                    await self.feedback.cancel()
+                await self.verification.end_task()
+        finally:
+            if self._local:
+                await asyncio.gather(self._local.end_task(), self._services.end_task())
+            elif self._sandbox_activity and (finish := getattr(self._tools, "end_task", None)):
+                try:
+                    await finish(keep)
+                except Exception:
+                    self._error("Could not confirm MicroVM cleanup. Restart the sandbox before continuing.")
+
+    def _service_result(self, arguments, result):
+        name = arguments.get("name")
+        if not isinstance(name, str):
+            return
+        with suppress(ValueError, TypeError):
+            state = json.loads(result)
+            if isinstance(state, dict):
+                if state.get("status") in {"ready", "running"} and arguments.get("action") == "start":
+                    self._running_servers.add(name)
+                    self._send({"type": "warning", "message": f"{name} is running. Enter /keep {name} to keep it after this task."})
+                elif state.get("status") in {"stopped", "crashed", "exited", "timeout"}:
+                    self._running_servers.discard(name)
+                    self._keep_servers.discard(name)
 
     async def _request_model(self) -> tuple[PreparedRequest, ModelResponse]:
         request = self._prepare()
@@ -984,6 +1025,8 @@ class AgentSession:
                     prepared = LocalTool(None, lambda: self.verification.query(arguments))
                 elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
+                elif self._services and name in {"terminal", "service"}:
+                    prepared = await self._services.prepare(name, arguments)
                 elif self._local and name in {"read", "grep", "glob", "write", "edit", "bash", "command_output"}:
                     prepared = await self._local.prepare(name, arguments, guard=check_grant)
                 elif self._sandbox_activity is None:
@@ -1039,6 +1082,8 @@ class AgentSession:
                     result = None
                     try:
                         result = await prepared.execute()
+                        if name == "service":
+                            self._service_result(arguments, result)
                     finally:
                         if monitor and not self._closed:
                             await monitor.after_tool(name, arguments, before, result)
