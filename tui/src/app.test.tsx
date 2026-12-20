@@ -519,7 +519,13 @@ test("the seven-row dashboard shows input usage, activity and model before the t
     expect(transcript).toContain("You")
     expect(ready.match(/60%/gu)).toHaveLength(1)
     expect(ready).toContain("Message cipher · /context")
+    expect(ready).toContain("▸ Message")
     expect(ready).toContain("Tab transcript")
+    const shortcuts = terminal.captureSpans().lines.at(-1)!.spans
+    const enter = shortcuts.find((span) => span.text.includes("Enter"))
+    const send = shortcuts.find((span) => span.text.includes("send"))
+    expect(enter?.fg.toInts()).toEqual([118, 216, 255, 255])
+    expect(send?.fg.toInts()).toEqual([166, 179, 205, 255])
     act(() => {
       terminal.resize(48, 12)
       emit({ type: "approval_required", name: "edit", approval_id: "1", details: "Review this diff" })
@@ -1296,6 +1302,7 @@ test("review restores transcript focus and cannot extend a one-time exception", 
     act(() => emit({ type: "status", phase: "model" }))
     act(() => terminal.mockInput.pressTab())
     const focused = await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
+    expect(focused).not.toContain("▸ Message")
     expect(focused.split("\n")[0]).toMatch(/▸ Transcript +project/u)
     expect(focused.split("\n")[6]).toContain("Model running")
     act(() => emit({ type: "approval_required", approval_id: "outside", name: "edit", details: "Outside workspace" }))

@@ -509,6 +509,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   const reviewFocused = !choosingExit && activeFocus === "review"
   const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
+  const contextReport = entries.at(-1)?.type === "context"
+  const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
+  const inset = dashboard ? 2 : 1
+  const lineWidth = width - 2 * inset
   const stage = status === "model" || status === "tool"
     ? entries.findLast((entry): entry is StageEntry => entry.type === "stage" && !entry.finished)
     : undefined
@@ -519,7 +523,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     let line = first
     for (const hint of rest) {
       const next = `${line} · ${hint}`
-      if (next.length <= width - 2) line = next
+      if (next.length <= lineWidth) line = next
     }
     return line
   }
@@ -527,7 +531,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   function placeholder() {
     if (!connected) return "Waiting for the worker"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
-    if (width >= composerHint.length + 2) return composerHint
+    if (lineWidth >= composerHint.length) return composerHint
     return hints("Message cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
   }
 
@@ -564,17 +568,13 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
-  // Give the inspector, detailed context report and compact reviews room to breathe.
-  const contextReport = entries.at(-1)?.type === "context"
-  const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit
-    && !contextReport
   const compactReview = approval && height <= 12 && controlRows >= 4
   const headerRows = dashboard ? 7 : compactReview ? 2 : contextReport || height < 14 ? 3 : 4
   const showRail = width >= 120 && dashboard && !approval
   const showSummary = !dashboard && agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace
   const railRows = height - headerRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
-  const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
+  const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
     - (verification ? 1 : 0) - (showSummary ? 1 : 0)
   // Keep the latest message and its label above the approval preview when space permits.
   const reviewRows = Math.max(1, Math.min(10, reviewSpace - 2))
@@ -624,7 +624,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           minWidth={0}
           flexGrow={1}
           flexShrink={1}
-          paddingX={dashboard ? 2 : 1}
+          paddingX={inset}
           focused={transcriptFocused}
           stickyScroll
           stickyStart="bottom"
@@ -709,9 +709,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
         flexDirection="column"
         flexShrink={0}
         border={tightReview ? [] : ["top"]}
+        title={composerFocused && !tightReview ? " ▸ Message " : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
         backgroundColor={colors.panel}
-        paddingX={1}
+        paddingX={inset}
       >
         <textarea
           ref={composer}
@@ -729,8 +730,11 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           ]}
         />
       </box>
-      <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
-        {footer}
+      <text paddingX={inset} fg={colors.muted} wrapMode="word" flexShrink={0}>
+        {switching ? footer : footer.split(" · ").map((item, index) => {
+          const [key, ...action] = item.split(" ")
+          return <span key={item}>{index ? " · " : ""}<span fg={colors.accent}>{key}</span>{action.length ? " " + action.join(" ") : ""}</span>
+        })}
       </text>
     </box>
   )
