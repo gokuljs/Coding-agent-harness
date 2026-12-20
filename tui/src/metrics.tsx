@@ -1,7 +1,7 @@
 import { RGBA } from "@opentui/core"
 import type { ReactNode } from "react"
 import { agentSlots, historyBucketCount, type ActivityHistory } from "./activity"
-import { colors } from "./display"
+import { colors, visibleText } from "./display"
 import type { ContextUsage } from "./protocol"
 
 interface MetricsProps {
@@ -83,8 +83,8 @@ function plot(lines: string[] | number[][], color: keyof typeof shades) {
 function Reading({ label, value }: { label: string; value: string }) {
   return (
     <box height={1} flexDirection="row" justifyContent="space-between" gap={1}>
-      <text fg={colors.muted} truncate wrapMode="none">{label}</text>
-      <text fg={colors.text} flexShrink={0}>{value}</text>
+      <text fg={colors.muted} flexShrink={0}>{label}</text>
+      <text fg={colors.text} truncate wrapMode="none">{value}</text>
     </box>
   )
 }
@@ -179,6 +179,23 @@ function IdleAgents({ queued, waiting }: Pick<MetricsProps, "queued" | "waiting"
   )
 }
 
+function IdleTools({ last }: { last: MetricsProps["history"]["lastTool"] }) {
+  if (!last) return (
+    <box height={3} justifyContent="center" alignItems="center">
+      <text fg={colors.muted}><span fg={colors.attention}>○</span> No calls yet</text>
+    </box>
+  )
+  const seconds = Math.floor(last.ageMs / 1000)
+  const age = seconds < 60 ? seconds + "s" : seconds < 3600 ? Math.floor(seconds / 60) + "m" : Math.floor(seconds / 3600) + "h"
+  return (
+    <box height={3} flexDirection="column">
+      <Reading label="Session total" value={tokens(last.total)} />
+      <Reading label="Last tool" value={visibleText(last.name).replace(/[\n\t]/g, " ")} />
+      <Reading label="Last call" value={age + " ago"} />
+    </box>
+  )
+}
+
 function Divider() {
   return <text width={1} fg={colors.edge}>{"│\n│\n│\n│\n│"}</text>
 }
@@ -227,7 +244,9 @@ export function SessionMetrics({ width, elapsedMs, history, context, running, qu
       {wide && <>
         <Divider />
         <Column width={toolWidth} title="▥ TOOL CALLS" color="attention" value={total}
-          chart={plot(graph(history.tools, toolWidth, Math.max(1, ...history.tools)), "attention")} label="Main agent" detail="Last 60s" />
+          chart={calls ? plot(graph(history.tools, toolWidth, Math.max(...history.tools)), "attention")
+            : <IdleTools last={history.lastTool} />}
+          label="Main agent" detail="Last 60s" />
       </>}
     </box>
   )

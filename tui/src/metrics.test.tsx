@@ -102,6 +102,32 @@ test("an idle minute shows available slots and pending agents", async () => {
   }
 })
 
+test("the first tool replaces the empty state and its details outlive the minute chart", async () => {
+  const activity = new ActivityHistory(0)
+  const tool = { type: "stage_started", kind: "tool", name: "read", stage_id: "a" } as const
+  async function renderAt(now: number) {
+    const terminal = await renderMetrics({ history: activity.snapshot(now), running: 0 })
+    try {
+      return terminal.captureCharFrame()
+    } finally {
+      act(() => terminal.renderer.destroy())
+      await terminal.renderer.closed
+    }
+  }
+  expect(await renderAt(0)).toContain("No calls yet")
+  activity.observe(tool, 0)
+  activity.observe(tool, 500)
+  const busy = await renderAt(1000)
+  expect(busy).toMatch(/TOOL CALLS +1/)
+  expect(busy).not.toContain("No calls yet")
+  activity.observe({ ...tool, stage_id: "b", name: "grep" }, 2000)
+  const idle = await renderAt(122_000)
+  expect(idle).toMatch(/TOOL CALLS +0/)
+  expect(idle).toMatch(/Session total +2/)
+  expect(idle).toMatch(/Last tool +grep/)
+  expect(idle).toMatch(/Last call +2m ago/)
+})
+
 test("resizing keeps the clock and readings visible and moves tool totals into the clock footer", async () => {
   const terminal = await renderMetrics()
   try {

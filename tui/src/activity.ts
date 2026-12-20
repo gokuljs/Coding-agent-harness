@@ -10,6 +10,7 @@ export class ActivityHistory {
   private promptId?: string
   private interval = 0
   private readonly buckets = [{ peak: 0, tools: new Set<string>() }]
+  private lastTool?: { name: string; started: number; total: number }
 
   constructor(private readonly startMs: number) {}
 
@@ -45,7 +46,9 @@ export class ActivityHistory {
       else if (this.running.size < agentSlots) this.running.add(event.id)
       bucket.peak = Math.max(bucket.peak, this.running.size)
     } else if (event.type === "stage_started" && event.kind === "tool") {
-      if (!this.buckets.some((entry) => entry.tools.has(event.stage_id))) bucket.tools.add(event.stage_id)
+      if (this.buckets.some((entry) => entry.tools.has(event.stage_id))) return
+      bucket.tools.add(event.stage_id)
+      this.lastTool = { name: event.name || "tool", started: nowMs, total: (this.lastTool?.total ?? 0) + 1 }
     }
   }
 
@@ -55,6 +58,9 @@ export class ActivityHistory {
       context: [...this.context],
       agents: this.buckets.map((bucket) => bucket.peak),
       tools: this.buckets.map((bucket) => bucket.tools.size),
+      ...(this.lastTool && {
+        lastTool: { name: this.lastTool.name, ageMs: nowMs - this.lastTool.started, total: this.lastTool.total },
+      }),
     }
   }
 }
