@@ -1,0 +1,47 @@
+import asyncio
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from pydantic_ai.messages import ModelResponse, TextPart
+
+from coding_agent import worker
+from coding_agent.tools import WorkspaceTools
+
+
+class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
+    async def request(self, messages, tools):
+        self.tools = [tool.name for tool in tools]
+        return ModelResponse([TextPart("ready")])
+
+    async def serve(self, settings):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        read, write = os.pipe()
+        reader = self.enterContext(os.fdopen(read, "rb"))
+        writer = self.enterContext(os.fdopen(write, "wb", buffering=0))
+        writer.write(b'{"type":"prompt","text":"inspect"}\n')
+        events = []
+
+        def emit(event):
+            events.append(event)
+            if event.get("phase") == "idle" and len([e for e in events if e.get("phase") == "idle"]) == 2:
+                writer.close()
+
+        with (patch.object(worker.sys, "stdin", SimpleNamespace(buffer=reader)),
+              patch.object(worker, "_emit", emit)):
+            async with asyncio.timeout(5):
+                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings), 0)
+        return events
+
+    async def test_normal_worker_offers_delegation_and_reports_usage(self):
+        events = await self.serve({})
+        self.assertIn("delegate", self.tools)
+        self.assertTrue(any(e["type"] == "usage" for e in events))
+
+    async def test_zero_model_budget_never_calls_provider(self):
+        events = await self.serve({"CIPHER_MODEL_BUDGET_USD": "0"})
+        self.assertFalse(hasattr(self, "tools"))
+        self.assertIn("budget is exhausted", str(events))

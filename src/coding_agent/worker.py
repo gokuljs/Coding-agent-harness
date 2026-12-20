@@ -13,6 +13,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
@@ -119,6 +120,7 @@ async def _serve(
     tools: ToolRegistry,
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
+    settings: dict[str, str] | None = None,
 ) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
@@ -164,6 +166,11 @@ async def _serve(
     transport = None
     reader = None
     try:
+        try:
+            session.enable_supervision(settings or {})
+        except ValueError as error:
+            _error(str(error))
+            return 1
         mode = os.fstat(stdin.fileno()).st_mode
         if stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stdin.isatty():
             reader = asyncio.StreamReader(limit=MAX_REQUEST_BYTES)
@@ -265,11 +272,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             _error(f"The model could not be configured ({type(error).__name__}).")
             return 1
 
-        if execution == "microvm":
-            return asyncio.run(_serve(model, tools))
-
+        # A project .env cannot approve extra models or public destinations.
+        for key in ("CIPHER_RESEARCH_HOSTS", "CIPHER_AGENT_MODELS"):
+            settings[key] = os.environ.get(key, "")
         try:
-            recording = Recording(
+            recording = None if execution == "microvm" else Recording(
                 recording_directory(settings),
                 lambda message: _emit({"type": "warning", "message": message}),
             )
@@ -280,11 +287,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
             try:
                 trace_context = (
-                    _open_session_trace(recording.session_id, settings)
+                    _open_session_trace(recording.session_id if recording else uuid4().hex, settings)
                     if logfire else nullcontext()
                 )
                 with trace_context as trace:
-                    return asyncio.run(_serve(model, tools, recording, trace))
+                    return asyncio.run(_serve(model, tools, recording, trace, settings))
             finally:
                 if logfire is not None:
                     try:
