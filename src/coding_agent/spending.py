@@ -104,7 +104,7 @@ class Spending:
             return Decimal(0)
         if self._hourly is None:
             return None
-        end = now if self._guest_stop is None else self._guest_stop
+        end = min(now, self._guest_stop)
         return self._launch + self._hourly * Decimal(str(max(0, end - self._guest_start))) / 3600
 
     def guest_lifetime(self, maximum: int) -> int:
@@ -118,11 +118,12 @@ class Spending:
             raise BudgetExceeded("The infrastructure budget cannot cover a MicroVM launch.")
         return min(seconds, maximum)
 
-    def guest_started(self):
+    def guest_started(self, lifetime: int):
         self._guest_start = monotonic()
+        self._guest_stop = self._guest_start + lifetime
 
     def guest_stopped(self):
-        self._guest_stop = monotonic()
+        self._guest_stop = min(self._guest_stop, monotonic())
 
     def check(self):
         if self._model_limit is not None:
@@ -131,8 +132,9 @@ class Spending:
             if self._total.cost >= self._model_limit:
                 raise BudgetExceeded("The session model budget is exhausted.")
         if self._guest_start is not None and self._infra_limit is not None:
-            if self._infrastructure(monotonic()) >= self._infra_limit:
-                raise BudgetExceeded("The session infrastructure budget is exhausted.")
+            # AWS enforces a whole-second lifetime even when the cap leaves a fractional second.
+            if monotonic() >= self._guest_stop:
+                raise BudgetExceeded("The budgeted MicroVM session has ended.")
 
     def _bound(self, limits: ModelLimits):
         if self._call_limit:

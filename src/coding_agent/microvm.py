@@ -305,7 +305,7 @@ class MicroVMTools:
         )
         self.vm_id = response["microvmId"]
         if self.spending:
-            self.spending.guest_started()
+            self.spending.guest_started(lifetime)
         self.report("Sandbox launched", f"{self.vm_id} · image {self.version}")
         endpoint = response["endpoint"]
         self._endpoint = endpoint if endpoint.startswith("https://") else f"https://{endpoint}"

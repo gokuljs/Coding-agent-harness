@@ -154,6 +154,20 @@ class GuestSpending(unittest.IsolatedAsyncioTestCase):
             await self.guest.ensure_started()
         self.aws.run_microvm.assert_not_called()
 
+    async def test_idle_conversation_cannot_bill_past_the_guest_lifetime(self):
+        with patch("coding_agent.spending.monotonic", return_value=100) as clock:
+            spending = Spending({"CIPHER_MICROVM_HOURLY_USD": "3.60",
+                                 "CIPHER_INFRA_BUDGET_USD": "0.7005"}, self.guest)
+            await self.guest.ensure_started()
+            self.assertEqual(self.aws.run_microvm.call_args.kwargs["maximumDurationInSeconds"], 700)
+            clock.return_value = 800
+            with self.assertRaises(BudgetExceeded):
+                spending.check()
+            clock.return_value = 1000
+            self.assertEqual(spending.totals()["infrastructure_cost"], 0.7)
+            await self.guest.close()
+            self.assertEqual(spending.totals()["infrastructure_cost"], 0.7)
+
     async def test_unknown_guest_price_is_never_reported_as_free(self):
         spending = Spending({}, self.guest)
         await self.guest.ensure_started()
