@@ -2,6 +2,7 @@ import type { ContextUsage, WorkerEvent } from "./protocol"
 
 const intervalMs = 2_000
 export const historyBucketCount = 30
+export const agentSlots = 8
 
 export class ActivityHistory {
   private readonly context: Pick<ContextUsage, "used" | "input_limit" | "estimated">[] = []
@@ -41,7 +42,7 @@ export class ActivityHistory {
         this.running.clear()
       }
       if (event.status !== "running") this.running.delete(event.id)
-      else if (this.running.size < 8) this.running.add(event.id)
+      else if (this.running.size < agentSlots) this.running.add(event.id)
       bucket.peak = Math.max(bucket.peak, this.running.size)
     } else if (event.type === "stage_started" && event.kind === "tool") {
       if (!this.buckets.some((entry) => entry.tools.has(event.stage_id))) bucket.tools.add(event.stage_id)

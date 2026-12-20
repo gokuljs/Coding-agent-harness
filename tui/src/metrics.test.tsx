@@ -14,7 +14,8 @@ const history = { context: [context], agents: [6, 2], tools: [1, 3, 0] }
 async function renderMetrics(props: Partial<ComponentProps<typeof SessionMetrics>> = {}) {
   function Dashboard() {
     const { width } = useTerminalDimensions()
-    return <SessionMetrics width={width} elapsedMs={2_518_000} history={history} context={context} running={2} {...props} />
+    return <SessionMetrics width={width} elapsedMs={2_518_000} history={history} context={context}
+      running={2} queued={0} waiting={0} {...props} />
   }
   const terminal = await testRender(<Dashboard />, { width: 120, height: 5 })
   await terminal.renderOnce()
@@ -75,6 +76,26 @@ test("a steady small budget shows the real reply reserve without inventing a tre
     expect(frame).toMatch(/Reply reserve +2,672/)
     expect(frame).toContain("~11,651 / 1,045,904")
     expect(frame).not.toContain("Trend")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("an idle minute shows available slots and pending agents", async () => {
+  const activity = new ActivityHistory(0)
+  const terminal = await renderMetrics({ history: activity.snapshot(122_000), running: 0, queued: 2, waiting: 1 })
+  try {
+    const frame = terminal.captureCharFrame()
+    expect(frame).toMatch(/SUBAGENTS +0 active.*TOOL CALLS +0/)
+    expect(frame.match(/◇/g)).toHaveLength(8)
+    expect(frame).toMatch(/Queued +2/)
+    expect(frame).toMatch(/Waiting +1/)
+    expect(frame).toContain("/agents")
+    expect(frame).not.toContain("Peak 0")
+    act(() => terminal.resize(80, 5))
+    await terminal.renderOnce()
+    expect(terminal.captureCharFrame()).toMatch(/Waiting +1/)
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

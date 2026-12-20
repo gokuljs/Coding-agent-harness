@@ -1,6 +1,6 @@
 import { RGBA } from "@opentui/core"
 import type { ReactNode } from "react"
-import { historyBucketCount, type ActivityHistory } from "./activity"
+import { agentSlots, historyBucketCount, type ActivityHistory } from "./activity"
 import { colors } from "./display"
 import type { ContextUsage } from "./protocol"
 
@@ -10,6 +10,8 @@ interface MetricsProps {
   history: ReturnType<ActivityHistory["snapshot"]>
   context: ContextUsage | null
   running: number
+  queued: number
+  waiting: number
 }
 
 const digits = ["75557", "26227", "71747", "71717", "55711", "74717", "74757", "71111", "75757", "75717"]
@@ -165,11 +167,23 @@ function Column({ width, color, title, value, chart, label, detail, detailColor 
   )
 }
 
+function IdleAgents({ queued, waiting }: Pick<MetricsProps, "queued" | "waiting">) {
+  return (
+    <box height={3} flexDirection="column">
+      <box height={1} flexDirection="row" justifyContent="space-between">
+        {Array.from({ length: agentSlots }, (_, i) => <text key={i} fg={shades.success[2]}>◇</text>)}
+      </box>
+      <Reading label="Queued" value={String(queued)} />
+      <Reading label="Waiting" value={String(waiting)} />
+    </box>
+  )
+}
+
 function Divider() {
   return <text width={1} fg={colors.edge}>{"│\n│\n│\n│\n│"}</text>
 }
 
-export function SessionMetrics({ width, elapsedMs, history, context, running }: MetricsProps) {
+export function SessionMetrics({ width, elapsedMs, history, context, running, queued, waiting }: MetricsProps) {
   const wide = width >= 120
   const clockWidth = wide ? 29 : 27
   const available = width - 4 - clockWidth - (wide ? 9 : 6)
@@ -185,6 +199,7 @@ export function SessionMetrics({ width, elapsedMs, history, context, running }: 
     .map((n) => String(n).padStart(2, "0")).join(":")
   const started = new Date(Date.now() - elapsedMs).toTimeString().slice(0, 8)
   const calls = history.tools.reduce<number>((sum, n) => sum + (n ?? 0), 0)
+  const peak = Math.max(running, ...history.agents)
   const total = tokens(calls).length <= 10 ? tokens(calls) : compact(calls)
   const estimate = context?.estimated ? "~" : ""
   const usage = context?.input_limit ? Math.floor(context.used * 1000 / context.input_limit) / 10 : null
@@ -206,7 +221,9 @@ export function SessionMetrics({ width, elapsedMs, history, context, running }: 
         detail={wide ? samples + (samples === 1 ? " sample" : " samples") : "input"} />
       <Divider />
       <Column width={agentWidth} title="◆ SUBAGENTS" color="success" value={running + " active"}
-        chart={plot(graph(history.agents, agentWidth, 8), "success")} label={"Peak " + Math.max(0, ...history.agents)} detail="Last 60s" />
+        chart={peak ? plot(graph(history.agents, agentWidth, agentSlots), "success")
+          : <IdleAgents queued={queued} waiting={waiting} />}
+        label={peak ? "Peak " + peak : "Inspect"} detail={peak ? "Last 60s" : "/agents"} />
       {wide && <>
         <Divider />
         <Column width={toolWidth} title="▥ TOOL CALLS" color="attention" value={total}

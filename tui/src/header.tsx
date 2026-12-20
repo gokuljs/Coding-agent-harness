@@ -130,7 +130,10 @@ export function SessionHeader(props: HeaderProps) {
         {safety}
         {warning}
       </box>
-      <SessionMetrics width={width} elapsedMs={elapsedMs} context={context} running={running} history={history.snapshot(now)} />
+      <SessionMetrics width={width} elapsedMs={elapsedMs} context={context} running={running}
+        queued={agents.filter((agent) => agent.status === "queued").length}
+        waiting={agents.filter((agent) => agent.status === "waiting").length}
+        history={history.snapshot(now)} />
       <box height={1} flexDirection="row" gap={2} paddingX={2}>
         {phase}
         <AgentCounts agents={agents} focused={agentsFocused} />
