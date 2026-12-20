@@ -294,8 +294,11 @@ class _ReplayTools:
 async def replay(events: list[dict[str, Any]]) -> None:
     """Verify all recorded steps by driving the current agent loop offline."""
     cursor = _Cursor(events)
-    definitions = workspace_tool_definitions()
     first = next((e["data"] for e in events if e["kind"] == "model_request"), {})
+    # Older recordings predate the Local-only network permission argument.
+    local = any(t.get("name") == "bash" and "network" in t.get("parameters_json_schema", {}).get("properties", {})
+                for t in first.get("tools", []))
+    definitions = workspace_tool_definitions(local=local)
     names = {t.get("name") for t in first.get("tools", [])}
     definitions = [tool for tool in definitions if tool.name in names]
     if "codebase_status" in names:

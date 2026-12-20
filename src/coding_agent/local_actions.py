@@ -6,9 +6,35 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
+from pydantic import ValidationError
+
 from .native_sandbox import NativeSandbox
 from .task_workspace import TaskWorkspace
-from .tools import CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools, _run
+from .tools import CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools, _LocalBash, _run
+
+
+async def _blocking(function, *args, **kwargs):
+    # A cancelled asyncio thread keeps running. Finish the copy or probe
+    # before end_task closes its directories and discards the task state.
+    setup = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(setup)
+    except asyncio.CancelledError:
+        await setup
+        raise
+
+
+def _one_use(action: Callable[[], Awaitable[str]]) -> Callable[[], Awaitable[str]]:
+    used = False
+
+    async def execute():
+        nonlocal used
+        if used:
+            raise WorkspaceToolError("This approval has already been used.")
+        used = True
+        return await action()
+
+    return execute
 
 
 class LocalActions:
@@ -19,14 +45,14 @@ class LocalActions:
         self.sandbox: NativeSandbox | None = None
         self.copy: WorkspaceTools | None = None
 
-    async def _start(self) -> None:
+    def _start(self) -> None:
         if self.work is None:
-            self.work = await asyncio.to_thread(TaskWorkspace, self.tools.root)
+            self.work = TaskWorkspace(self.tools.root)
             self.copy = WorkspaceTools(self.work.path)
         if self.sandbox is None:
             sandbox = NativeSandbox(self.work.path)
             try:
-                await asyncio.to_thread(sandbox.verify)
+                sandbox.verify()
             except BaseException:
                 sandbox.close()
                 raise
@@ -38,7 +64,7 @@ class LocalActions:
         if name not in {"write", "edit", "bash"}:
             return await self.tools.prepare(name, arguments)
         try:
-            await self._start()
+            await _blocking(self._start)
         except OSError as exc:
             if name == "bash":
                 raise WorkspaceToolError("Cannot verify the native sandbox. Command blocked.") from exc
@@ -47,11 +73,11 @@ class LocalActions:
         work, sandbox, tools = self.work, self.sandbox, self.copy
         assert work and sandbox and tools
         if name != "bash":
-            await asyncio.to_thread(work.prepare, dependencies=False)
+            await _blocking(work.prepare, dependencies=False)
             # This writes only the isolated copy. Freeze the exact diff before asking.
             staged = await tools.prepare(name, arguments)
             result = await staged.execute()
-            patch = await asyncio.to_thread(work.changes)
+            patch = await _blocking(work.changes)
             if patch.empty and staged.approval:
                 raise WorkspaceToolError("This target cannot be published from the working copy.")
 
@@ -61,28 +87,34 @@ class LocalActions:
 
             return PreparedTool(patch.preview, publish, auto_eligible=not patch.needs_approval)
 
+        try:
+            request = _LocalBash.model_validate(arguments)
+        except ValidationError as error:
+            raise WorkspaceToolError("Invalid Local Bash arguments. Use a boolean for network.") from error
+
         async def run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit=False):
-            command, directory, options = sandbox.launch(argv, cwd)
+            command, directory, options = sandbox.launch(argv, cwd, network=request.network)
             return await _run(command, directory, timeout, stop_on_limit=stop_on_limit, sandbox_env=options["env"])
 
         # Validate the user's working directory before the approval, then revalidate
         # the corresponding directory inside the private copy at launch.
-        original = await self.tools.prepare(name, arguments)
+        original = self.tools._prepare_bash(request, runner=run)
         preview = (original.approval or "").replace("Host Bash", "Sandboxed Bash", 1)
+        if request.network:
+            preview = "Allow network access for this command and its children only?\n" + preview
 
         async def execute():
-            await asyncio.to_thread(work.prepare)
-            tools._run_process = run
-            result = await (await tools.prepare(name, arguments)).execute()
+            await _blocking(work.prepare)
+            result = await tools._prepare_bash(request, runner=run).execute()
             if isinstance(result, CommandResult) and not result.timed_out and result.exit_code == 0:
-                patch = await asyncio.to_thread(work.changes)
+                patch = await _blocking(work.changes)
                 if not patch.empty:
                     if patch.needs_approval and not await self.review(patch.preview):
                         raise WorkspaceToolError("The user declined the changes. No files were applied.")
                     patch.apply()
             return result
 
-        return PreparedTool(preview, execute, auto_eligible=True)
+        return PreparedTool(preview, _one_use(execute), auto_eligible=not request.network)
 
     async def end_task(self):
         if self.copy:

@@ -69,6 +69,13 @@ class _Bash(_Arguments):
     timeout_seconds: int = Field(default=60, ge=1, le=120)
 
 
+class _LocalBash(_Bash):
+    network: bool = Field(
+        default=False,
+        description="Request internet access for this command only, including dependency downloads. Requires approval.",
+    )
+
+
 _WORKSPACE_TOOLS = {
     "command_output": (_LogPage, "Read another page of a truncated Bash log.", "_prepare_log"),
     "read": (_Read, "Read numbered lines from a UTF-8 file.", "_prepare_read"),
@@ -80,12 +87,15 @@ _WORKSPACE_TOOLS = {
 }
 
 
-def workspace_tool_definitions() -> list[ToolDefinition]:
+def workspace_tool_definitions(*, local: bool = False) -> list[ToolDefinition]:
     """Describe the tool catalog without accessing a workspace."""
     from .feedback.providers.runtime import RUNTIME_TOOLS
 
     definitions = []
     for name, (schema, description, *_) in {**_WORKSPACE_TOOLS, **RUNTIME_TOOLS}.items():
+        if local and name == "bash":
+            schema = _LocalBash
+            description = "Run a command inside the Local sandbox. Network access is disabled by default."
         parameters = schema.model_json_schema()
         parameters.pop("title", None)
         for field in parameters["properties"].values():
@@ -187,7 +197,7 @@ class WorkspaceTools:
 
     @property
     def definitions(self) -> list[ToolDefinition]:
-        return workspace_tool_definitions()
+        return workspace_tool_definitions(local=True)
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> PreparedTool:
         from .feedback.providers.runtime import RUNTIME_TOOLS
@@ -341,13 +351,13 @@ class WorkspaceTools:
             return log[args.offset:end] + (f"\nNext offset={end}" if end < len(log) else "")
         return PreparedTool(None, read)
 
-    def _prepare_bash(self, args: _Bash) -> PreparedTool:
+    def _prepare_bash(self, args: _Bash, *, runner: _ProcessRunner | None = None) -> PreparedTool:
         if not args.command.strip() or "\x00" in args.command:
             raise WorkspaceToolError("A nonempty Bash command without NUL characters is required.")
         cwd = self._relative_path(args.cwd, allow_root=True)
         with self._directory(cwd) as directory:
             approved_directory = os.fstat(directory)
-        executable = _host_executable("bash")
+        executable = "/bin/bash" if runner else _host_executable("bash")
         absolute_cwd = self.root / cwd
         preview = f"Host Bash in {absolute_cwd}\n\n{args.command}"
 
@@ -355,7 +365,7 @@ class WorkspaceTools:
             with self._directory(cwd) as directory:
                 if not os.path.samestat(approved_directory, os.fstat(directory)):
                     raise WorkspaceToolError("The working directory changed while awaiting approval.")
-            output = await self._run_process(
+            output = await (runner or self._run_process)(
                 [executable, "--noprofile", "--norc", "-c", args.command],
                 absolute_cwd,
                 args.timeout_seconds,
