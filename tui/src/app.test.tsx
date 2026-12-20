@@ -680,7 +680,7 @@ test("timed stages update the same transcript rows and preserve summaries and ap
       emit({ type: "message", role: "user", text: "Update README.md" })
       emit({ type: "stage_started", stage_id: "think-1", kind: "model" })
     })
-    await terminal.waitForFrame((frame) => frame.includes("Thinking · 0ms …"))
+    await terminal.waitForFrame((frame) => frame.includes("› Thinking · 0ms …"))
     await act(async () => { await Bun.sleep(125) })
     await terminal.waitForFrame((frame) => /Thinking · [1-9]\d*ms …/u.test(frame))
 
@@ -690,7 +690,7 @@ test("timed stages update the same transcript rows and preserve summaries and ap
       emit({ type: "approval_required", approval_id: "a1", name: "edit", details: "README.md diff" })
     })
     const reviewing = await terminal.waitForFrame((frame) => frame.includes("Review edit"))
-    expect(reviewing).toContain("Waiting for approval ·")
+    expect(reviewing).toContain("! Waiting for approval ·")
     expect(reviewing).toContain("README.md diff")
 
     act(() => {
@@ -705,12 +705,35 @@ test("timed stages update the same transcript rows and preserve summaries and ap
       emit({ type: "status", phase: "idle" })
     })
     const summary = await terminal.waitForFrame((frame) => frame.includes("Updated README.md."))
-    expect(summary).toContain("Thinking · 1.2s")
-    expect(summary).toContain("Waiting for approval · 4.6s · Approved")
-    expect(summary).toContain("Running edit · 100ms")
+    expect(summary).toContain("◈ Cipher")
+    expect(summary).toContain("✓ Thinking · 1.2s")
+    expect(summary).toContain("✓ Waiting for approval · 4.6s · Approved")
+    expect(summary).toContain("✓ Running edit · 100ms")
     expect(summary).toContain("Thinking · 900ms")
     expect(summary.match(/Thinking ·/gu)).toHaveLength(2)
     expect(summary).not.toContain("Raw tool output")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("unsuccessful stages have distinct symbols and text even without color", async () => {
+  const { terminal, emit, disconnect } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "tool" })
+      emit({ type: "stage_started", kind: "tool", stage_id: "1", name: "read" })
+      emit({ type: "stage_finished", stage_id: "1", duration_ms: 30, outcome: "failed" })
+      emit({ type: "stage_started", kind: "approval", stage_id: "2", name: "edit" })
+      emit({ type: "stage_finished", stage_id: "2", duration_ms: 300, outcome: "denied" })
+      emit({ type: "stage_started", kind: "tool", stage_id: "3", name: "bash" })
+      disconnect("offline")
+    })
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Disconnected"))
+    expect(frame).toContain("× Running read · 30ms · Failed")
+    expect(frame).toContain("! Waiting for approval · 300ms · Denied")
+    expect(frame).toMatch(/– Running bash · .* · Interrupted/)
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

@@ -6,7 +6,7 @@ import { ActivityHistory } from "./activity"
 import { contextDetails } from "./context"
 import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type Verification, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageStarted, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
@@ -26,6 +26,7 @@ type StageFinish = Pick<Extract<WorkerEvent, { type: "stage_finished" }>, "durat
 type StageEntry = {
   type: "stage"
   id: string
+  kind: StageStarted["kind"]
   label: string
   startedAt: number
   finished?: StageFinish
@@ -214,7 +215,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
             setVerification(null)
             addEntry("You", event.text, colors.accent)
           }
-          else addEntry("Agent", event.text, colors.text)
+          else addEntry("◈ Cipher", event.text, colors.thinking)
           break
         case "status":
           setStatus(event.phase)
@@ -241,7 +242,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           const label = event.kind === "model"
             ? "Thinking"
             : event.kind === "approval" ? "Waiting for approval" : `Running ${event.name ?? "tool"}`
-          setEntries((current) => [...current, { type: "stage", id: event.stage_id, label, startedAt }])
+          setEntries((current) => [...current, { type: "stage", id: event.stage_id, kind: event.kind, label, startedAt }])
           break
         }
         case "stage_finished": {
@@ -623,7 +624,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           minWidth={0}
           flexGrow={1}
           flexShrink={1}
-          paddingX={1}
+          paddingX={dashboard ? 2 : 1}
           focused={transcriptFocused}
           stickyScroll
           stickyStart="bottom"
@@ -633,7 +634,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
             <StageLine key={`stage:${entry.id}`} stage={entry} />
           ) : (
             <box key={index} flexDirection="column" marginBottom={1}>
-              <text fg={entry.color}>{visibleText(entry.label)}</text>
+              <text fg={entry.color}><b>{visibleText(entry.label)}</b></text>
               {entry.text && <text fg={colors.text} wrapMode="word">{visibleText(entry.text)}</text>}
             </box>
           ))}
@@ -735,12 +736,15 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   )
 }
 
-const outcomeLabels: Record<StageFinish["outcome"], string> = {
-  completed: "",
-  approved: " · Approved",
-  denied: " · Denied",
-  failed: " · Failed",
-  interrupted: " · Interrupted",
+const stageStyles: Record<StageEntry["kind"] | StageFinish["outcome"], [string, string, string]> = {
+  model: ["›", colors.thinking, " …"],
+  tool: ["›", colors.running, " …"],
+  approval: ["!", colors.attention, " …"],
+  completed: ["✓", colors.success, ""],
+  approved: ["✓", colors.success, " · Approved"],
+  denied: ["!", colors.attention, " · Denied"],
+  failed: ["×", colors.error, " · Failed"],
+  interrupted: ["–", colors.muted, " · Interrupted"],
 }
 
 function StageLine({ stage }: { stage: StageEntry }) {
@@ -753,7 +757,10 @@ function StageLine({ stage }: { stage: StageEntry }) {
 
   const elapsed = stage.finished?.duration_ms ?? Math.floor(now - stage.startedAt)
   const duration = elapsed < 1000 ? `${elapsed}ms` : `${(elapsed / 1000).toFixed(1)}s`
-  const suffix = stage.finished ? outcomeLabels[stage.finished.outcome] : " …"
-  const color = stage.finished?.outcome === "failed" ? colors.error : stage.finished ? colors.muted : colors.accent
-  return <text fg={color} truncate>{visibleText(stage.label)} · {duration}{suffix}</text>
+  const [symbol, color, suffix] = stageStyles[stage.finished?.outcome ?? stage.kind]
+  return (
+    <text fg={color} truncate>
+      {symbol} <span fg={stage.finished ? colors.muted : color}>{visibleText(stage.label)} · {duration}</span>{suffix}
+    </text>
+  )
 }
