@@ -182,6 +182,7 @@ class AgentSession:
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
         self._allow_all = False
         self._approve_all = False
+        self._approval_revision = 0
         self._in_turn = False
         self._closed = False
         self._command: str | None = None
@@ -517,12 +518,21 @@ class AgentSession:
         if self._closed or self._steering or self._approval:
             return False
         request = await resolve()
+        local = self._in_turn and self.verification is not None and self.verification.isolated
+        if local and self._approve_all:
+            self.verification.guard_launch = self._grant_guard()
+            return True
+        if (self._in_turn and self._sandbox_activity is not None
+                and getattr(self._tools, "automatic_ready", False) is True):
+            return True
         if self.trust.trusted(request):
             return True
         self._trust_requested = False
         self._verification_prompt = True
         try:
-            decision = await self._request_approval("verification", request.preview, tool_call_id=uuid4().hex)
+            decision = await self._request_approval(
+                "verification", request.preview, tool_call_id=uuid4().hex, allow_all=local,
+            )
             if decision != "approved" or self._closed or self._steering:
                 return False
             if request != await resolve():
@@ -530,6 +540,8 @@ class AgentSession:
                 return False
             if self._trust_requested:
                 self.trust.grant(request)
+            elif local and self._approve_all:
+                self.verification.guard_launch = self._grant_guard()
             return True
         finally:
             self._verification_prompt = False
@@ -537,8 +549,19 @@ class AgentSession:
 
     def _set_approval_state(self, active: bool) -> None:
         if self._approve_all != active:
+            self._approval_revision += 1
             self._approve_all = active
             self._send({"type": "approval_state", "active": active})
+
+    def _grant_guard(self) -> Callable[[], None]:
+        revision = self._approval_revision
+
+        def check():
+            if (not self._in_turn or self._closed or self._steering or not self._approve_all
+                    or self._approval_revision != revision):
+                raise PermissionError("The task approval is no longer active.")
+
+        return check
 
     def _accept_approval(self, message: dict[str, Any]) -> None:
         approved = message.get("approved")
@@ -632,6 +655,10 @@ class AgentSession:
         finally:
             self._in_turn = False
             self._set_approval_state(False)
+            if self.verification:
+                if self.feedback:
+                    await self.feedback.cancel()
+                await self.verification.end_task()
             if self._local:
                 await self._local.end_task()
             if self._project and not self._closed:
