@@ -1,0 +1,119 @@
+import type { ActivityHistory } from "./activity"
+import { colors } from "./display"
+import type { ContextUsage } from "./protocol"
+
+interface MetricsProps {
+  width: number
+  elapsedMs: number
+  history: ReturnType<ActivityHistory["snapshot"]>
+  context: ContextUsage | null
+  running: number
+}
+
+const digits = ["75557", "26227", "71747", "71717", "55711", "74717", "74757", "71111", "75757", "75717"]
+const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format
+const tokens = new Intl.NumberFormat("en-US").format
+
+// Each octal digit encodes three pixels. Pair two rows in one terminal cell.
+function clock(value: string) {
+  return [0, 2, 4].map((row) => [...value].map((ch) => {
+    if (ch === ":") return row === 0 ? "▄" : row === 4 ? "▀" : " "
+    const mask = digits[Number(ch)]
+    const top = Number(mask[row])
+    const bottom = Number(mask[row + 1] ?? 0)
+    return [4, 2, 1].map((bit) => " ▄▀█"[(top & bit ? 2 : 0) + (bottom & bit ? 1 : 0)]).join("")
+  }).join(" ")).join("\n")
+}
+
+function graph(values: (number | null)[], width: number, ceiling: number) {
+  const columns = Math.min(width, values.length)
+  const rows = Array(3).fill(" ".repeat(width - columns))
+  for (let i = 0; i < columns; i++) {
+    // Group neighboring samples by peak to preserve short bursts when shrinking.
+    const start = Math.floor(i * values.length / columns)
+    const end = Math.floor((i + 1) * values.length / columns)
+    const peak = Math.max(-1, ...values.slice(start, end).filter((v) => v !== null))
+    const height = peak > 0 ? Math.max(1, Math.round(24 * peak / ceiling)) : 0
+    for (let row = 0; row < 3; row++) {
+      const level = Math.max(0, Math.min(8, height - (2 - row) * 8))
+      rows[row] += row === 2 && peak === 0 ? "─" : " ▁▂▃▄▅▆▇█"[level]
+    }
+  }
+  return rows.join("\n")
+}
+
+interface Metric {
+  width: number
+  color: string
+  title: string
+  value: string
+  chart: string
+  label: string
+  detail?: string
+  detailColor?: string
+}
+
+function Column({ width, color, title, value, chart, label, detail, detailColor }: Metric) {
+  return (
+    <box width={width} flexDirection="column">
+      <box height={1} flexDirection="row" justifyContent="space-between">
+        <text fg={color}><b>{title}</b></text>
+        <text fg={colors.text}><b>{value}</b></text>
+      </box>
+      <text height={3} fg={color} wrapMode="none">{chart}</text>
+      <box height={1} flexDirection="row" justifyContent="space-between">
+        <text fg={colors.text} truncate>{label}</text>
+        {detail && label.length + detail.length < width && <text fg={detailColor ?? colors.muted}>{detail}</text>}
+      </box>
+    </box>
+  )
+}
+
+function Divider() {
+  return <text width={1} fg={colors.edge}>{"│\n│\n│\n│\n│"}</text>
+}
+
+export function SessionMetrics({ width, elapsedMs, history, context, running }: MetricsProps) {
+  const wide = width >= 120
+  const clockWidth = wide ? 29 : 27
+  const available = width - 4 - clockWidth - (wide ? 9 : 6)
+  const contextWidth = Math.ceil(available / (wide ? 3 : 2))
+  const agentWidth = wide ? contextWidth : available - contextWidth
+  const toolWidth = available - contextWidth - agentWidth
+
+  const seconds = Math.max(0, Math.floor(elapsedMs / 1000))
+  const days = seconds >= 360000 ? Math.floor(seconds / 86400) : 0
+  const time = [Math.floor(seconds / 3600) - days * 24, Math.floor(seconds / 60) % 60, seconds % 60]
+    .map((n) => String(n).padStart(2, "0")).join(":")
+  const started = new Date(Date.now() - elapsedMs).toTimeString().slice(0, 8)
+  const calls = history.tools.reduce<number>((sum, n) => sum + (n ?? 0), 0)
+  const total = tokens(calls).length <= 10 ? tokens(calls) : compact(calls)
+  const estimate = context?.estimated ? "~" : ""
+  const usage = context?.input_limit ? Math.floor(context.used * 1000 / context.input_limit) / 10 : null
+  const percent = usage === null ? "—" : estimate + (usage > 999 ? ">999" : usage) + "%"
+  const counts = (format: typeof tokens) => context
+    ? estimate + format(context.used) + " / " + (context.input_limit ? format(context.input_limit) : "?")
+    : "—"
+  const label = counts(tokens)
+  const samples = history.context.length
+
+  return (
+    <box width={width} height={5} flexShrink={0} backgroundColor={colors.background} flexDirection="row" paddingX={2} gap={1}>
+      <Column width={clockWidth} title="◷ SESSION" color={colors.accent}
+        value={days ? days + "d " + time : time} chart={clock(time)}
+        label={wide ? "Started " + started : "Tool calls · 60s"} detail={wide ? undefined : total} detailColor={colors.attention} />
+      <Divider />
+      <Column width={contextWidth} title="◐ CONTEXT" color={colors.thinking} value={percent}
+        chart={graph(history.context, contextWidth, 100)} label={label.length <= contextWidth ? label : counts(compact)}
+        detail={wide ? samples + (samples === 1 ? " sample" : " samples") : "input"} />
+      <Divider />
+      <Column width={agentWidth} title="◆ SUBAGENTS" color={colors.success} value={running + " active"}
+        chart={graph(history.agents, agentWidth, 8)} label={"Peak " + Math.max(0, ...history.agents)} detail="Last 60s" />
+      {wide && <>
+        <Divider />
+        <Column width={toolWidth} title="▥ TOOL CALLS" color={colors.attention} value={total}
+          chart={graph(history.tools, toolWidth, Math.max(1, ...history.tools))} label="Main agent" detail="Last 60s" />
+      </>}
+    </box>
+  )
+}
