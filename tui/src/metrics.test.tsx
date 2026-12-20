@@ -121,11 +121,11 @@ test("partial caps stay joined to the bar below when the peak is uneven", async 
   }
 })
 
-test("a quiet interval sits below even the smallest tool burst", async () => {
+test("quiet intervals leave a clean gap between bars even with extra font line spacing", async () => {
   const terminal = await renderMetrics({ history: { ...history, tools: [32, 0, 1] } })
   try {
     const bottom = terminal.captureCharFrame().split("\n")[3].trimEnd()
-    expect(bottom.slice(-3)).toBe("█▁▂")
+    expect(bottom.slice(-3)).toBe("█ ▂")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

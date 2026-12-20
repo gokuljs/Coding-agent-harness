@@ -40,8 +40,9 @@ function graph(values: (number | null)[], width: number, ceiling: number) {
     const start = Math.floor(i * values.length / columns)
     const end = Math.floor((i + 1) * values.length / columns)
     const peak = Math.max(-1, ...values.slice(start, end).filter((v) => v !== null))
-    // Reserve the lowest eighth for an observed zero. Missing data stays blank.
-    const height = peak > 0 ? Math.max(2, Math.round(24 * peak / ceiling)) : peak === 0 ? 1 : 0
+    // A font's lower block can float above the bottom of a painted terminal cell.
+    // Leave quiet intervals blank so there is no broken baseline between bursts.
+    const height = peak > 0 ? Math.max(2, Math.round(24 * peak / ceiling)) : 0
     for (let row = 0; row < 3; row++) {
       const level = Math.max(0, Math.min(8, height - (2 - row) * 8))
       rows[row].push(level)
@@ -55,7 +56,6 @@ function barLine(levels: number[], color: string, bottom: boolean) {
   return levels.map((level, i) => {
     const glyph = " ▁▂▃▄▅▆▇█"[level]
     if (!level) return " "
-    if (bottom && level === 1) return <span key={i} fg={colors.edge}>{glyph}</span>
     if (bottom && level < 8) return glyph
 
     // The font may leave space between rows. Paint stacked cells edge to
