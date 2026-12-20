@@ -12,11 +12,11 @@ When a review opens, use the arrow keys and Enter or click a choice. Focus start
 
 The header shows **Approve all active** after the worker confirms the grant. Enter `/approvals off` to restore prompts. The grant covers retries, verification, specialists and later prompts in this folder, including queued prompts. It ends when revoked or when Cipher exits.
 
-For example, approve the creation of `auth.py` with **Approve all**. Cipher can add tests, run them, repair a failure and verify again. If a formatter would change lines you edited, you get a separate diff to review. Denying the formatter leaves the previous successful changes in place.
+For example, approve the creation of `auth.py` with **Approve all**. Cipher can add tests, run them, repair a failure and verify again. If a formatter would change lines you edited, you get a separate diff to review. Denying the final diff leaves the checkout unchanged.
 
 ### What reaches the checkout
 
-Cipher stages edits and shell commands on a private working copy. After each successful action, it checks the changes against the checkout. It asks about deletions, overlapping edits and changes it cannot classify safely. If a file changes during review, Cipher rejects the stale change. Failed commands and cancelled actions do not publish their unfinished work.
+Cipher stages edits and shell commands on a private working copy. Solo work and combined specialist changes go through final verification before publication. If verification is blocked or fails, the checkout stays unchanged. Use `/apply` to inspect and explicitly accept the latest unverified patch before exiting. A newer unverified patch replaces the previous one. It asks about deletions, overlapping edits and changes it cannot classify safely. If a file changes during review, Cipher rejects the stale change. Failed commands and cancelled actions do not publish their unfinished work.
 
 Checks, servers and interactive terminals use disposable copies. They do not publish changes. Use the edit tools or a sandboxed shell command for a fix you want to keep. Installed `node_modules` and `.venv` packages can carry over within a task. Generated directories and package installs stay outside the checkout. Source copies have a 48 MiB limit and a 50,000 entry limit.
 

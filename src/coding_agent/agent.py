@@ -51,6 +51,7 @@ from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.memory.extraction import redact
 from coding_agent.local_actions import LocalActions
 from coding_agent.local_services import LocalServices
+from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.tools import CommandResult, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
@@ -178,6 +179,9 @@ class AgentSession:
         self._sandbox_activity = sandbox_activity
         self._turn_id = 0
         self._review_patch = review_patch
+        self._workspace: PromptWorkspace | None = None
+        self._pending_patch: PendingPatch | None = None
+        self._specialist = False
         self._reviewing_patch = False
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
@@ -258,8 +262,8 @@ class AgentSession:
             self._accept_approval(message)
             return
         if kind == "apply_patch":
-            if self._review_patch is None:
-                self._error("Patch review is available in MicroVM mode.")
+            if self._review_patch is None and not self._pending_patch:
+                self._error("There is no pending patch to review.")
             elif self._task is not None:
                 self._error("Wait for the current run to finish before reviewing a patch.")
             else:
@@ -509,6 +513,9 @@ class AgentSession:
     async def close(self) -> None:
         self._record("session_close", {})
         self._closed = True
+        if self._pending_patch:
+            self._pending_patch.close()
+            self._pending_patch = None
         self._set_approval_state(False)
         self._prompts.clear()
         self._steering.clear()
@@ -634,11 +641,9 @@ class AgentSession:
                 self._notify_if_idle()
 
     async def _run_patch_review(self) -> None:
-        if self._review_patch is None:
-            return
         self._status("tool")
         try:
-            patch = await self._review_patch()
+            patch = self._pending_patch if self._pending_patch else await self._review_patch()
             if patch is None:
                 self._message("assistant", "There are no sandbox changes to apply.")
                 return
@@ -650,7 +655,12 @@ class AgentSession:
         except (ValueError, RuntimeError, OSError) as error:
             self._error(f"Patch could not be applied: {error}")
             return
-        self._message("assistant", "Sandbox patch applied locally.")
+        if self._pending_patch:
+            self._pending_patch.close()
+            self._pending_patch = None
+            self._message("assistant", "Applied the reviewed Local patch. Verification remains incomplete.")
+        else:
+            self._message("assistant", "Sandbox patch applied locally.")
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
@@ -683,7 +693,12 @@ class AgentSession:
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
             self._in_turn = False
-            await self._end_task()
+            try:
+                await self._end_task()
+            finally:
+                if self._workspace:
+                    await self._workspace.exit(self)
+                    self._workspace = None
             if self._project and not self._closed:
                 if self.feedback and outcome == "completed":
                     self._project.memory.propose_lessons(self.feedback.state.history)
@@ -865,9 +880,19 @@ class AgentSession:
                             continue
                         if verdict.action != "pass":
                             text = f"Unverified · {verdict.detail}"
+                            if self._workspace:
+                                text += await self._workspace.publish(self, verdict.detail)
                             self._history[-1] = ModelResponse(parts=[TextPart(text)])
                             self._message("assistant", text)
                             return "failed", "VerificationIncomplete"
+                    if self._workspace:
+                        try:
+                            await self._workspace.publish(self)
+                        except (ValueError, RuntimeError, OSError) as error:
+                            message = f"Could not publish the checked changes. {error}"
+                            self._history[-1] = ModelResponse(parts=[TextPart(message)])
+                            self._message("assistant", message)
+                            return "failed", "PublicationFailed"
                     self._trace(lambda t: self._share_turn(t, prompt, text))
                     if verdict:
                         text = f"{text}\n\nVerification · {verdict.detail}"
@@ -898,6 +923,8 @@ class AgentSession:
                 self._record("verification_stop", {})
                 attempts = self.feedback.repair_attempts if self.feedback else 0
                 detail = feedback_summary(self.feedback) if self.feedback else ""
+                if self._workspace:
+                    detail += await self._workspace.publish(self, "Repair attempts exhausted.")
                 self._message("assistant", f"Unverified after {attempts} repair attempts.\n{detail}")
                 return "failed", "VerificationIncomplete"
 
@@ -1035,6 +1062,19 @@ class AgentSession:
 
         try:
             arguments = self._arguments(call)
+            if self._local and self.verification and not self._specialist:
+                if name in {"write", "edit", "bash", "delegate"} and not self._workspace:
+                    work = PromptWorkspace(self)
+                    try:
+                        await work.enter(self)
+                    except BaseException:
+                        await work.exit(self)
+                        raise
+                    self._workspace = work
+                if self._workspace and isinstance(arguments.get("path"), str):
+                    path = Path(arguments["path"])
+                    if path.is_relative_to(self._workspace.work.root):
+                        arguments = {**arguments, "path": str(path.relative_to(self._workspace.work.root))}
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
                 if self.verification and name == LANGUAGE_TOOL.name:

@@ -1,0 +1,96 @@
+"""Hold one Local prompt's writes until its combined verification has finished."""
+
+import os
+from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+from .feedback.providers.review import ReviewProvider
+from .feedback.session import VerificationSession
+from .local_actions import LocalActions, _blocking
+from .microvm_patch import PatchConflict
+from .task_workspace import TaskChanges, TaskWorkspace
+from .tools import WorkspaceTools
+
+if TYPE_CHECKING:
+    from .agent import AgentSession
+
+
+@dataclass
+class PendingPatch:
+    workspace: TaskWorkspace
+    changes: TaskChanges
+    reason: str
+
+    @property
+    def preview(self):
+        return f"Unverified changes · {self.reason}\n\n{self.changes.preview}"
+
+    async def apply(self):
+        self.changes.apply()
+
+    def close(self):
+        self.workspace.close()
+
+
+class PromptWorkspace:
+    """Bind actions, checks and services to the same private source tree."""
+
+    def __init__(self, session: "AgentSession"):
+        self.local = session._local
+        self.verification = session.verification
+        self.providers = session.feedback.providers
+        self.work = TaskWorkspace(self.local.tools.root)
+        self.retained = False
+
+    async def enter(self, session: "AgentSession"):
+        if not os.path.samestat(self.local.dependencies.identity, self.work.root.stat()):
+            raise PatchConflict("The selected folder was replaced. Start a new session.")
+        await _blocking(self.work.prepare)
+        local = LocalActions(WorkspaceTools(self.work.path), session._review_changes, private=True)
+        session._local = local
+        session._services.root = self.work.path
+        session._services.dependencies = local.dependencies
+        engine = session.feedback
+        engine.root = self.work.path
+        engine.providers = [provider for provider in self.providers
+                            if provider is not self.verification.provider and not isinstance(provider, ReviewProvider)]
+        session.verification = VerificationSession(engine, session.approve_verification,
+                                                   dependencies=local.dependencies)
+        session.verification.workspace = self.work.root
+        if any(isinstance(provider, ReviewProvider) for provider in self.providers):
+            engine.providers.append(ReviewProvider(engine.root))
+
+    async def exit(self, session: "AgentSession"):
+        try:
+            if session._local is not self.local:
+                await session.verification.close()
+                await session._local.tools.runtime.close()
+                await self.local.end_task()
+        finally:
+            session.verification = self.verification
+            session.feedback.root = self.work.root
+            session.feedback.providers = self.providers
+            session._local = self.local
+            session._services.root = self.work.root
+            session._services.dependencies = self.local.dependencies
+            if not self.retained:
+                self.work.close()
+
+    async def publish(self, session: "AgentSession", reason: str = "") -> str:
+        patch = await _blocking(self.work.changes)
+        if patch.empty:
+            return ""
+        if session._steering or session._closed:
+            raise PatchConflict("Stopped before publication.")
+        if reason:
+            if session._pending_patch:
+                session._pending_patch.close()
+            session._pending_patch = PendingPatch(self.work, patch, reason)
+            self.retained = True
+            return "\nNo checkout changes. Use /apply to review the unverified patch."
+        if patch.needs_approval and not await session._review_changes(patch.preview):
+            raise PatchConflict("Publication declined. No changes were applied.")
+        # The patch owns the exact bytes that were checked. Do not re-read
+        # the private tree after approval or silently rebase onto user edits.
+        patch.apply()
+        return ""
