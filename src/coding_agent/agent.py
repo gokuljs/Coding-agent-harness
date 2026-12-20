@@ -176,6 +176,9 @@ class AgentSession:
         self._steering: deque[str] = deque()
         self._task: asyncio.Task[None] | None = None
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
+        self._allow_all = False
+        self._approve_all = False
+        self._in_turn = False
         self._closed = False
         self._command: str | None = None
         self._notify_pending = False
@@ -211,6 +214,12 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "approvals_off":
+            if self._approve_all:
+                self._set_approval_state(False)
+            else:
+                self._send({"type": "warning", "message": "Approve all is already off."})
+            return
         if message.get("type") == "cancel_verification":
             if not self.feedback or not await self.feedback.cancel():
                 self._send({"type": "warning", "message": "No verification checks are running."})
@@ -510,6 +519,11 @@ class AgentSession:
             self._verification_prompt = False
             self._trust_requested = False
 
+    def _set_approval_state(self, active: bool) -> None:
+        if self._approve_all != active:
+            self._approve_all = active
+            self._send({"type": "approval_state", "active": active})
+
     def _accept_approval(self, message: dict[str, Any]) -> None:
         approved = message.get("approved")
         if not isinstance(approved, bool):
@@ -522,6 +536,12 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
+        if "all" in message:
+            if (message["all"] is not True or not approved or not self._allow_all
+                    or message.get("trust") or message.get("cancelled")):
+                self._error("Approve all is unavailable for this decision.")
+                return
+            self._set_approval_state(True)
         if self._verification_prompt and approved:
             self._trust_requested = message.get("trust") is True
         if self._command and message.get("cancelled") is True:
@@ -574,6 +594,7 @@ class AgentSession:
         self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._project or self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
+        self._in_turn = True
         try:
             self._message("user", prompt)
             try:
@@ -593,6 +614,8 @@ class AgentSession:
                     self._steering.clear()
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
+            self._in_turn = False
+            self._set_approval_state(False)
             if self._project and not self._closed:
                 if self.feedback and outcome == "completed":
                     self._project.memory.propose_lessons(self.feedback.state.history)
@@ -927,8 +950,13 @@ class AgentSession:
             self._record("tool_prepared", {"approval": approval}, tool_call_id=call_id)
             if self._steering:
                 return self._result(call, _STEERED, "interrupted")
-            if approval is not None:
-                decision = await self._request_approval(name, approval, tool_call_id=call_id)
+            eligible = self._in_turn and getattr(prepared, "auto_eligible", False) is True
+            remote = self._sandbox_activity is not None
+            automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._approve_all)
+            if approval is not None and not automatic:
+                decision = await self._request_approval(
+                    name, approval, tool_call_id=call_id, allow_all=eligible and not remote,
+                )
                 if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
                 if decision == "expired":
@@ -943,6 +971,8 @@ class AgentSession:
             monitor, before = await self._before_tool(name, arguments)
             if len(self._steering) > queued:
                 return self._result(call, _STEERED, "interrupted")
+            if automatic and not remote and not self._approve_all:
+                return self._result(call, "Approval was revoked before launch. Request this action again.", "interrupted")
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)
@@ -975,15 +1005,19 @@ class AgentSession:
             return self._result(call, str(result), outcome)
         return self._finish_tool(call, result)
 
-    async def _request_approval(self, name: str, details: str, *, tool_call_id: str) -> ApprovalDecision:
+    async def _request_approval(
+        self, name: str, details: str, *, tool_call_id: str, allow_all: bool = False,
+    ) -> ApprovalDecision:
         approval_id = uuid4().hex
         decision = asyncio.get_running_loop().create_future()
         self._approval = approval_id, decision
+        self._allow_all = allow_all and self._in_turn and self._sandbox_activity is None
         try:
             with self._stage("approval", name) as stage:
                 self._status("approval")
                 self._emit(
-                    {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
+                    {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details,
+                     **({"allow_all": True} if self._allow_all else {})}
                 )
                 try:
                     async with asyncio.timeout(self._approval_timeout):
@@ -1003,6 +1037,7 @@ class AgentSession:
                 return resolved
         finally:
             self._approval = None
+            self._allow_all = False
             if not self._closed:
                 self._emit({"type": "approval_resolved", "approval_id": approval_id})
 
