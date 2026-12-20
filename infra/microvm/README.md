@@ -17,6 +17,8 @@ Set `CIPHER_MICROVM_REGION`, `CIPHER_MICROVM_IMAGE_ARN`, and `CIPHER_MICROVM_IMA
 
 ## Isolated guest commands
 
+Pin `CIPHER_MICROVM_IMAGE_ARN` and its numeric `CIPHER_MICROVM_IMAGE_VERSION` in the launching shell or use the approved profiles below. A single image configured only in a project `.env` still requires individual approvals and receives no personal registry settings.
+
 For a freshly built, reviewed runner, set `enable_runner_namespaces = true` in your Terraform inputs and pin the resulting image versions on the host. This opt-in applies to all configured profiles. The [AWS provider](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambdamicrovms_image) offers only the `ALL` additional OS capabilities option. It gives the trusted runner broad privileges inside the guest, so a compromised runner could control the guest. The default is off. Keep project code and credentials out of the image build.
 
 The runner creates a loopback-only network for tasks. Each command receives a private process namespace and runs under the unprivileged `cipher` account with a restricted filesystem and privilege escalation disabled. Startup checks these boundaries before enabling commands. The guest kernel must support Linux namespaces and Landlock ABI 3 or higher. If verification fails, check the deployment option, image version and kernel support. Cipher disables automatic execution and will not run commands outside this boundary.
