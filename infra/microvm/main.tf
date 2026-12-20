@@ -90,9 +90,10 @@ resource "aws_iam_role_policy" "build" {
 }
 
 resource "aws_lambdamicrovms_image" "cipher" {
-  name           = var.image_name
-  base_image_arn = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:aws:microvm-image:al2023-1"
-  build_role_arn = aws_iam_role.build.arn
+  name                       = var.image_name
+  base_image_arn             = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:aws:microvm-image:al2023-1"
+  build_role_arn             = aws_iam_role.build.arn
+  additional_os_capabilities = var.enable_runner_namespaces ? ["ALL"] : null
 
   code_artifact {
     uri = "s3://${aws_s3_bucket.artifacts.bucket}/${aws_s3_object.runner.key}"
@@ -153,10 +154,11 @@ resource "aws_s3_object" "profile" {
 }
 
 resource "aws_lambdamicrovms_image" "profile" {
-  for_each       = var.profile_artifacts
-  name           = local.profile_names[each.key]
-  base_image_arn = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:aws:microvm-image:al2023-1"
-  build_role_arn = aws_iam_role.build.arn
+  for_each                   = var.profile_artifacts
+  name                       = local.profile_names[each.key]
+  base_image_arn             = "arn:${data.aws_partition.current.partition}:lambda:${var.aws_region}:aws:microvm-image:al2023-1"
+  build_role_arn             = aws_iam_role.build.arn
+  additional_os_capabilities = var.enable_runner_namespaces ? ["ALL"] : null
 
   code_artifact {
     uri = "s3://${aws_s3_bucket.artifacts.id}/${aws_s3_object.profile[each.key].key}"
