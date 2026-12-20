@@ -40,7 +40,6 @@ MAX_FILES = 50_000
 MAX_CALLS = 512
 MAX_CHANGES = 512
 CALL_ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}\Z")
-PROTECTED_NAMES = {".git", ".env"}
 GENERATED_NAMES = {
     "node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache",
     "target", "test-results", "playwright-report",
@@ -168,9 +167,9 @@ def _snapshot(root: Path, included: set[str]) -> dict[str, WorkspaceFile]:
         nonlocal size
         with os.scandir(fd) as entries:
             for entry in entries:
-                if entry.name.lower() in PROTECTED_NAMES:
-                    continue
                 path = parent / entry.name
+                if not exportable(path.parts):
+                    continue
                 name = str(path)
                 hidden = generated or entry.name in GENERATED_NAMES
                 if hidden and name not in included:

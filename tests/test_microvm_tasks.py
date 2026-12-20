@@ -100,6 +100,16 @@ class GuestTests(unittest.TestCase):
             with self.subTest(path=unsafe), self.assertRaises((WorkspaceToolError, RequestError)):
                 runner.prepare("token", "no", {"name": "delete", "arguments": {"path": unsafe}})
 
+    def test_guest_generated_credentials_and_memory_stay_out_of_snapshots_and_diffs(self):
+        runner = self.runner()
+        for path in (".env.local", ".aws/credentials", ".config/gh/hosts.yml", ".cipher/memory/test.md",
+                     "client.pem", "source.py"):
+            target = runner.root / path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("fixture")
+        snapshot = runner.workspace("token")
+        self.assertEqual([entry["path"] for entry in snapshot["files"]], ["source.py"])
+
     def test_runner_archive_includes_the_boundary_and_dependencies(self):
         artifact = self.project.parent / "image.zip"
         package(artifact)
