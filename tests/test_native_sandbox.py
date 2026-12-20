@@ -132,3 +132,20 @@ Path("result").write_text("done")
                 sandbox.verify()
         with self.assertRaises(native.IsolationError):
             sandbox.launch(["/bin/true"], self.copy)
+
+    def test_linux_mounts_the_alias_of_a_managed_python_installation(self):
+        prefix = self.root / "cpython-3.12.11"
+        (prefix / "bin").mkdir(parents=True)
+        (prefix / "bin/python3.12").touch()
+        alias = self.root / "cpython-3.12"
+        alias.symlink_to(prefix)
+        interpreter = str(alias / "bin/python3.12")
+        with patch.object(os, "access", return_value=True):
+            sandbox = native.NativeSandbox(self.copy, system="linux")
+        self.addCleanup(sandbox.close)
+        with patch.object(sys, "base_prefix", str(prefix)), patch.object(sys, "_base_executable", interpreter):
+            command, _, _ = sandbox._command([interpreter], self.copy)
+        targets = {command[i + 2] for i, flag in enumerate(command) if flag == "--ro-bind"}
+        self.assertIn(str(prefix), targets)
+        self.assertIn(str(alias), targets)
+        self.assertNotIn(str(self.root), targets)

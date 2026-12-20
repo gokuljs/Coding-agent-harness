@@ -101,7 +101,16 @@ class NativeSandbox:
                                    "/opt/homebrew/lib", "/opt/homebrew/opt", "/opt/homebrew/Cellar",
                                    "/etc/ld.so.cache", "/etc/alternatives")]
         if sys.base_prefix not in {"/", "/usr", "/usr/local"}:
-            paths.append(Path(sys.base_prefix))
+            prefix = Path(sys.base_prefix)
+            paths.append(prefix)
+            # uv may invoke Python via a minor-version symlink while reporting
+            # the fully resolved install as its prefix. Mount both names, never
+            # the directory containing other installed versions.
+            if self.system == "linux":
+                alias = Path(sys._base_executable).parent.parent
+                for path in (prefix.resolve(), alias):
+                    if path not in paths and path.resolve() == prefix.resolve():
+                        paths.append(path)
         if network:
             paths.extend(map(Path, ("/etc/hosts", "/etc/resolv.conf", "/etc/ssl", "/etc/nsswitch.conf")))
         paths.extend(read_paths)
