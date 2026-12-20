@@ -53,6 +53,8 @@ from coding_agent.local_actions import LocalActions
 from coding_agent.local_services import LocalServices
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
+from coding_agent.spending import BudgetExceeded
+from coding_agent.supervisor import Supervisor
 from coding_agent.tools import CommandResult, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
 from coding_agent.trace_payloads import contains_credentials, trace_event
@@ -182,6 +184,11 @@ class AgentSession:
         self._workspace: PromptWorkspace | None = None
         self._pending_patch: PendingPatch | None = None
         self._specialist = False
+        self._supervisor: Supervisor | None = None
+        self._assignment = None
+        self._owner = self
+        self._approval_lock = asyncio.Lock()
+        self._denials: list[str] = []
         self._reviewing_patch = False
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
@@ -202,6 +209,11 @@ class AgentSession:
         self._history_change: str | None = None
         self._fresh_results = False
 
+    def enable_supervision(self, settings: dict[str, str], *, roles=None):
+        if self._supervisor or not self.verification:
+            raise RuntimeError("Enable supervision once, after configuring verification.")
+        self._supervisor = Supervisor(self, settings, roles)
+
     def _prepare(self, history: list[ModelMessage] | None = None) -> PreparedRequest:
         history = self._history if history is None else history
         tools = self._tools.definitions
@@ -209,7 +221,11 @@ class AgentSession:
             tools = [*tools, LANGUAGE_TOOL]
         if self._project:
             tools = [*tools, *PROJECT_TOOLS]
-        request = prepare_request(history, tools, sections=self._project.sections() if self._project else ())
+        sections = self._project.sections() if self._project else ()
+        if self._supervisor:
+            tools, guide = self._supervisor.context(self, tools)
+            sections = (*sections, ("instructions", guide))
+        request = prepare_request(history, tools, sections=sections)
         if self.feedback:
             report = feedback_summary(self.feedback)
             if report:
@@ -296,6 +312,14 @@ class AgentSession:
                 return
             if self._task is None:
                 self._error("Steering requires an active run.")
+                return
+            if "task_id" in message:
+                key = message["task_id"]
+                if (not self._in_turn or not isinstance(key, str) or not self._supervisor
+                        or not self._supervisor.scheduler.steer(key, text)):
+                    self._error("Choose an active assignment from /agents.")
+                else:
+                    self._emit({"type": "steering_applied", "text": text})
                 return
             self._steering.append(text)
             self._emit(
@@ -479,7 +503,7 @@ class AgentSession:
         self._history_change = None
 
     async def _extract(self, *, clearing: bool) -> bool:
-        if not self._project or not self._meter or len(self._history) < 2:
+        if self._specialist or not self._project or not self._meter or len(self._history) < 2:
             return True
         source = transcript(self._history, self._meter, memory=True)
         if not source:
@@ -565,7 +589,7 @@ class AgentSession:
         protected = destructive_git("verification", {"argv": request.argv})
         local = (not protected and self._in_turn and self.verification is not None
                  and self.verification.isolated)
-        if local and self._approve_all:
+        if local and self._owner._approve_all:
             self.verification.guard_launch = self._grant_guard()
             return True
         if (not protected and self._in_turn and self._sandbox_activity is not None
@@ -582,7 +606,7 @@ class AgentSession:
             )
             if decision != "approved" or self._closed or self._steering:
                 return False
-            if local and self._approve_all:
+            if local and self._owner._approve_all:
                 self.verification.guard_launch = self._grant_guard()
             if request != await resolve():
                 self._send({"type": "warning", "message": "The check changed during approval. It did not run."})
@@ -601,6 +625,8 @@ class AgentSession:
             self._send({"type": "approval_state", "active": active})
 
     def _grant_guard(self) -> Callable[[], None]:
+        if self._specialist:
+            return self._owner._grant_guard()
         revision = self._approval_revision
 
         def check():
@@ -686,6 +712,9 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self._turn_id += 1
+        self._denials.clear()
+        if self._supervisor:
+            self._supervisor.begin(prompt)
         if self.feedback:
             self.feedback.begin_turn()
         if self._project:
@@ -702,6 +731,9 @@ class AgentSession:
             except asyncio.CancelledError:
                 outcome = "interrupted"
                 raise
+            except BudgetExceeded as error:
+                error_type = "BudgetExceeded"
+                self._message("assistant", f"Stopped before completion. {error} Verification incomplete.")
             except Exception as error:
                 # Provider exception bodies can contain credentials or request data.
                 error_type = type(error).__name__
@@ -716,7 +748,11 @@ class AgentSession:
         finally:
             self._in_turn = False
             try:
-                await self._end_task()
+                try:
+                    if self._supervisor:
+                        await self._supervisor.finish()
+                finally:
+                    await self._end_task()
             finally:
                 if self._workspace:
                     await self._workspace.exit(self)
@@ -805,6 +841,7 @@ class AgentSession:
             if reduced is not None and reduced != self._history:
                 self._replace_history(reduced, "recovery")
             private_names = set(getattr(self._tools, "private_tool_names", ()))
+            private_names.update({"delegate", "review_integration", "fetch_source"})
             if self.verification:
                 private_names.add(LANGUAGE_TOOL.name)
             if self._project:
@@ -891,6 +928,10 @@ class AgentSession:
                     if self._steering:
                         self._apply_steering()
                         continue
+                    if self._supervisor and not self._specialist:
+                        self._trace(lambda t: t.observe("verdict", {
+                            "status": verdict.action if verdict else "pass", "repairs": self.feedback.repair_attempts,
+                        }))
                     if verdict:
                         self._private = True
                         self._record("verification", {"action": verdict.action})
@@ -980,6 +1021,8 @@ class AgentSession:
                 "name": call.tool_name, "outcome": "interrupted", "content": "The session closed.",
             }, tool_call_id=call.tool_call_id)
             raise
+        if result.outcome == "denied":
+            self._denials.append(f"{call.tool_name} denied.")
         if self.feedback:
             self.feedback.on_tool(call.tool_name, result.outcome, str(result.content))
         self._record("tool_outcome", {
@@ -1061,7 +1104,10 @@ class AgentSession:
     async def _before_tool(
         self, name: str, arguments: dict[str, Any],
     ) -> tuple[FeedbackEngine | None, Snapshot | None]:
-        if self.feedback and name in {"write", "edit", "delete", "bash", "service", "terminal", "browser", "verify_http"}:
+        if name == "delegate" and self._supervisor and not self._supervisor.may_write(arguments):
+            return None, None
+        if self.feedback and name in {"write", "edit", "delete", "bash", "service", "terminal", "browser",
+                                       "verify_http", "delegate", "review_integration"}:
             if name in {"write", "edit", "delete"}:
                 path = Path(arguments["path"])
                 if path.is_absolute() and not path.is_relative_to(self.feedback.root):
@@ -1084,8 +1130,11 @@ class AgentSession:
 
         try:
             arguments = self._arguments(call)
+            special = self._supervisor.prepare(self, name, arguments) if self._supervisor else None
             if self._local and self.verification and not self._specialist:
-                if name in {"write", "edit", "bash", "delegate"} and not self._workspace:
+                staged = name in {"write", "edit", "bash"} or (
+                    name == "delegate" and self._supervisor and self._supervisor.may_write(arguments))
+                if staged and not self._workspace:
                     work = PromptWorkspace(self)
                     try:
                         await work.enter(self)
@@ -1099,7 +1148,9 @@ class AgentSession:
                         arguments = {**arguments, "path": str(path.relative_to(self._workspace.work.root))}
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
-                if self.verification and name == LANGUAGE_TOOL.name:
+                if special:
+                    prepared = special
+                elif self.verification and name == LANGUAGE_TOOL.name:
                     prepared = LocalTool(None, lambda: self.verification.query(arguments))
                 elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
@@ -1125,7 +1176,7 @@ class AgentSession:
             eligible = (self._in_turn and getattr(prepared, "auto_eligible", False) is True
                         and not destructive_git(name, arguments))
             remote = self._sandbox_activity is not None
-            automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._approve_all)
+            automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._owner._approve_all)
             self._record("tool_prepared", {
                 "approval": approval, **({"auto_eligible": True} if eligible else {}),
                 **({"automatic": True} if automatic else {}),
@@ -1146,7 +1197,7 @@ class AgentSession:
 
             # Preserve an accepted tool approval, but honor new steering while
             # the baseline or its separate approval is still pending.
-            if eligible and not remote and self._approve_all:
+            if eligible and not remote and self._owner._approve_all:
                 guard = self._grant_guard()
             queued = len(self._steering)
             monitor, before = await self._before_tool(name, arguments)
@@ -1189,6 +1240,19 @@ class AgentSession:
 
     async def _request_approval(
         self, name: str, details: str, *, tool_call_id: str, allow_all: bool = False,
+    ) -> ApprovalDecision:
+        owner = self._owner
+        async with owner._approval_lock:
+            if owner._closed or owner._steering:
+                return "steered"
+            if allow_all and owner._approve_all:
+                return "approved"
+            if self._assignment:
+                details = f"{self._assignment.role} · @{self._assignment.id}\n{details}"
+            return await owner._ask(name, details, tool_call_id=tool_call_id, allow_all=allow_all)
+
+    async def _ask(
+        self, name: str, details: str, *, tool_call_id: str, allow_all: bool,
     ) -> ApprovalDecision:
         approval_id = uuid4().hex
         revision = self._approval_revision
