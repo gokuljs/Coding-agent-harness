@@ -41,6 +41,7 @@ class PromptWorkspace:
         self.providers = session.feedback.providers
         self.work = TaskWorkspace(self.local.tools.root)
         self.retained = False
+        self.grants: set[int] = set()
 
     async def enter(self, session: "AgentSession"):
         if not os.path.samestat(self.local.dependencies.identity, self.work.root.stat()):
@@ -52,6 +53,10 @@ class PromptWorkspace:
         session._services.dependencies = local.dependencies
         engine = session.feedback
         engine.root = self.work.path
+        # Earlier disposable service checks observed host inodes. They cannot
+        # be compared with a freshly materialized copy.
+        engine._observed = None
+        engine.baselines.clear()
         engine.providers = [provider for provider in self.providers
                             if provider is not self.verification.provider and not isinstance(provider, ReviewProvider)]
         session.verification = VerificationSession(engine, session.approve_verification,
@@ -81,14 +86,17 @@ class PromptWorkspace:
         if patch.empty:
             return ""
         if session._steering or session._closed:
-            raise PatchConflict("Stopped before publication.")
+            return ""
         if reason:
             if session._pending_patch:
                 session._pending_patch.close()
             session._pending_patch = PendingPatch(self.work, patch, reason)
             self.retained = True
             return "\nNo checkout changes. Use /apply to review the unverified patch."
-        if patch.needs_approval and not await session._review_changes(patch.preview):
+        revoked = any(grant != session._approval_revision for grant in self.grants)
+        if (revoked or patch.needs_approval) and not await session._review_changes(patch.preview):
+            if session._steering:
+                return ""
             raise PatchConflict("Publication declined. No changes were applied.")
         # The patch owns the exact bytes that were checked. Do not re-read
         # the private tree after approval or silently rebase onto user edits.

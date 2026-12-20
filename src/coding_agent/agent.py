@@ -188,6 +188,7 @@ class AgentSession:
         self._assignment = None
         self._owner = self
         self._approval_lock = asyncio.Lock()
+        self._requester = self
         self._denials: list[str] = []
         self._reviewing_patch = False
         self._history: list[ModelMessage] = [
@@ -654,8 +655,8 @@ class AgentSession:
                 self._error("Approve all is unavailable for this decision.")
                 return
             self._set_approval_state(True)
-        if self._verification_prompt and approved:
-            self._trust_requested = message.get("trust") is True
+        if self._requester._verification_prompt and approved:
+            self._requester._trust_requested = message.get("trust") is True
         if self._command and message.get("cancelled") is True:
             decision.set_result("cancelled")
         else:
@@ -945,12 +946,18 @@ class AgentSession:
                             text = f"Unverified · {verdict.detail}"
                             if self._workspace:
                                 text += await self._workspace.publish(self, verdict.detail)
+                            if self._steering:
+                                self._apply_steering()
+                                continue
                             self._history[-1] = ModelResponse(parts=[TextPart(text)])
                             self._message("assistant", text)
                             return "failed", "VerificationIncomplete"
                     if self._workspace:
                         try:
                             await self._workspace.publish(self)
+                            if self._steering:
+                                self._apply_steering()
+                                continue
                         except (ValueError, RuntimeError, OSError) as error:
                             message = f"Could not publish the checked changes. {error}"
                             self._history[-1] = ModelResponse(parts=[TextPart(message)])
@@ -1084,7 +1091,7 @@ class AgentSession:
             self._private = contains_credentials(payload)
         # Verification previews and grants are local controls. Replay consumes
         # the resulting evidence without opening a prompt or consulting grants.
-        if (self._verification_prompt or self._reviewing_changes) and (
+        if (self._requester._verification_prompt or self._reviewing_changes) and (
             kind == "approval_decision"
             or (kind == "input" and payload["message"].get("type") == "approval")
             or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
@@ -1203,6 +1210,8 @@ class AgentSession:
             # the baseline or its separate approval is still pending.
             if eligible and not remote and self._owner._approve_all:
                 guard = self._grant_guard()
+                if self._owner._workspace and name in {"write", "edit", "bash"}:
+                    self._owner._workspace.grants.add(self._owner._approval_revision)
             queued = len(self._steering)
             monitor, before = await self._before_tool(name, arguments)
             if len(self._steering) > queued:
@@ -1255,7 +1264,11 @@ class AgentSession:
                 return "approved"
             if self._assignment:
                 details = f"{self._assignment.role} · @{self._assignment.id}\n{details}"
-            return await owner._ask(name, details, tool_call_id=tool_call_id, allow_all=allow_all)
+            owner._requester = self
+            try:
+                return await owner._ask(name, details, tool_call_id=tool_call_id, allow_all=allow_all)
+            finally:
+                owner._requester = owner
 
     async def _ask(
         self, name: str, details: str, *, tool_call_id: str, allow_all: bool,

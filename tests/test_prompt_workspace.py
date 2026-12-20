@@ -69,3 +69,36 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
         events = await self.send("apply_patch")
         self.assertEqual(self.path.read_text(), "user")
         self.assertTrue(any(e["type"] == "error" for e in events))
+
+    async def test_turning_off_a_grant_before_publication_restores_review(self):
+        self.session._set_approval_state(True)
+        request = self.request
+
+        async def revoke(messages, tools):
+            result = await request(messages, tools)
+            if self.calls == 2:
+                await self.session.handle({"type": "approvals_off"})
+            return result
+
+        self.request = revoke
+        events = await self.send(approve=False)
+        self.assertFalse(self.path.exists())
+        self.assertIn("apply_changes", [e.get("name") for e in events])
+
+    async def test_steering_during_final_review_returns_to_the_model(self):
+        self.path.write_text("before")
+        await self.session.handle({"type": "prompt", "text": "edit"})
+        answers = []
+        async with asyncio.timeout(15):
+            while (event := await self.events.get()).get("phase") != "idle":
+                if event.get("role") == "assistant":
+                    answers.append(event["text"])
+                if event["type"] == "approval_required":
+                    if event["name"] == "apply_changes" and self.calls == 3:
+                        await self.session.handle({"type": "steer", "text": "check this again"})
+                    else:
+                        await self.session.handle({"type": "approval", "approval_id": event["approval_id"],
+                                                   "approved": True})
+        self.assertEqual(self.calls, 4)
+        self.assertEqual(answers, ["done"])
+        self.assertEqual(self.path.read_text(), "hello")
