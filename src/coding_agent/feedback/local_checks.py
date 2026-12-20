@@ -11,10 +11,10 @@ from .execution.processes import ProcessManager
 
 
 class LocalChecks(ProcessManager):
-    def __init__(self, source: Path):
+    def __init__(self, source: Path, *, dependencies):
         self.source = source
         with ExitStack() as resources:
-            self.work = TaskWorkspace(source)
+            self.work = TaskWorkspace(source, dependencies=dependencies)
             resources.callback(self.work.close)
             super().__init__(self.work.path)
             self.sandbox = NativeSandbox(self.root)

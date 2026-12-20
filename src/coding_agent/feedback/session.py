@@ -23,10 +23,11 @@ from .providers import ProviderSet
 class VerificationSession:
     """The scheduler serializes launches so only one approval can be pending."""
 
-    def __init__(self, engine: FeedbackEngine, approve, remote=None):
+    def __init__(self, engine: FeedbackEngine, approve, remote=None, *, dependencies=None):
         self.engine = engine
         self.approve = approve
         self.remote = remote
+        self.dependencies = dependencies
         self.mirror = None
         if remote is not None:
             self.mirror = TemporaryDirectory(prefix="cipher-source-")
@@ -90,7 +91,7 @@ class VerificationSession:
             # A language server can keep writing after it replies. Give the next
             # check a fresh private tree and terminate the previous process.
             await self.end_task()
-            self.manager = LocalChecks(self.root)
+            self.manager = LocalChecks(self.root, dependencies=self.dependencies)
             await _blocking(self.manager.sandbox.verify)
             self.provider.effective_root = self.manager.root
             self.isolated = True

@@ -155,7 +155,7 @@ class AgentSession:
         self._tools = tools
         local = getattr(tools, "tools", tools)
         self._local = LocalActions(local, self._review_changes) if isinstance(local, WorkspaceTools) else None
-        self._services = LocalServices(local.root) if self._local else None
+        self._services = LocalServices(local.root, dependencies=self._local.dependencies) if self._local else None
         self._running_servers: set[str] = set()
         self._keep_servers: set[str] = set()
         self._reviewing_changes = False
@@ -524,6 +524,14 @@ class AgentSession:
             await self.feedback.close()
         if self.verification:
             await self.verification.close()
+
+    def configure_verification(self, remote=None) -> None:
+        if not self.feedback or self.verification:
+            raise RuntimeError("Verification needs a feedback engine and can only be configured once.")
+        self.verification = VerificationSession(
+            self.feedback, self.approve_verification, remote,
+            dependencies=self._local.dependencies if self._local else None,
+        )
 
     async def approve_verification(
         self, command: Callable[[], VerificationCommand | Awaitable[VerificationCommand]],

@@ -102,15 +102,16 @@ class _Preview:
 
 
 class _ServiceProcesses(ProcessManager):
-    def __init__(self, root: Path, port: int | None):
+    def __init__(self, root: Path, port: int | None, *, dependencies):
         super().__init__(root)
+        self.dependencies = dependencies
         self.port = port
         self.resources = ExitStack()
         self.preview = None
         self.terminal = False
 
     def _isolate(self):
-        workspace = TaskWorkspace(self.root)
+        workspace = TaskWorkspace(self.root, dependencies=self.dependencies)
         self.resources.callback(workspace.close)
         self.sandbox = NativeSandbox(workspace.prepare())
         self.resources.callback(self.sandbox.close)
@@ -157,8 +158,9 @@ class _ServiceProcesses(ProcessManager):
 class LocalServices:
     """Reuse the normal service checks and log handling, never publish server writes."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, dependencies=None):
         self.root = root
+        self.dependencies = dependencies
         self._active: dict[str, RuntimeTools] = {}
         self._kept: set[str] = set()
         self._pending: RuntimeTools | None = None
@@ -187,7 +189,7 @@ class LocalServices:
                 raise WorkspaceToolError(f"Stop the current {name} before reusing its name.")
             if len(self._active) >= 32:
                 raise WorkspaceToolError("Stop an existing process before starting another.")
-            runtime = RuntimeTools(_ServiceProcesses(self.root, port))
+            runtime = RuntimeTools(_ServiceProcesses(self.root, port, dependencies=self.dependencies))
         elif key in self._active:
             runtime = self._active[key]
         else:

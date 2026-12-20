@@ -44,8 +44,6 @@ class EvidenceTests(IsolatedAsyncioTestCase):
 
         from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
-        from coding_agent.feedback.session import VerificationSession
-
         (self.root / "pyproject.toml").write_text("[project]\nname='demo'\n")
         (self.root / ".cipher").mkdir()
         command = [sys._base_executable, "-IS", "-c",
@@ -65,7 +63,7 @@ class EvidenceTests(IsolatedAsyncioTestCase):
         outcomes = []
         self.engine.on_result = lambda run, result: outcomes.append(result.status)
         session = AgentSession(model, WorkspaceTools(self.root), queue.put_nowait, feedback=self.engine)
-        session.verification = VerificationSession(self.engine, session.approve_verification)
+        session.configure_verification()
         self.addAsyncCleanup(session.close)
         await session.handle({"type": "prompt", "text": "Implement and check auth."})
         prompts = []
@@ -81,3 +79,24 @@ class EvidenceTests(IsolatedAsyncioTestCase):
         self.assertEqual(outcomes[-1], "passed")
         self.assertEqual(path.read_text(), "valid")
         self.assertFalse(session._approve_all)
+
+    async def test_checks_and_servers_can_read_task_packages(self):
+        self.session.configure_verification()
+        session = self.session
+        session._in_turn = True
+        session._set_approval_state(True)
+        try:
+            install = await session._local.prepare("bash", {"command": "mkdir node_modules; echo ok > node_modules/dep"})
+            self.assertEqual((await install.execute()).exit_code, 0)
+            argv = ("/bin/sh", "-c", "cat node_modules/dep")
+            checks = session.verification
+            self.assertTrue(await checks.authorize(argv, self.root, ()))
+            self.assertEqual((await checks.execute(argv, self.root)).stdout, "ok\n")
+            start = await session._services.prepare("service", dict(
+                name="demo", action="start", ready_text="ok",
+                argv=["/bin/sh", "-c", "cat node_modules/dep && sleep 10"],
+            ))
+            self.assertIn('"ready"', await start.execute())
+            self.assertFalse((self.root / "node_modules").exists())
+        finally:
+            await session._end_task()
