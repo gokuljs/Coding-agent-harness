@@ -44,6 +44,24 @@ terraform test
 
 The test uses a mocked AWS provider and exercises the artifact key, private bucket, operator policy, and image outputs.
 
+### Optional package and Linux checks
+
+From the repository root, test the package mirror with local `npm` and `python3 -m pip`. The test generates two packages in memory and serves them on loopback. It uses a temporary home and project directory.
+
+```sh
+CIPHER_PACKAGE_SMOKE=1 .venv/bin/python -m unittest discover -s tests -p test_microvm_linux.py -k PackageSmokeTests
+```
+
+To check the actual process boundary, use a disposable Linux x86-64 or arm64 VM with outbound networking disabled and a reviewed copy of Cipher. Run only in a guest where it is safe to execute the test and runner as root. Use a dedicated unprivileged `cipher` account. Prepare the project virtual environment with a system Python 3.12 under `/usr` and install `iproute` (or `iproute2`), `util-linux`, `libseccomp.so.2`, Bash, Node, npm and Python with pip. The VM needs network, mount and PID namespace support and Landlock ABI 3 or newer.
+
+From a root shell in that disposable VM, run the following check. It binds only to loopback and mocks every upstream registry. The test uses a fresh temporary workspace and home. It checks protection of a neighboring file, deletion restrictions, network separation, package installs, and cleanup of a development server that starts a detached child.
+
+```sh
+CIPHER_MICROVM_SMOKE=1 .venv/bin/python -m unittest discover -s tests -p test_microvm_linux.py -k LinuxGuestTests -v
+```
+
+The npm fixture installs into the generated `node_modules` tree without modifying lockfiles. The pip fixture uses a target under the temporary guest home. Commands that replace workspace files by removing them first can fail under the deletion policy. Use an explicit reviewed edit to replace the file.
+
 ## Optional toolchains
 
 Build the default ZIP for `artifact_zip` and any additional profiles needed. The CLI accepts `cipher-base`, `cipher-python`, `cipher-web`, `cipher-go`, `cipher-rust` and `cipher-fullstack`. Each image build runs its toolchain checks as the unprivileged `cipher` user. Web and fullstack builds require a working Chromium launch and screenshot.
