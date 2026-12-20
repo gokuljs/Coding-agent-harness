@@ -75,7 +75,10 @@ class NativeSandbox:
             except (OSError, subprocess.TimeoutExpired) as error:
                 raise IsolationError("Could not start the native sandbox.") from error
             if check.returncode or not marker.is_file():
-                raise IsolationError("Local isolation check failed. Automatic commands are disabled.")
+                # Only the fixed probe runs here, before any workspace command.
+                lines = check.stderr.decode("utf-8", errors="replace").splitlines()
+                reason = lines[-1][:240] if lines else f"Probe exited with code {check.returncode}."
+                raise IsolationError(f"Local isolation check failed. Automatic commands are disabled. {reason}")
             marker.unlink()
         self._verified = True
 

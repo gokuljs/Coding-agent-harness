@@ -121,3 +121,14 @@ Path("result").write_text("done")
         self.assertEqual((self.copy / "result").read_text(), "done")
         self.assertEqual(self.outside.read_text(), "protected")
         self.assertNotEqual(opts["env"]["HOME"], os.environ["HOME"])
+
+    def test_a_failed_probe_explains_the_launcher_error_and_stays_disabled(self):
+        with patch.object(os, "access", return_value=True):
+            sandbox = native.NativeSandbox(self.copy, system="linux")
+        self.addCleanup(sandbox.close)
+        failed = subprocess.CompletedProcess([], 1, stderr=b"bwrap: No permissions for namespaces\n")
+        with patch.object(subprocess, "run", return_value=failed):
+            with self.assertRaisesRegex(native.IsolationError, "No permissions for namespaces"):
+                sandbox.verify()
+        with self.assertRaises(native.IsolationError):
+            sandbox.launch(["/bin/true"], self.copy)
