@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from ..local_actions import _blocking
 from ..microvm_workspace import decode_manifest, exportable, path_parts
+from ..sandbox_status import checking_sandbox, sandbox_status
 from ..tools import _ProcessOutput, _capture
 from .changes import Snapshot
 from .discovery import IGNORED
@@ -94,8 +95,9 @@ class VerificationSession:
             # A language server can keep writing after it replies. Give the next
             # check a fresh private tree and terminate the previous process.
             await self.end_task()
-            self.manager = LocalChecks(self.root, dependencies=self.dependencies)
-            await _blocking(self.manager.sandbox.verify)
+            with checking_sandbox(self):
+                self.manager = LocalChecks(self.root, dependencies=self.dependencies)
+                await _blocking(self.manager.sandbox.verify)
             self.provider.effective_root = self.manager.root
             self.isolated = True
         approved = None
@@ -169,6 +171,7 @@ class VerificationSession:
         )
 
     async def end_task(self):
+        sandbox_status(self, "pending")
         self._pending = self.guard_launch = None
         self.isolated = False
         try:

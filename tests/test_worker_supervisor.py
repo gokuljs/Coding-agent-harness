@@ -6,9 +6,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from pydantic_ai.messages import ModelResponse, TextPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from coding_agent import worker
+from coding_agent.native_sandbox import IsolationError
 from coding_agent.tools import WorkspaceTools
 
 
@@ -40,6 +41,23 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         events = await self.serve({})
         self.assertIn("delegate", self.tools)
         self.assertTrue(any(e["type"] == "usage" for e in events))
+        self.assertEqual([e for e in events if e["type"] == "sandbox_status"],
+                         [{"type": "sandbox_status", "status": "pending"}])
+
+    async def test_native_probe_failure_is_reported_without_the_error_or_path(self):
+        responses = [
+            ModelResponse([ToolCallPart("bash", {"command": "true"})]),
+            ModelResponse([TextPart("done")]),
+        ]
+        with (patch.object(self, "request", side_effect=responses),
+              patch("coding_agent.native_sandbox.NativeSandbox.verify", side_effect=IsolationError("/private/test"))):
+            events = await self.serve({})
+        self.assertEqual([e for e in events if e["type"] == "sandbox_status"], [
+            {"type": "sandbox_status", "status": "pending"},
+            {"type": "sandbox_status", "status": "checking"},
+            {"type": "sandbox_status", "status": "blocked"},
+            {"type": "sandbox_status", "status": "pending"},
+        ])
 
     async def test_zero_model_budget_never_calls_provider(self):
         events = await self.serve({"CIPHER_MODEL_BUDGET_USD": "0"})

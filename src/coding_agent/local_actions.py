@@ -12,6 +12,7 @@ from pydantic import ValidationError
 
 from .microvm_workspace import exportable
 from .native_sandbox import IsolationError, NativeSandbox
+from .sandbox_status import checking_sandbox, sandbox_status
 from .task_workspace import TaskDependencies, TaskWorkspace
 from .tools import (
     MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
@@ -151,7 +152,9 @@ class LocalActions:
         if name not in {"write", "edit", "bash", "grep", "glob"}:
             return await self.tools.prepare(name, arguments)
         try:
-            await _blocking(self._start)
+            if self.sandbox is None:
+                with checking_sandbox(self):
+                    await _blocking(self._start)
         except OSError as exc:
             reason = str(exc) if isinstance(exc, IsolationError) else "Could not verify native isolation."
             if name in {"bash", "grep", "glob"}:
@@ -229,6 +232,7 @@ class LocalActions:
         return PreparedTool(preview, _one_use(execute), auto_eligible=not request.network)
 
     async def end_task(self):
+        sandbox_status(self, "pending")
         if self.copy:
             await self.copy.runtime.close()
             self.copy = None

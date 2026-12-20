@@ -24,6 +24,7 @@ from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
+from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
@@ -122,6 +123,11 @@ async def _serve(
     trace: SessionTrace | None = None,
     settings: dict[str, str] | None = None,
 ) -> int:
+    with monitor_sandboxes(_emit):
+        return await _run_session(model, tools, recording, trace, settings)
+
+
+async def _run_session(model, tools, recording, trace, settings) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
     feedback = FeedbackEngine(tools.root, "microvm" if remote else "local")
