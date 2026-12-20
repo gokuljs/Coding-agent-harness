@@ -8,9 +8,11 @@ import re
 import shlex
 import shutil
 from collections.abc import Iterable, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from importlib.machinery import all_suffixes
 from pathlib import Path
+
+from ..microvm_workspace import open_parent
 
 _CONFIGS = {
     "package.json", "tsconfig.json", "biome.json", "bunfig.toml", "pytest.ini", "conftest.py",
@@ -105,6 +107,28 @@ def project_inputs(root: Path, cwd: Path, argv: Sequence[str], definitions: Iter
     return paths
 
 
+def _directory_identity(workspace: Path, relative: Path) -> bytes:
+    """Pin the approved checkout and package, never following a host symlink."""
+    if not workspace.is_absolute() or ".." in workspace.parts or ".." in relative.parts:
+        raise ValueError("Select a verification directory inside the workspace.")
+    anchor = os.open(workspace.anchor, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with open_parent(anchor, (*workspace.parts[1:], ".")) as root:
+            info = os.fstat(root)
+            identity = f"{info.st_dev}:{info.st_ino}\n"
+            try:
+                with open_parent(root, (*relative.parts, ".")) as folder:
+                    info = os.fstat(folder)
+                    identity += f"{info.st_dev}:{info.st_ino}\n"
+            except FileNotFoundError:
+                # A new package may exist only in the unpublished copy. Its
+                # approval must not carry over to a later checkout directory.
+                identity += "missing\n"
+            return identity.encode()
+    finally:
+        os.close(anchor)
+
+
 @dataclass(frozen=True)
 class VerificationCommand:
     workspace: str
@@ -113,10 +137,15 @@ class VerificationCommand:
     environment: str
     image_version: str
     definition_digest: str
+    # A fresh copy can reuse a grant. An in-flight approval, compared by
+    # dataclass equality before launch, remains bound to this exact copy.
+    _copy_identity: bytes | None = field(default=None, repr=False)
 
     @property
     def fingerprint(self) -> str:
-        encoded = json.dumps(asdict(self), sort_keys=True).encode()
+        fields = asdict(self)
+        del fields["_copy_identity"]
+        encoded = json.dumps(fields, sort_keys=True).encode()
         return hashlib.sha256(encoded).hexdigest()
 
     @property
@@ -129,12 +158,21 @@ class VerificationCommand:
 
     @classmethod
     def local(cls, root: Path, argv: Sequence[str], cwd: Path, definitions: Iterable[Path] = (), *,
-              search_path: str | None = None, packages: dict[Path, Path] | None = None):
+              search_path: str | None = None, packages: dict[Path, Path] | None = None, workspace: Path | None = None):
         root = root.resolve(strict=True)
+        workspace = workspace or root
+        if workspace != root and any(Path(arg).is_relative_to(workspace) for arg in argv):
+            raise ValueError("Use paths inside the private verification copy.")
         cwd = (root / cwd).resolve(strict=True)
         if not cwd.is_relative_to(root) or not cwd.is_dir() or not argv:
             raise ValueError("Select a verification command inside this workspace.")
         search = search_path or os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
+
+        def logical(path: Path) -> Path:
+            # Map names only. All definition and executable reads below still
+            # use the actual source or the task's private package cache.
+            return workspace / path.relative_to(root) if path.is_relative_to(root) else path
+
         def installed(path: Path) -> Path:
             if packages and ".." not in path.parts:
                 for parent in path.parents:
@@ -149,15 +187,16 @@ class VerificationCommand:
             if not found:
                 raise FileNotFoundError("Verification executable unavailable.")
             executable = Path(found)
+        if workspace != root and executable.is_relative_to(workspace):
+            raise ValueError("Use an executable inside the private verification copy.")
         if not shutil.which(str(installed(executable))):
             raise FileNotFoundError("Verification executable unavailable.")
         paths = project_inputs(root, cwd, argv, definitions)
         paths.add(executable)
         identity = hashlib.sha256()
-        for folder in (() if search_path else (root, cwd)):
-            info = folder.stat()
-            identity.update(f"{info.st_dev}:{info.st_ino}\n".encode())
-        for path in sorted(paths):
+        if not search_path:
+            identity.update(_directory_identity(workspace, cwd.relative_to(root)))
+        for path in sorted(paths, key=logical):
             try:
                 resolved = installed(path).resolve(strict=True)
                 if not resolved.is_file():
@@ -173,8 +212,13 @@ class VerificationCommand:
             except (FileNotFoundError, NotADirectoryError):
                 resolved = path
                 digest = "missing"
-            identity.update(json.dumps([str(path), str(resolved), digest]).encode())
-        return cls(str(root), tuple(argv), str(cwd), "local", "", identity.hexdigest())
+            identity.update(json.dumps([str(logical(path)), str(logical(resolved)), digest]).encode())
+        command = tuple(argv)
+        copy_identity = None
+        if workspace != root:
+            command = tuple(str(logical(Path(arg))) if Path(arg).is_relative_to(root) else arg for arg in argv)
+            copy_identity = _directory_identity(root, cwd.relative_to(root))
+        return cls(str(workspace), command, str(logical(cwd)), "local", "", identity.hexdigest(), copy_identity)
 
 
 class TrustStore:
