@@ -23,6 +23,26 @@ const usage = {
   type: "usage", prompt_id: "prompt", tokens: 987, model_cost: 0.06, infrastructure_cost: null, elapsed_ms: 4320,
 } satisfies WorkerEvent
 
+test("the dashboard, conversation, review and composer all use a black background", async () => {
+  const { terminal, emit } = await renderApp(120, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(context)
+      emit({ type: "message", role: "user", text: "Check the tests" })
+      emit(agent)
+      emit({ type: "approval_required", name: "bash", approval_id: "check", details: "bun test" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Approve once"))
+    const backgrounds = terminal.captureSpans().lines.flatMap((line) =>
+      line.spans.map((span) => span.bg.toInts().join(",")))
+    expect(new Set(backgrounds)).toEqual(new Set(["0,0,0,255"]))
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("an idle /workspace change closes the old session before opening the parent", async () => {
   const { terminal, emit, sent, lifecycle } = await renderApp(120, 24, false, undefined, import.meta.dir)
   try {
