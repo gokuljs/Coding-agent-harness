@@ -90,10 +90,10 @@ class GuestTests(unittest.TestCase):
         review = runner.prepare("token", "delete", req)
         self.assertFalse(review["auto_eligible"])
         self.assertIn("source.py", review["approval"])
-        target.write_text("changed")
+        target.write_text("replaced")
         with self.assertRaisesRegex(WorkspaceToolError, "changed"):
             runner.session.run(runner.calls["delete"].prepared.execute())
-        self.assertEqual(target.read_text(), "changed")
+        self.assertEqual(target.read_text(), "replaced")
         self.execute(runner, "fresh", "delete", req["arguments"])
         self.assertFalse(target.exists())
         for unsafe in ("../parent", ".git/config", ".aws/credentials", ".cipher/memory/index.md"):

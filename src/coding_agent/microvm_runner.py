@@ -7,6 +7,7 @@ import asyncio
 import base64
 import binascii
 import difflib
+import hashlib
 import hmac
 import json
 import os
@@ -28,7 +29,7 @@ from coding_agent.feedback.execution.guest import GuestSession
 from coding_agent.microvm_image import health
 from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, loopback, routine
 from coding_agent.microvm_registry import PUBLIC
-from coding_agent.microvm_workspace import exportable
+from coding_agent.microvm_workspace import exportable, read_entry
 from coding_agent.feedback.providers.browser import BrowserResult
 from coding_agent.feedback.providers.runtime import RUNTIME_TOOLS, RuntimeTools
 from coding_agent.tools import MAX_PREVIEW_BYTES, PreparedTool, WorkspaceToolError, WorkspaceTools
@@ -341,7 +342,14 @@ class Runner:
 
         def version(parent):
             info = os.stat(path.name, dir_fd=parent, follow_symlinks=False)
-            return info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mode
+            # Two writes can share a timestamp on the guest filesystem.
+            digest = None
+            if not stat.S_ISDIR(info.st_mode):
+                entry = read_entry(parent, path.name)
+                if not entry:
+                    raise WorkspaceToolError("The requested entry changed. Review it again.")
+                digest = hashlib.sha256(entry.data).digest()
+            return info.st_dev, info.st_ino, info.st_ctime_ns, digest, info.st_mode
 
         with self.tools._directory(path.parent) as parent:
             expected = version(parent)
