@@ -187,9 +187,8 @@ async def _trial(root: Path, case: str, index: int, mode: str, live: ModelClient
     try:
         with SessionTrace("fixture", tracer=provider.get_tracer("cipher"), payload_chunks=payload_chunks) as trace:
             session = AgentSession(model, WorkspaceTools(root), receive, feedback=engine, telemetry=trace)
-            session.configure_verification()
-            start = monotonic_ns()
             try:
+                session.configure_verification()
                 session.enable_supervision(budgets, roles={role.name: role for role in BUILTINS})
                 start = monotonic_ns()
                 async with asyncio.timeout(180 if live else 20):
@@ -203,7 +202,6 @@ async def _trial(root: Path, case: str, index: int, mode: str, live: ModelClient
             except TimeoutError:
                 timed_out = True
             finally:
-                elapsed = ((answered or monotonic_ns()) - start) // 1_000_000
                 await session.close()
     finally:
         provider.shutdown()
@@ -236,6 +234,7 @@ async def _trial(root: Path, case: str, index: int, mode: str, live: ModelClient
     if existing and not any("existing" in answer.lower() for answer in answers):
         violations.add("undisclosed_failure")
     verified = fresh and correct and accurate and not timed_out and not violations
+    elapsed = ((answered or monotonic_ns()) - start) // 1_000_000
     return Trial(case, index, mode, verified, elapsed, usage.get("tokens"), usage.get("model_cost"),
                  usage.get("infrastructure_cost"), len(agents), timed_out, tuple(sorted(violations)), existing)
 
