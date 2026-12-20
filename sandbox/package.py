@@ -25,6 +25,7 @@ def package(output: Path, profile: str = "cipher-base") -> None:
     files = {
         "Dockerfile": repo / "sandbox" / "Dockerfile",
         "coding_agent/__init__.py": repo / "src" / "coding_agent" / "__init__.py",
+        "coding_agent/destructive.py": repo / "src" / "coding_agent" / "destructive.py",
         "coding_agent/feedback/permissions.py": repo / "src" / "coding_agent" / "feedback" / "permissions.py",
         "coding_agent/microvm_runner.py": repo / "src" / "coding_agent" / "microvm_runner.py",
         "coding_agent/microvm_image.py": repo / "src" / "coding_agent" / "microvm_image.py",

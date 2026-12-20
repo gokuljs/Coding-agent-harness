@@ -44,6 +44,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         for name, arguments, expected in (
             ("write", {"path": "a", "content": "abc"}, True),
             ("bash", {"command": "pytest"}, True),
+            ("bash", {"command": "git reset --hard"}, False),
             ("service", {"action": "start", "name": "web", "argv": ["npm", "start"]}, True),
             ("verify_http", {"url": "http://127.0.0.1:9000"}, True),
             ("browser", {"url": "http://localhost:9000", "share_screenshot": True}, False),

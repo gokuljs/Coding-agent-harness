@@ -2,6 +2,7 @@
 
 from urllib.parse import urlsplit
 
+from .destructive import destructive_git
 from .feedback.providers.http import LOOPBACK
 
 PROCESS_TOOLS = {"bash", "grep", "glob", "terminal", "service", "browser", "verify_http"}
@@ -21,4 +22,4 @@ def routine(name, arguments):
         return loopback(arguments) and arguments.get("method", "GET") in {"GET", "HEAD"}
     if name == "browser":
         return not arguments.get("share_screenshot") and loopback(arguments)
-    return name in {"edit", "write", "bash", "terminal", "service"}
+    return name in {"edit", "write", "bash", "terminal", "service"} and not destructive_git(name, arguments)
