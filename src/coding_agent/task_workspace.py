@@ -149,6 +149,63 @@ def _write(parent: int, name: str, entry: FileEntry) -> None:
         stream.write(entry.data)
 
 
+@dataclass
+class _Packages:
+    saved: set[tuple[str, ...]] = field(default_factory=set)
+    removed: set[tuple[str, ...]] = field(default_factory=set)
+    storage: tempfile.TemporaryDirectory | None = None
+
+    def close(self):
+        if self.storage:
+            self.storage.cleanup()
+
+
+class TaskDependencies:
+    """Share installed packages through private copies, never through live mounts."""
+
+    def __init__(self, root: Path):
+        self.identity = root.stat()
+        self.current = _Packages()
+
+    def restore(self, source: int, work: int, snapshot: _Snapshot) -> None:
+        packages = self.current
+        for parts in set(snapshot.dependencies) - packages.saved - packages.removed:
+            _copy_dependency(source, work, parts)
+        if packages.storage:
+            cache = os.open(packages.storage.name, _DIRECTORY)
+            try:
+                for parts in packages.saved:
+                    # Never recreate a deleted parent or follow a substituted link.
+                    if len(parts) == 1 or "/".join(parts[:-1]) in snapshot.directories:
+                        _copy_dependency(cache, work, parts)
+            finally:
+                os.close(cache)
+
+    def stage(self, work: int, before: _Snapshot, after: _Snapshot) -> _Packages:
+        saved = set(after.dependencies)
+        previous = self.current.removed | self.current.saved | set(before.dependencies)
+        packages = _Packages(saved, previous - saved)
+        if not saved:
+            return packages
+        packages.storage = tempfile.TemporaryDirectory(prefix="cipher-packages-")
+        try:
+            destination = os.open(packages.storage.name, _DIRECTORY)
+            try:
+                for parts in saved:
+                    with open_parent(destination, parts, created=[]):
+                        _copy_dependency(work, destination, parts)
+            finally:
+                os.close(destination)
+        except BaseException:
+            packages.close()
+            raise
+        return packages
+
+    def close(self):
+        self.current.close()
+        self.current = _Packages()
+
+
 def _reset(work: int, snapshot: _Snapshot) -> None:
     # Keep the top directory stable for the sandbox launcher. Never trust a
     # previous action to have left the right contents or even the right types.
@@ -243,14 +300,23 @@ class TaskChanges:
             task._edits.applied(
                 change.path, change.before.data if change.before else None, change.after.data if change.after else None,
             )
+        # Swap only after the source patch succeeds. Clean up the old version
+        # on the next preparation thread, outside the approval event loop.
+        if task._staged is not None:
+            task._dependencies.current, task._staged = task._staged, task._dependencies.current
 
 
 class TaskWorkspace:
     """A stable private path, refreshed before each action, never a live mount."""
 
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, *, dependencies: TaskDependencies | None = None):
         self.root = root.resolve(strict=True)
         self._identity = self.root.stat()
+        self._owns_dependencies = dependencies is None
+        self._dependencies = dependencies or TaskDependencies(self.root)
+        if not os.path.samestat(self._identity, self._dependencies.identity):
+            raise PatchConflict("The selected workspace changed. Start a new session.")
+        self._staged: _Packages | None = None
         self._edits = TaskEdits(self.root)
         self._storage = tempfile.TemporaryDirectory(prefix="cipher-task-")
         self.path = Path(self._storage.name).resolve() / "workspace"
@@ -265,22 +331,28 @@ class TaskWorkspace:
     def prepare(self, *, dependencies: bool = True) -> Path:
         self._action += 1
         self._before = None
+        if self._staged:
+            self._staged.close()
+            self._staged = None
         with _directory(self.root, self._identity) as root, _directory(self.path, self._work_identity) as work:
             snapshot = _scan(root, source=True)
             _reset(work, snapshot)
             if dependencies:
-                for parts in snapshot.dependencies:
-                    _copy_dependency(root, work, parts)
+                self._dependencies.restore(root, work, snapshot)
         self._edits.known.update(snapshot.files)
         self._before = snapshot
         return self.path
 
-    def changes(self) -> TaskChanges:
+    def changes(self, *, retain_dependencies: bool = False) -> TaskChanges:
         before = self._before
         if before is None:
             raise PatchConflict("No Local action is pending.")
         with _directory(self.path, self._work_identity) as work:
             after = _scan(work, source=False)
+            if retain_dependencies:
+                if self._staged:
+                    raise PatchConflict("The packages for this action were already staged.")
+                self._staged = self._dependencies.stage(work, before, after)
         patch = _diff_entries(before.files, after.files, context=3)
         created = tuple(sorted(after.directories.keys() - before.directories.keys()))
         removed = tuple(sorted(before.directories.keys() - after.directories.keys(), reverse=True))
@@ -295,4 +367,9 @@ class TaskWorkspace:
 
     def close(self) -> None:
         self._before = None
+        if self._staged:
+            self._staged.close()
+            self._staged = None
+        if self._owns_dependencies:
+            self._dependencies.close()
         self._storage.cleanup()

@@ -12,7 +12,7 @@ from pydantic import ValidationError
 
 from .microvm_workspace import exportable
 from .native_sandbox import NativeSandbox
-from .task_workspace import TaskWorkspace
+from .task_workspace import TaskDependencies, TaskWorkspace
 from .tools import (
     MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
     _Edit, _LocalBash, _Read, _Search, _Write, _run,
@@ -110,6 +110,7 @@ class LocalActions:
     def __init__(self, tools: WorkspaceTools, review: Callable[[str], Awaitable[bool]]):
         self.tools = tools
         self.files = WorkspaceTools(tools.root, runtime=tools.runtime, single_link=True)
+        self.dependencies = TaskDependencies(tools.root)
         self.review = review
         self.work: TaskWorkspace | None = None
         self.sandbox: NativeSandbox | None = None
@@ -117,7 +118,7 @@ class LocalActions:
 
     def _start(self) -> None:
         if self.work is None:
-            self.work = TaskWorkspace(self.tools.root)
+            self.work = TaskWorkspace(self.tools.root, dependencies=self.dependencies)
             self.copy = WorkspaceTools(self.work.path)
         if self.sandbox is None:
             sandbox = NativeSandbox(self.work.path)
@@ -213,13 +214,12 @@ class LocalActions:
                 guard()
             result = await tools._prepare_bash(request, runner=run).execute()
             if isinstance(result, CommandResult) and not result.timed_out and result.exit_code == 0:
-                patch = await _blocking(work.changes)
-                if not patch.empty:
-                    if patch.needs_approval and not await self.review(patch.preview):
-                        raise WorkspaceToolError("The user declined the changes. No files were applied.")
-                    if guard:
-                        guard()
-                    patch.apply()
+                patch = await _blocking(work.changes, retain_dependencies=True)
+                if patch.needs_approval and not await self.review(patch.preview):
+                    raise WorkspaceToolError("The user declined the changes. No files were applied.")
+                if guard:
+                    guard()
+                patch.apply()
             return result
 
         return PreparedTool(preview, _one_use(execute), auto_eligible=not request.network)
@@ -234,3 +234,4 @@ class LocalActions:
         if self.work:
             self.work.close()
             self.work = None
+        self.dependencies.close()
