@@ -34,6 +34,9 @@ class RegistryTests(unittest.TestCase):
             "https://static.crates.io/crates/serde/serde-1.0.0.crate",
             "https://proxy.golang.org/example.org/mod/@v/v0.1.0.mod",
             "https://proxy.golang.org/example.org/mod/@v/list",
+            "https://proxy.golang.org/sumdb/sum.golang.org/supported",
+            "https://proxy.golang.org/sumdb/sum.golang.org/lookup/example.org/mod@v1.0.0",
+            "https://proxy.golang.org/sumdb/sum.golang.org/tile/8/1/x101/080.p/2",
         ):
             with self.subTest(url=url):
                 registry.package_kind(origins, url)
@@ -45,6 +48,7 @@ class RegistryTests(unittest.TestCase):
             "https://registry.npmjs.org:8080/pkg", "https://registry.npmjs.org.example/pkg",
             "https://pypi.org/account", "https://files.pythonhosted.org/login",
             "https://crates.io/me", "https://proxy.golang.org/anything",
+            "https://proxy.golang.org/sumdb/other.org/supported",
             "https://untrusted.example/pkg", "https://registry.npmjs.org/pkg\n",
         ):
             with self.subTest(url=url), self.assertRaises(ValueError):

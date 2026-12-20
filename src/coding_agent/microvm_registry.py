@@ -19,6 +19,7 @@ PUBLIC = {
 }
 _NAME = r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*"
 _VERSION = r"[0-9][a-zA-Z0-9.+_-]*"
+_GO_MODULE = r"[a-zA-Z0-9!_~-][a-zA-Z0-9._!~-]*"
 _PATHS = {
     "npm": rf"/(?:@{_NAME}(?:/|%2[fF]))?{_NAME}(?:/-/{_NAME}\.tgz|/{_VERSION})?",
     "pypi": (
@@ -30,7 +31,9 @@ _PATHS = {
         rf"crates/{_NAME}/{_NAME}\.crate|api/v1/crates/{_NAME}/{_VERSION}/download)"
     ),
     "go": (
-        r"/(?:[a-zA-Z0-9!_~-][a-zA-Z0-9._!~-]*/)+(?:@latest|@v/(?:list|v[0-9][a-zA-Z0-9.+_-]*\.(?:mod|zip|info)))"
+        rf"/(?:{_GO_MODULE}/)+(?:@latest|@v/(?:list|v{_VERSION}\.(?:mod|zip|info)))"
+        rf"|/sumdb/sum\.golang\.org/(?:supported|lookup/(?:{_GO_MODULE}/)*{_GO_MODULE}@v{_VERSION}"
+        r"|tile/8/(?:[0-9]+|data)/(?:x[0-9]{3}/)*[0-9]{3}(?:\.p/[0-9]+)?)"
     ),
 }
 
