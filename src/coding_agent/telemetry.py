@@ -299,6 +299,10 @@ class SessionTrace:
             self._start_step(event, tool_call_id)
         elif kind in _END:
             self._end_step(event, tool_call_id)
+        elif kind == "model_retry" and self._turn:
+            span = self._span("Cipher retrying model request", event, self._turn.span)
+            span.set_attributes(_metrics(data, "cipher.retry", counts=("attempt",)))
+            span.end(end_time=event["time_ns"])
         elif kind == "agent" and self._turn:
             self._record_agent(self._turn, event)
         elif kind == "usage":

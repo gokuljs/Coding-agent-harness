@@ -237,3 +237,17 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("new direction", repr(self.requests["first"][-1]))
         self.assertEqual(len(self.requests["other"]), 1)
         self.assertIn("updated", self.results())
+
+    async def test_specialist_retry_count_and_tool_progress_survive_completion(self):
+        async def transient():
+            raise ConnectionRefusedError("private server address")
+
+        self.steps = {"main": [tool("delegate", tasks=[assign("look", "explorer")]), answer("done")],
+                      "look": [transient, tool("read", path="note.md"), answer("found it")]}
+        (self.root / "note.md").write_text("private note")
+        self.assertEqual(await self.run_prompt(), ["done"])
+        events = [e for e in self.events if e["type"] == "agent"]
+        self.assertEqual(events[-1]["retries"], 1)
+        self.assertIn("retry", [e["reason"] for e in events])
+        self.assertTrue(any("read" in e["detail"] for e in events if e["status"] == "running"))
+        self.assertNotIn("private server address", str(events))

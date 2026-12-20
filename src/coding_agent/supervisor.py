@@ -94,6 +94,7 @@ class Supervisor:
                 roles = {role.name: role for role in BUILTINS}
         self.roles = dict(roles)
         self.spending = Spending(settings, self.remote)
+        self.spending.on_retry = self._retry
         self.model = root._model
         root._model = self.spending.wrap(self.model)
         self.solo = False
@@ -112,6 +113,7 @@ class Supervisor:
         self.conflicts.clear()
         self.events = {}
         self.repairs = {}
+        self.retries = {}
         self.root.feedback.repairs = RepairLedger().scope()
         self.unverified = {}
 
@@ -127,11 +129,33 @@ class Supervisor:
         self.root._send(event)
         self.root._trace(lambda t: t.observe("usage", event))
 
+    def _retry(self, key, attempt):
+        detail = f"Retrying a temporary model error. Attempt {attempt} of 2."
+        if not key:
+            self.root._send({"type": "warning", "message": detail})
+            self.root._trace(lambda t: t.observe("model_retry", {"attempt": attempt}))
+            return
+        self.retries[key] = self.retries.get(key, 0) + 1
+        self._progress(key, detail, "retry")
+
+    def _progress(self, key, detail, reason=""):
+        # A cancelled invocation can report shutdown after steering has
+        # requeued it. Do not resurrect the previous assignment.
+        current = self.events[key]
+        if current["status"] != "running":
+            return
+        engine = self.sessions[key].feedback
+        self.repairs[key] = engine.repair_attempts
+        self._event({**current, "detail": detail, "reason": reason,
+                     "files": sorted(engine.state.changed_files),
+                     "checks": [f"{c.name} {r.status}" for c, r in engine.state.results.items()]})
+
     def _event(self, data):
         key = data["id"]
         self.events[key] = data
         event = {**data, "prompt_id": self.prompt_id, **self.spending.usage(key),
-                 "repairs": self.repairs.get(key, 0)}
+                 "repairs": self.repairs.get(key, 0),
+                 "retries": data["retries"] + self.retries.get(key, 0)}
         self.root._send(event)
         self.root._trace(lambda t: t.observe("agent", event))
 
@@ -307,7 +331,9 @@ class Supervisor:
         errors = []
 
         def receive(event):
-            if event.get("role") == "assistant":
+            if event["type"] == "tool" and event["phase"] == "started":
+                self._progress(task.id, f"Running {event['name']}")
+            elif event.get("role") == "assistant":
                 answers.append(event["text"])
             elif event["type"] == "error":
                 errors.append(event["message"][:500])
@@ -325,6 +351,7 @@ class Supervisor:
         child._in_turn = True
         child._turn_id = self.root._turn_id
         self.sessions[task.id] = child
+        engine.on_result = lambda run, result: self._progress(task.id, f"{run.check.name} {result.status}")
         if child._local:
             child._local.private = True
         if role.writer and task.role != "debugger":

@@ -53,6 +53,7 @@ def _dollars(value):
 
 class Spending:
     def __init__(self, settings: dict[str, str], remote: MicroVMTools | None = None):
+        self.on_retry = None
         self._provider = settings.get("CODING_AGENT_PROVIDER", "").lower()
         self._model_limit = _setting(settings, "CIPHER_MODEL_BUDGET_USD")
         self._call_limit = _setting(settings, "CIPHER_MODEL_MAX_CALL_USD")
@@ -202,4 +203,6 @@ class _Measured:
             finally:
                 self.spending._reserved -= reservation
                 self.spending._released.set()
+            if self.spending.on_retry:
+                self.spending.on_retry(self.task_id, attempt + 1)
             await asyncio.sleep(delay)
