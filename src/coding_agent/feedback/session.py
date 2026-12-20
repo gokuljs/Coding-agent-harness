@@ -9,12 +9,13 @@ from tempfile import TemporaryDirectory
 from time import monotonic_ns
 from uuid import uuid4
 
+from ..local_actions import _blocking
 from ..microvm_workspace import decode_manifest, exportable, path_parts
 from ..tools import _ProcessOutput, _capture
 from .changes import Snapshot
 from .discovery import IGNORED
 from .engine import FeedbackEngine
-from .execution.processes import ProcessManager
+from .local_checks import LocalChecks
 from .permissions import VerificationCommand
 from .providers import ProviderSet
 
@@ -22,10 +23,11 @@ from .providers import ProviderSet
 class VerificationSession:
     """The scheduler serializes launches so only one approval can be pending."""
 
-    def __init__(self, engine: FeedbackEngine, approve, remote=None):
+    def __init__(self, engine: FeedbackEngine, approve, remote=None, *, dependencies=None):
         self.engine = engine
         self.approve = approve
         self.remote = remote
+        self.dependencies = dependencies
         self.mirror = None
         if remote is not None:
             self.mirror = TemporaryDirectory(prefix="cipher-source-")
@@ -33,8 +35,11 @@ class VerificationSession:
             engine.root.mkdir()
             engine.refresh = self.refresh
         self.root = engine.root
-        self.manager = remote.processes if remote else ProcessManager(self.root)
-        self.provider = ProviderSet(self.root, self, self.authorize, self.execute, effective_root=self.manager.root)
+        self.manager = remote.processes if remote else None
+        self.provider = ProviderSet(self.root, self, self.authorize, self.execute,
+                                    effective_root=self.manager.root if remote else self.root)
+        self.guard_launch = None
+        self.isolated = False
         self._pending = None
         engine.providers.append(self.provider)
 
@@ -77,10 +82,21 @@ class VerificationSession:
                 str(self.remote.root), tuple(argv), str(self.manager.root / directory), "microvm",
                 f"{self.remote.image}@{self.remote.version}", digest,
             )
-        return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions)
+        packages = self.dependencies.installed_paths() if self.dependencies else {}
+        return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions,
+                                       packages=packages)
 
     async def authorize(self, argv, cwd, definitions) -> str | None:
         self._pending = None
+        self.guard_launch = None
+        if not self.remote:
+            # A language server can keep writing after it replies. Give the next
+            # check a fresh private tree and terminate the previous process.
+            await self.end_task()
+            self.manager = LocalChecks(self.root, dependencies=self.dependencies)
+            await _blocking(self.manager.sandbox.verify)
+            self.provider.effective_root = self.manager.root
+            self.isolated = True
         approved = None
 
         async def resolve():
@@ -90,13 +106,13 @@ class VerificationSession:
 
         if not await self.approve(resolve) or approved is None:
             return None
-        self._pending = approved, definitions
+        self._pending = approved, definitions, self.guard_launch
         return approved.fingerprint
 
     async def start(self, key, argv, cwd):
         if self._pending is None:
             raise PermissionError("Verification requires approval.")
-        approved, definitions = self._pending
+        approved, definitions, guard = self._pending
         self._pending = None
         if self.remote:
             # LSP uses guest absolute paths. Short checks use the discovery mirror.
@@ -108,9 +124,14 @@ class VerificationSession:
                 key, argv, cwd.relative_to(self.root), digest=approved.definition_digest,
                 definitions=self._relative(definitions),
             )
+        if cwd.is_relative_to(self.manager.root):
+            cwd = self.root / cwd.relative_to(self.manager.root)
+        await _blocking(self.manager.work.prepare)
         if approved != await self._resolve(argv, cwd, definitions):
             raise PermissionError("The approved command changed before execution.")
-        return await self.manager.start(key, argv, cwd)
+        if guard:
+            guard()
+        return await self.manager.start(key, argv, cwd.relative_to(self.root))
 
     async def stop(self, key):
         await self.manager.stop(key)
@@ -146,11 +167,19 @@ class VerificationSession:
             stderr.decode("utf-8", "replace"), (monotonic_ns() - started) // 1_000_000,
         )
 
-    async def close(self):
+    async def end_task(self):
+        self._pending = self.guard_launch = None
+        self.isolated = False
         try:
             await self.provider.close()
         finally:
+            if not self.remote and self.manager:
+                await self.manager.close()
+                self.manager = None
+
+    async def close(self):
+        try:
+            await self.end_task()
+        finally:
             if self.mirror:
                 self.mirror.cleanup()
-            else:
-                await self.manager.close()

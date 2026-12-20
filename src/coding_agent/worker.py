@@ -19,7 +19,6 @@ from coding_agent.context.limits import ModelLimits
 from coding_agent.context.project import ProjectContext
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.providers.review import ReviewProvider
-from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
@@ -157,7 +156,7 @@ async def _serve(
         sandbox_activity=_sandbox_activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
-    session.verification = VerificationSession(feedback, session.approve_verification, remote)
+    session.configure_verification(remote)
     feedback.providers.append(ReviewProvider(
         feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
     ))

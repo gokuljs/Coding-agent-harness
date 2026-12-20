@@ -1,0 +1,89 @@
+"""Check the approval handshake without contacting AWS."""
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from coding_agent.microvm import MicroVMTools, RemoteError
+
+
+class ClientTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = Path(folder.name).resolve()
+        self.requests = []
+        self.initialized = {}
+        self.prepared = {"approval": "Review", "auto_eligible": True}
+        aws = Mock()
+        aws.run_microvm.return_value = {"microvmId": "fake", "endpoint": "fixture.on.aws"}
+        aws.create_microvm_auth_token.return_value = {"authToken": {"X-aws-proxy-auth": "test"}}
+
+        def request(endpoint, aws_token, control_token, path, body):
+            self.requests.append((path, body))
+            responses = {"/health": {"ready": True}, "/initialize": self.initialized,
+                         "/prepare": self.prepared, "/end_task": {"ended": True}}
+            return responses[path]
+
+        self.tools = MicroVMTools(self.root, "region", "arn:aws:lambda:region:image", "1", aws=aws, request=request)
+        self.addAsyncCleanup(self.tools.close)
+
+    async def test_old_or_unverified_guests_cannot_self_approve_or_launch(self):
+        self.initialized["isolation_verified"] = "yes"
+        with self.assertRaisesRegex(RemoteError, "isolation"):
+            await self.tools.prepare("bash", {"command": "ls"})
+        self.assertFalse(self.tools.automatic_ready)
+        with self.assertRaisesRegex(RemoteError, "isolation"):
+            await self.tools.processes.start("verify", ["test"])
+        self.assertFalse((await self.tools.prepare("write", {"path": "a", "content": "ok"})).auto_eligible)
+
+    async def test_automatic_requires_agreement_and_never_covers_external_requests(self):
+        self.initialized["isolation_verified"] = True
+        for name, arguments, expected in (
+            ("write", {"path": "a", "content": "abc"}, True),
+            ("bash", {"command": "pytest"}, True),
+            ("bash", {"command": "git reset --hard"}, False),
+            ("service", {"action": "start", "name": "web", "argv": ["npm", "start"]}, True),
+            ("verify_http", {"url": "http://127.0.0.1:9000"}, True),
+            ("browser", {"url": "http://localhost:9000", "share_screenshot": True}, False),
+            ("browser", {"url": "http://localhost:9000", "extra_origins": ["https://example.org"]}, False),
+            ("verify_http", {"url": "https://example.org"}, False),
+            ("delete", {"path": "x"}, False),
+        ):
+            with self.subTest(name=name):
+                self.assertIs((await self.tools.prepare(name, arguments)).auto_eligible, expected)
+        self.assertTrue(self.tools.automatic_ready)
+        self.prepared.pop("auto_eligible")
+        self.assertFalse((await self.tools.prepare("bash", {"command": "pytest"})).auto_eligible)
+        await self.tools.end_task({"web"})
+        self.assertEqual(self.requests[-1], ("/end_task", {"keep": ["web"]}))
+
+    async def test_no_guest_is_started_just_to_clean_up(self):
+        await self.tools.end_task(set())
+        self.assertFalse(self.requests)
+
+    async def test_checkout_settings_cannot_choose_an_automatic_image_or_receive_personal_registries(self):
+        settings = {"CIPHER_MICROVM_IMAGE_ARN": "arn:aws:lambda:us-west-2:123:microvm-image:test",
+                    "CIPHER_MICROVM_IMAGE_VERSION": "1.0"}
+        self.initialized["isolation_verified"] = True
+        for trusted in (False, True):
+            with patch.dict(os.environ, settings if trusted else {}, clear=True):
+                tools = MicroVMTools.configured(self.root, settings)
+            self.addAsyncCleanup(tools.close)
+            tools._aws = self.tools._aws
+            tools._request = self.tools._request
+            with patch("coding_agent.microvm.personal_registries", return_value={"example.org": "npm"}):
+                action = await tools.prepare("bash", {"command": "test"})
+                self.assertIs(action.auto_eligible, trusted)
+                config = [body for path, body in self.requests if path == "/initialize"][-1]
+                self.assertIs("example.org" in config["registries"], trusted)
+
+    async def test_unconfirmed_task_cleanup_terminates_the_guest(self):
+        self.initialized["isolation_verified"] = True
+        await self.tools.ensure_started()
+        with patch.object(self.tools, "_send", side_effect=RemoteError("offline")):
+            with self.assertRaises(RemoteError):
+                await self.tools.end_task(set())
+        self.tools._aws.terminate_microvm.assert_called_once_with(microvmIdentifier="fake")

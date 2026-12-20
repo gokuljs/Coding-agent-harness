@@ -276,12 +276,11 @@ class ProviderSet:
         try:
             if not action.document:
                 return await self._command(package, action.argv, check.name.partition(":")[0])
-            location = self._location(action)
             try:
                 grant = await self.authorize(action.argv, package.root, self._definitions(package))
                 if not grant:
                     return CheckResult("denied")
-                report = await self.servers.diagnostics(*location, grant=grant)
+                report = await self.servers.diagnostics(*self._location(action), grant=grant)
             except (OSError, TimeoutError, EOFError, LanguageServerError):
                 if action.fallback:
                     return await self._command(package, action.fallback)
@@ -300,11 +299,10 @@ class ProviderSet:
             target = self._actions.get(check)
             if target is None:
                 raise ValueError("Cannot read the language server definition.")
-            location = self._location(target)
             grant = await self.authorize(target.argv, target.package.root, self._definitions(target.package))
             if not grant:
                 return "Language server use denied."
-            return await self.servers.query(request, *location, grant=grant)
+            return await self.servers.query(request, *self._location(target), grant=grant)
         raise ValueError("No language server configured for this document.")
 
     async def close(self) -> None:

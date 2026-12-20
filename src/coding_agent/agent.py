@@ -9,6 +9,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
+from pathlib import Path
 from time import monotonic_ns
 from typing import Any, Literal, Protocol
 from uuid import uuid4
@@ -36,6 +37,7 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.destructive import destructive_git
 from coding_agent.feedback.changes import Snapshot
 from coding_agent.feedback.configuration import load_settings as feedback_settings
 from coding_agent.feedback.engine import FeedbackEngine
@@ -47,8 +49,10 @@ from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.memory.extraction import redact
+from coding_agent.local_actions import LocalActions
+from coding_agent.local_services import LocalServices
 from coding_agent.recording import serialize_model_request, serialize_model_response
-from coding_agent.tools import CommandResult
+from coding_agent.tools import CommandResult, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
 from coding_agent.trace_payloads import contains_credentials, trace_event
 
@@ -149,6 +153,12 @@ class AgentSession:
         self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
+        local = getattr(tools, "tools", tools)
+        self._local = LocalActions(local, self._review_changes) if isinstance(local, WorkspaceTools) else None
+        self._services = LocalServices(local.root, dependencies=self._local.dependencies) if self._local else None
+        self._running_servers: set[str] = set()
+        self._keep_servers: set[str] = set()
+        self._reviewing_changes = False
         self._send = emit
         self._max_model_calls = max_model_calls
         self._observe = observe
@@ -176,6 +186,10 @@ class AgentSession:
         self._steering: deque[str] = deque()
         self._task: asyncio.Task[None] | None = None
         self._approval: tuple[str, asyncio.Future[ApprovalDecision]] | None = None
+        self._allow_all = False
+        self._approve_all = False
+        self._approval_revision = 0
+        self._in_turn = False
         self._closed = False
         self._command: str | None = None
         self._notify_pending = False
@@ -211,6 +225,22 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "keep_service":
+            name = message.get("name")
+            if (not self._in_turn or not isinstance(name, str) or name not in self._running_servers
+                    or (self._services and not self._services.keep(name))):
+                self._error("Choose a running service from this task.")
+                return
+            self._keep_servers.add(name)
+            self._send({"type": "warning", "message": f"Keeping {name} running until stopped or Cipher exits."})
+            return
+        if message.get("type") == "approvals_off":
+            self._record("input", {"message": message})
+            if self._approve_all:
+                self._set_approval_state(False)
+            else:
+                self._send({"type": "warning", "message": "Approve all is already off."})
+            return
         if message.get("type") == "cancel_verification":
             if not self.feedback or not await self.feedback.cancel():
                 self._send({"type": "warning", "message": "No verification checks are running."})
@@ -460,6 +490,17 @@ class AgentSession:
     async def _decide_memory(self, name: str, details: str) -> ApprovalDecision:
         return await self._request_approval(name, details, tool_call_id=uuid4().hex)
 
+    async def _review_changes(self, preview: str) -> bool:
+        if self._closed or self._steering:
+            return False
+        self._reviewing_changes = True
+        try:
+            decision = await self._request_approval("apply_changes", preview, tool_call_id=uuid4().hex)
+            self._status("tool")
+            return decision == "approved" and not self._closed and not self._steering
+        finally:
+            self._reviewing_changes = False
+
     def _update_pending(self) -> None:
         if self._project:
             self._pending_count = self._project.memory.pending_count
@@ -477,10 +518,20 @@ class AgentSession:
             clear_logs()
         if runtime := getattr(self._tools, "runtime", None):
             await runtime.close()
+        if self._services:
+            await self._services.close()
         if self.feedback:
             await self.feedback.close()
         if self.verification:
             await self.verification.close()
+
+    def configure_verification(self, remote=None) -> None:
+        if not self.feedback or self.verification:
+            raise RuntimeError("Verification needs a feedback engine and can only be configured once.")
+        self.verification = VerificationSession(
+            self.feedback, self.approve_verification, remote,
+            dependencies=self._local.dependencies if self._local else None,
+        )
 
     async def approve_verification(
         self, command: Callable[[], VerificationCommand | Awaitable[VerificationCommand]],
@@ -492,23 +543,53 @@ class AgentSession:
         if self._closed or self._steering or self._approval:
             return False
         request = await resolve()
-        if self.trust.trusted(request):
+        protected = destructive_git("verification", {"argv": request.argv})
+        local = (not protected and self._in_turn and self.verification is not None
+                 and self.verification.isolated)
+        if local and self._approve_all:
+            self.verification.guard_launch = self._grant_guard()
+            return True
+        if (not protected and self._in_turn and self._sandbox_activity is not None
+                and getattr(self._tools, "automatic_ready", False) is True):
+            return True
+        if not protected and self.trust.trusted(request):
             return True
         self._trust_requested = False
         self._verification_prompt = True
         try:
-            decision = await self._request_approval("verification", request.preview, tool_call_id=uuid4().hex)
+            decision = await self._request_approval(
+                "destructive_git" if protected else "verification", request.preview,
+                tool_call_id=uuid4().hex, allow_all=local,
+            )
             if decision != "approved" or self._closed or self._steering:
                 return False
+            if local and self._approve_all:
+                self.verification.guard_launch = self._grant_guard()
             if request != await resolve():
                 self._send({"type": "warning", "message": "The check changed during approval. It did not run."})
                 return False
-            if self._trust_requested:
+            if self._trust_requested and not protected:
                 self.trust.grant(request)
             return True
         finally:
             self._verification_prompt = False
             self._trust_requested = False
+
+    def _set_approval_state(self, active: bool) -> None:
+        if self._approve_all != active:
+            self._approval_revision += 1
+            self._approve_all = active
+            self._send({"type": "approval_state", "active": active})
+
+    def _grant_guard(self) -> Callable[[], None]:
+        revision = self._approval_revision
+
+        def check():
+            if (not self._in_turn or self._closed or self._steering or not self._approve_all
+                    or self._approval_revision != revision):
+                raise PermissionError("The task approval is no longer active.")
+
+        return check
 
     def _accept_approval(self, message: dict[str, Any]) -> None:
         approved = message.get("approved")
@@ -522,6 +603,12 @@ class AgentSession:
         if message.get("approval_id") != approval_id or decision.done():
             self._error("This approval is no longer pending.")
             return
+        if "all" in message:
+            if (message["all"] is not True or not approved or not self._allow_all
+                    or message.get("trust") or message.get("cancelled")):
+                self._error("Approve all is unavailable for this decision.")
+                return
+            self._set_approval_state(True)
         if self._verification_prompt and approved:
             self._trust_requested = message.get("trust") is True
         if self._command and message.get("cancelled") is True:
@@ -574,6 +661,7 @@ class AgentSession:
         self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._project or self._private else prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
+        self._in_turn = True
         try:
             self._message("user", prompt)
             try:
@@ -593,6 +681,9 @@ class AgentSession:
                     self._steering.clear()
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
+            self._in_turn = False
+            self._set_approval_state(False)
+            await self._end_task()
             if self._project and not self._closed:
                 if self.feedback and outcome == "completed":
                     self._project.memory.propose_lessons(self.feedback.state.history)
@@ -600,6 +691,37 @@ class AgentSession:
                     self._update_pending()
                     self._notify_pending = True
             self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
+
+    async def _end_task(self):
+        keep, self._keep_servers = self._keep_servers, set()
+        self._running_servers.clear()
+        try:
+            if self.verification:
+                if self.feedback:
+                    await self.feedback.cancel()
+                await self.verification.end_task()
+        finally:
+            if self._local:
+                await asyncio.gather(self._local.end_task(), self._services.end_task())
+            elif self._sandbox_activity and (finish := getattr(self._tools, "end_task", None)):
+                try:
+                    await finish(keep)
+                except Exception:
+                    self._error("Could not confirm MicroVM cleanup. Restart the sandbox before continuing.")
+
+    def _service_result(self, arguments, result):
+        name = arguments.get("name")
+        if not isinstance(name, str):
+            return
+        with suppress(ValueError, TypeError):
+            state = json.loads(result)
+            if isinstance(state, dict):
+                if state.get("status") in {"ready", "running"} and arguments.get("action") == "start":
+                    self._running_servers.add(name)
+                    self._send({"type": "warning", "message": f"{name} is running. Enter /keep {name} to keep it after this task."})
+                elif state.get("status") in {"stopped", "crashed", "exited", "timeout"}:
+                    self._running_servers.discard(name)
+                    self._keep_servers.discard(name)
 
     async def _request_model(self) -> tuple[PreparedRequest, ModelResponse]:
         request = self._prepare()
@@ -866,7 +988,7 @@ class AgentSession:
             self._private = contains_credentials(payload)
         # Verification previews and grants are local controls. Replay consumes
         # the resulting evidence without opening a prompt or consulting grants.
-        if self._verification_prompt and (
+        if (self._verification_prompt or self._reviewing_changes) and (
             kind == "approval_decision"
             or (kind == "input" and payload["message"].get("type") == "approval")
             or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
@@ -890,7 +1012,11 @@ class AgentSession:
     async def _before_tool(
         self, name: str, arguments: dict[str, Any],
     ) -> tuple[FeedbackEngine | None, Snapshot | None]:
-        if self.feedback and name in {"write", "edit", "bash", "service", "terminal", "browser", "verify_http"}:
+        if self.feedback and name in {"write", "edit", "delete", "bash", "service", "terminal", "browser", "verify_http"}:
+            if name in {"write", "edit", "delete"}:
+                path = Path(arguments["path"])
+                if path.is_absolute() and not path.is_relative_to(self.feedback.root):
+                    return None, None
             return self.feedback, await self.feedback.before_tool(name, arguments)
         return None, None
 
@@ -901,6 +1027,12 @@ class AgentSession:
         name = call.tool_name
         call_id = call.tool_call_id
         self._status("tool")
+        guard = None
+
+        def check_grant():
+            if guard:
+                guard()
+
         try:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
@@ -909,6 +1041,10 @@ class AgentSession:
                     prepared = LocalTool(None, lambda: self.verification.query(arguments))
                 elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
+                elif self._services and name in {"terminal", "service"}:
+                    prepared = await self._services.prepare(name, arguments)
+                elif self._local and name in {"read", "grep", "glob", "write", "edit", "bash", "command_output"}:
+                    prepared = await self._local.prepare(name, arguments, guard=check_grant)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
@@ -924,11 +1060,20 @@ class AgentSession:
                     "type": type(error).__name__, "message": str(error),
                 }, tool_call_id=call_id)
                 raise
-            self._record("tool_prepared", {"approval": approval}, tool_call_id=call_id)
+            eligible = (self._in_turn and getattr(prepared, "auto_eligible", False) is True
+                        and not destructive_git(name, arguments))
+            remote = self._sandbox_activity is not None
+            automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._approve_all)
+            self._record("tool_prepared", {
+                "approval": approval, **({"auto_eligible": True} if eligible else {}),
+                **({"automatic": True} if automatic else {}),
+            }, tool_call_id=call_id)
             if self._steering:
                 return self._result(call, _STEERED, "interrupted")
-            if approval is not None:
-                decision = await self._request_approval(name, approval, tool_call_id=call_id)
+            if approval is not None and not automatic:
+                decision = await self._request_approval(
+                    name, approval, tool_call_id=call_id, allow_all=eligible and not remote,
+                )
                 if decision == "steered":
                     return self._result(call, _STEERED, "interrupted")
                 if decision == "expired":
@@ -939,10 +1084,13 @@ class AgentSession:
 
             # Preserve an accepted tool approval, but honor new steering while
             # the baseline or its separate approval is still pending.
+            if eligible and not remote and self._approve_all:
+                guard = self._grant_guard()
             queued = len(self._steering)
             monitor, before = await self._before_tool(name, arguments)
             if len(self._steering) > queued:
                 return self._result(call, _STEERED, "interrupted")
+            check_grant()
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)
@@ -950,6 +1098,8 @@ class AgentSession:
                     result = None
                     try:
                         result = await prepared.execute()
+                        if name == "service":
+                            self._service_result(arguments, result)
                     finally:
                         if monitor and not self._closed:
                             await monitor.after_tool(name, arguments, before, result)
@@ -975,19 +1125,29 @@ class AgentSession:
             return self._result(call, str(result), outcome)
         return self._finish_tool(call, result)
 
-    async def _request_approval(self, name: str, details: str, *, tool_call_id: str) -> ApprovalDecision:
+    async def _request_approval(
+        self, name: str, details: str, *, tool_call_id: str, allow_all: bool = False,
+    ) -> ApprovalDecision:
         approval_id = uuid4().hex
+        revision = self._approval_revision
         decision = asyncio.get_running_loop().create_future()
         self._approval = approval_id, decision
+        self._allow_all = allow_all and self._in_turn and self._sandbox_activity is None
         try:
             with self._stage("approval", name) as stage:
                 self._status("approval")
                 self._emit(
-                    {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details}
+                    {"type": "approval_required", "approval_id": approval_id, "name": name, "details": details,
+                     **({"allow_all": True} if self._allow_all else {})}
                 )
                 try:
                     async with asyncio.timeout(self._approval_timeout):
                         resolved = await decision
+                    # The input loop can receive /approvals off before this
+                    # coroutine resumes after accepting Approve all.
+                    if (resolved == "approved" and self._allow_all and not self._approve_all
+                            and revision != self._approval_revision):
+                        resolved = "denied"
                 except TimeoutError:
                     resolved = "expired"
                     self._error("Approval expired. The tool did not run.")
@@ -1003,6 +1163,7 @@ class AgentSession:
                 return resolved
         finally:
             self._approval = None
+            self._allow_all = False
             if not self._closed:
                 self._emit({"type": "approval_resolved", "approval_id": approval_id})
 

@@ -19,8 +19,12 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
+from pydantic_ai.tools import ToolDefinition
+
 from coding_agent.feedback.execution.remote import RemoteProcesses
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
+from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, routine
+from coding_agent.microvm_registry import personal_registries
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, managed_memory, path_parts
 from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
 
@@ -100,6 +104,7 @@ class RemoteTool:
     approval: str | None
     label: str
     share_screenshot: bool = False
+    auto_eligible: bool = False
 
     async def execute(self) -> str:
         return await self.registry.execute(self.call_id, self.label, share_screenshot=self.share_screenshot)
@@ -177,7 +182,9 @@ class MicroVMTools:
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._closed = False
         self._launch_token = uuid4().hex
-        self.processes = RemoteProcesses(self.ensure_started, self._send)
+        self._trusted_image = True
+        self._isolated = False
+        self.processes = RemoteProcesses(self._commands_ready, self._send)
 
     @classmethod
     def configured(
@@ -199,7 +206,16 @@ class MicroVMTools:
             raise ValueError("Set CIPHER_MICROVM_IMAGE_VERSION and use the image's AWS region.")
         tools = cls(root, region, image, version, activity=activity)
         tools.profile = profile
+        tools._trusted_image = profile is not None or (
+            image == os.environ.get("CIPHER_MICROVM_IMAGE_ARN")
+            and version == os.environ.get("CIPHER_MICROVM_IMAGE_VERSION")
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version) is not None
+        )
         return tools
+
+    @property
+    def automatic_ready(self) -> bool:
+        return self._trusted_image and self._isolated and not self._closed
 
     def report(self, label: str, text: str) -> None:
         if self.activity is not None:
@@ -207,7 +223,19 @@ class MicroVMTools:
 
     @property
     def definitions(self):
-        return workspace_tool_definitions()
+        definitions = workspace_tool_definitions()
+        for tool in definitions:
+            if tool.name == "bash":
+                tool.description = (
+                    "Run a shell command inside the MicroVM. Package managers use the approved mirror. "
+                    "For internet requests use verify_http. To remove an existing entry use delete."
+                )
+        definitions.append(ToolDefinition(
+            name="delete", description="Ask to remove one guest file or empty directory.",
+            parameters_json_schema={"type": "object", "properties": {"path": {"type": "string"}},
+                                   "required": ["path"], "additionalProperties": False}, strict=False,
+        ))
+        return definitions
 
     def _client(self):
         if self._aws is None:
@@ -250,6 +278,7 @@ class MicroVMTools:
     async def _start(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
+        registries = await asyncio.to_thread(personal_registries, self.root) if self._trusted_image else {}
         self.original_upload = await asyncio.to_thread(collect_workspace, self.root)
         # /apply advances the local patch baseline, never the original review snapshot.
         self.baseline = [dict(item) for item in self.original_upload]
@@ -293,7 +322,12 @@ class MicroVMTools:
             if (health.get("profile") != self.profile or not isinstance(layers, list)
                     or not all(isinstance(name, str) for name in layers) or sorted(layers) != required):
                 raise RemoteError("The guest does not match the approved profile and capabilities.")
-        await self._send("/initialize", {"files": self.baseline})
+        info = await self._send("/initialize", {"files": self.baseline, "registries": registries})
+        self._isolated = info.get("isolation_verified") is True
+        if not self._isolated:
+            self.report("Guest commands disabled", ISOLATION_REQUIRED)
+        elif not self._trusted_image:
+            self.report("Manual guest approvals", "Pin the MicroVM image ARN and version in the launching shell.")
         self.report("Workspace ready", f"{self.vm_id} · {len(self.baseline)} files")
         if not self._closed:
             self._heartbeat_task = asyncio.create_task(self._heartbeat())
@@ -306,6 +340,25 @@ class MicroVMTools:
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
+
+    async def _commands_ready(self) -> None:
+        await self.ensure_started()
+        if not self._isolated:
+            raise RemoteError(ISOLATION_REQUIRED)
+
+    async def end_task(self, keep: set[str]) -> None:
+        if self._closed or not self._isolated:
+            return
+        try:
+            result = await self._send("/end_task", {"keep": sorted(keep)})
+            if result.get("ended") is not True:
+                raise RemoteError("The guest did not confirm task cleanup.")
+        except (RemoteError, asyncio.CancelledError):
+            # Do not let a process of uncertain ownership reach the next task.
+            self.processes.keys.clear()
+            await self.close()
+            raise
+        self.processes.keys.clear()
 
     async def ensure_started(self) -> None:
         if self._closed:
@@ -320,15 +373,23 @@ class MicroVMTools:
 
     async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
         await self.ensure_started()
+        if name in PROCESS_TOOLS and not self._isolated:
+            raise RemoteError(ISOLATION_REQUIRED)
         call_id = uuid4().hex
         response = await self._send("/prepare", {"call_id": call_id, "name": name, "arguments": arguments})
         approval = response.get("approval")
         if approval is not None and not isinstance(approval, str):
             raise RemoteError("The MicroVM runner returned an invalid approval preview.")
+        if not approval and (
+            name in {"delete", "write", "edit", "bash", "verify_http", "browser"}
+            or name in {"service", "terminal"} and arguments.get("action") in {"start", "interact"}
+        ):
+            raise RemoteError("The MicroVM runner omitted a required approval preview.")
         share = name == "browser" and arguments.get("share_screenshot") is True
         if share:
             approval = "Send the guest screenshot to the configured vision model?\n" + (approval or "")
-        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}", share)
+        eligible = self.automatic_ready and response.get("auto_eligible") is True and routine(name, arguments)
+        return RemoteTool(self, call_id, approval, f"{name} · {tool_call_id} · {self.vm_id}", share, eligible)
 
     async def execute(self, call_id: str, label: str, *, share_screenshot: bool = False) -> str:
         if self._closed:

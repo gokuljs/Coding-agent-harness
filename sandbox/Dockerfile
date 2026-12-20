@@ -1,6 +1,8 @@
 FROM public.ecr.aws/lambda/microvms:al2023-minimal
 
-RUN dnf install -y bash git-core nodejs22 nodejs22-npm python3.12 python3.12-pip shadow-utils tar gzip \
+RUN dnf install -y bash git-core iproute util-linux-core libseccomp nodejs22 nodejs22-npm python3.12 python3.12-pip shadow-utils tar gzip \
+    && test -x /usr/sbin/ip && test -x /usr/bin/unshare \
+    && python3.12 -IS -c 'import ctypes; ctypes.CDLL("libseccomp.so.2")' \
     && dnf clean all \
     && npm-22 install --global --prefix /usr/local bun@1.3.14 \
     && npm-22 cache clean --force \

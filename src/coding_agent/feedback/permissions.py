@@ -129,28 +129,47 @@ class VerificationCommand:
 
     @classmethod
     def local(cls, root: Path, argv: Sequence[str], cwd: Path, definitions: Iterable[Path] = (), *,
-              search_path: str | None = None):
+              search_path: str | None = None, packages: dict[Path, Path] | None = None):
         root = root.resolve(strict=True)
         cwd = (root / cwd).resolve(strict=True)
         if not cwd.is_relative_to(root) or not cwd.is_dir() or not argv:
             raise ValueError("Select a verification command inside this workspace.")
         search = search_path or os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
-        executable = shutil.which(str(cwd / argv[0]) if "/" in argv[0] else argv[0], path=search)
-        if not executable:
+        def installed(path: Path) -> Path:
+            if packages and ".." not in path.parts:
+                for parent in path.parents:
+                    if parent in packages:
+                        return packages[parent] / path.relative_to(parent)
+            return path
+
+        if "/" in argv[0]:
+            executable = cwd / argv[0]
+        else:
+            found = shutil.which(argv[0], path=search)
+            if not found:
+                raise FileNotFoundError("Verification executable unavailable.")
+            executable = Path(found)
+        if not shutil.which(str(installed(executable))):
             raise FileNotFoundError("Verification executable unavailable.")
         paths = project_inputs(root, cwd, argv, definitions)
-        paths.add(Path(executable))
+        paths.add(executable)
         identity = hashlib.sha256()
         for folder in (() if search_path else (root, cwd)):
             info = folder.stat()
             identity.update(f"{info.st_dev}:{info.st_ino}\n".encode())
         for path in sorted(paths):
             try:
-                resolved = path.resolve(strict=True)
+                resolved = installed(path).resolve(strict=True)
                 if not resolved.is_file():
                     raise ValueError("Expected a regular verification definition.")
                 with resolved.open("rb") as stream:
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                # Keep the fingerprint stable across fresh copies of identical
+                # packages while still hashing the exact executable being used.
+                for original, private in (packages or {}).items():
+                    if resolved.is_relative_to(private):
+                        resolved = original / resolved.relative_to(private)
+                        break
             except (FileNotFoundError, NotADirectoryError):
                 resolved = path
                 digest = "missing"

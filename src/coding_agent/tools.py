@@ -69,6 +69,13 @@ class _Bash(_Arguments):
     timeout_seconds: int = Field(default=60, ge=1, le=120)
 
 
+class _LocalBash(_Bash):
+    network: bool = Field(
+        default=False,
+        description="Request internet access for this command only, including dependency downloads. Requires approval.",
+    )
+
+
 _WORKSPACE_TOOLS = {
     "command_output": (_LogPage, "Read another page of a truncated Bash log.", "_prepare_log"),
     "read": (_Read, "Read numbered lines from a UTF-8 file.", "_prepare_read"),
@@ -80,14 +87,21 @@ _WORKSPACE_TOOLS = {
 }
 
 
-def workspace_tool_definitions() -> list[ToolDefinition]:
+def workspace_tool_definitions(*, local: bool = False) -> list[ToolDefinition]:
     """Describe the tool catalog without accessing a workspace."""
     from .feedback.providers.runtime import RUNTIME_TOOLS
 
     definitions = []
     for name, (schema, description, *_) in {**_WORKSPACE_TOOLS, **RUNTIME_TOOLS}.items():
+        if local and name == "bash":
+            schema = _LocalBash
+            description = "Run a command inside the Local sandbox. Network access is disabled by default."
         parameters = schema.model_json_schema()
         parameters.pop("title", None)
+        if local and name in {"read", "write", "edit"}:
+            parameters["properties"]["path"]["description"] = (
+                "Workspace-relative file path. An absolute path outside the workspace needs one-time approval."
+            )
         for field in parameters["properties"].values():
             field.pop("title", None)
             field.pop("default", None)
@@ -104,6 +118,7 @@ def workspace_tool_definitions() -> list[ToolDefinition]:
 class PreparedTool:
     approval: str | None
     _action: Callable[[], Awaitable[str]]
+    auto_eligible: bool = False
 
     async def execute(self) -> str:
         try:
@@ -169,11 +184,12 @@ class WorkspaceTools:
 
     def __init__(
         self, root: Path, *, process_runner: _ProcessRunner | None = None,
-        file_owner: tuple[int, int] | None = None, runtime=None,
+        file_owner: tuple[int, int] | None = None, runtime=None, single_link: bool = False,
     ):
         self._run_process = process_runner or _run
         self._logs: dict[str, str] = {}
         self._file_owner = file_owner
+        self._single_link = single_link
         self.root = root.resolve(strict=True)
         info = self.root.stat()
         if not stat.S_ISDIR(info.st_mode):
@@ -186,7 +202,7 @@ class WorkspaceTools:
 
     @property
     def definitions(self) -> list[ToolDefinition]:
-        return workspace_tool_definitions()
+        return workspace_tool_definitions(local=True)
 
     async def prepare(self, name: str, arguments: dict[str, Any]) -> PreparedTool:
         from .feedback.providers.runtime import RUNTIME_TOOLS
@@ -231,7 +247,9 @@ class WorkspaceTools:
     def _prepare_glob(self, args: _Search) -> PreparedTool:
         return self._prepare_search(args, files_only=True)
 
-    def _prepare_search(self, args: _Search, *, files_only: bool) -> PreparedTool:
+    def _prepare_search(
+        self, args: _Search, *, files_only: bool, runner: _ProcessRunner | None = None,
+    ) -> PreparedTool:
         path = self._relative_path(args.path, allow_root=True)
         if "\x00" in args.pattern:
             raise WorkspaceToolError("Search patterns cannot contain a NUL character.")
@@ -249,7 +267,10 @@ class WorkspaceTools:
                 ])
             options.extend(["--iglob", "!.env"])
             search_path = "./-" if path == Path("-") else str(path)
-            result = await self._run_process([_host_executable("rg"), *options, "--", search_path], self.root, 10, stop_on_limit=True)
+            executable = "rg" if runner else _host_executable("rg")
+            result = await (runner or self._run_process)(
+                [executable, *options, "--", search_path], self.root, 10, stop_on_limit=True,
+            )
             if result.timed_out:
                 raise WorkspaceToolError("Search timed out. Narrow the search path or pattern.")
             if not result.truncated and result.exit_code not in (0, 1):
@@ -340,13 +361,13 @@ class WorkspaceTools:
             return log[args.offset:end] + (f"\nNext offset={end}" if end < len(log) else "")
         return PreparedTool(None, read)
 
-    def _prepare_bash(self, args: _Bash) -> PreparedTool:
+    def _prepare_bash(self, args: _Bash, *, runner: _ProcessRunner | None = None) -> PreparedTool:
         if not args.command.strip() or "\x00" in args.command:
             raise WorkspaceToolError("A nonempty Bash command without NUL characters is required.")
         cwd = self._relative_path(args.cwd, allow_root=True)
         with self._directory(cwd) as directory:
             approved_directory = os.fstat(directory)
-        executable = _host_executable("bash")
+        executable = "/bin/bash" if runner else _host_executable("bash")
         absolute_cwd = self.root / cwd
         preview = f"Host Bash in {absolute_cwd}\n\n{args.command}"
 
@@ -354,7 +375,7 @@ class WorkspaceTools:
             with self._directory(cwd) as directory:
                 if not os.path.samestat(approved_directory, os.fstat(directory)):
                     raise WorkspaceToolError("The working directory changed while awaiting approval.")
-            output = await self._run_process(
+            output = await (runner or self._run_process)(
                 [executable, "--noprofile", "--norc", "-c", args.command],
                 absolute_cwd,
                 args.timeout_seconds,
@@ -439,8 +460,7 @@ class WorkspaceTools:
             raise WorkspaceToolError(f"File {path} does not exist.")
         return snapshot
 
-    @staticmethod
-    def _snapshot_in(parent: int, name: str) -> _FileSnapshot | None:
+    def _snapshot_in(self, parent: int, name: str) -> _FileSnapshot | None:
         try:
             descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         except FileNotFoundError:
@@ -449,6 +469,8 @@ class WorkspaceTools:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode):
                 raise WorkspaceToolError("File operations require a regular file.")
+            if self._single_link and info.st_nlink != 1:
+                raise WorkspaceToolError("Cannot access a hard-linked file.")
             data = stream.read(MAX_TEXT_BYTES + 1)
         if len(data) > MAX_TEXT_BYTES:
             raise WorkspaceToolError("This file exceeds the 2 MiB text tool limit.")
@@ -521,12 +543,17 @@ def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool, log: bytearr
     return True
 
 
-async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False) -> _ProcessOutput:
+async def _run(
+    argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False,
+    sandbox_env: dict[str, str] | None = None,
+) -> _ProcessOutput:
     allowed_environment = (
         "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TMP", "TEMP",
         "VIRTUAL_ENV", "CARGO_HOME", "RUSTUP_HOME", "GOROOT", "GOPATH", "JAVA_HOME", "SDKROOT",
     )
-    env = {name: os.environ[name] for name in allowed_environment if name in os.environ}
+    env = sandbox_env if sandbox_env is not None else {
+        name: os.environ[name] for name in allowed_environment if name in os.environ
+    }
     started = monotonic_ns()
     process = await asyncio.create_subprocess_exec(
         *argv,
@@ -561,7 +588,7 @@ async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool 
     except TimeoutError:
         timed_out = True
     finally:
-        if process.returncode is None or timed_out or any(not r.done() or r.cancelled() for r in readers):
+        if sandbox_env is not None or process.returncode is None or timed_out or any(not r.done() or r.cancelled() for r in readers):
             _kill_group(process.pid)
             with suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.gather(process.wait(), *readers, return_exceptions=True), 1)

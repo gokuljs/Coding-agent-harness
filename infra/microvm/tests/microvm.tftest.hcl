@@ -75,15 +75,20 @@ run "private_image_and_operator_permissions" {
     condition     = output.microvm_image_version == "1.0" && output.aws_region == "us-east-1"
     error_message = "Cipher must receive the active image version and launch region."
   }
+  assert {
+    condition     = try(length(aws_lambdamicrovms_image.cipher.additional_os_capabilities), 0) == 0
+    error_message = "Existing deployments must not silently gain OS capabilities."
+  }
 }
 
 run "additional_profiles_are_versioned_and_scoped" {
   command = plan
 
   variables {
-    aws_region        = "us-east-1"
-    artifact_zip      = "tests/fixture.txt"
-    profile_artifacts = { cipher-python = "tests/fixture.txt" }
+    aws_region               = "us-east-1"
+    artifact_zip             = "tests/fixture.txt"
+    profile_artifacts        = { cipher-python = "tests/fixture.txt" }
+    enable_runner_namespaces = true
   }
 
   override_data {
@@ -114,6 +119,14 @@ run "additional_profiles_are_versioned_and_scoped" {
       arn                         = "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher-python"
       latest_active_image_version = "2.0"
     }
+  }
+
+  assert {
+    condition = (
+      contains(aws_lambdamicrovms_image.cipher.additional_os_capabilities, "ALL") &&
+      contains(aws_lambdamicrovms_image.profile["cipher-python"].additional_os_capabilities, "ALL")
+    )
+    error_message = "Opting in must enable namespace setup in base and profile images."
   }
 
   assert {

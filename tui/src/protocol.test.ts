@@ -42,6 +42,28 @@ test("an incomplete approval event fails the transport", async () => {
   await expect(readWorkerEvents(stream, () => {})).rejects.toThrow("ended during an event")
 })
 
+test("only a boolean from the worker can offer or activate task approval", () => {
+  const request = { type: "approval_required", approval_id: "a", name: "edit", details: "diff" } satisfies WorkerEvent
+  const events: WorkerEvent[] = [
+    request, { ...request, allow_all: true }, { ...request, allow_all: false },
+    { type: "approval_state", active: true }, { type: "approval_state", active: false },
+  ]
+  for (const event of events) {
+    expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
+  }
+  expect(() => parseWorkerEvent(JSON.stringify({ ...request, allow_all: "yes" }))).toThrow()
+  expect(() => parseWorkerEvent('{"type":"approval_state","active":1}')).toThrow()
+  expect(() => parseWorkerEvent('{"type":"approval_state"}')).toThrow()
+})
+
+test("task controls never turn into model prompts", () => {
+  expect(parseSubmission(" /approvals off ")).toEqual({ type: "approvals_off" })
+  expect(parseSubmission("/keep web-1")).toEqual({ type: "keep_service", name: "web-1" })
+  for (const input of ["/approvals", "/approvals on", "/approvals off now", "/keep", "/keep a b", "/keep *"]) {
+    expect(() => parseSubmission(input)).toThrow("Use /")
+  }
+})
+
 test("the worker protocol accepts paired stage events and validates duration", () => {
   const start = { type: "stage_started", stage_id: "1", kind: "approval", name: "edit" } satisfies WorkerEvent
   const finish = { type: "stage_finished", stage_id: "1", duration_ms: 1234, outcome: "approved" } satisfies WorkerEvent

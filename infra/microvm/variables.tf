@@ -8,6 +8,12 @@ variable "artifact_zip" {
   type        = string
 }
 
+variable "enable_runner_namespaces" {
+  description = "Grant the trusted runner AWS's ALL OS capabilities option to create isolated task namespaces."
+  type        = bool
+  default     = false
+}
+
 variable "image_name" {
   description = "Name of the reusable Lambda MicroVM image."
   type        = string

@@ -1,6 +1,8 @@
 """Direct HTTP requests that check every redirect and never inherit proxy settings."""
 
 import asyncio
+import ipaddress
+import socket
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
 from time import monotonic
 from typing import Literal
@@ -12,6 +14,21 @@ from ...tools import _Arguments
 from .destinations import Destinations
 
 MAX_RESPONSE = 64 * 1024
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
+
+
+def public_client(scheme, host, port, timeout):
+    """Pin the socket to a public address, keeping the hostname for TLS and Host."""
+    addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    for *_, sockaddr in addresses:
+        ip = ipaddress.ip_address(sockaddr[0])
+        if not ip.is_global or ip.is_multicast or (ip.version == 6 and ip.ipv4_mapped):
+            raise ValueError("Only public internet addresses can be reached from the guest.")
+    address = addresses[0][-1][0]
+    connection = HTTPSConnection if scheme == "https" else HTTPConnection
+    client = connection(host, port, timeout=timeout)
+    client._create_connection = lambda target, *args: socket.create_connection((address, target[1]), *args)
+    return client
 
 
 class HttpRequest(_Arguments):
@@ -34,7 +51,10 @@ def fetch(
         remaining = deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("Request timed out.")
-        client = connection(parts.hostname, parts.port, timeout=remaining)
+        if policy.guest and parts.hostname not in LOOPBACK:
+            client = public_client(parts.scheme, parts.hostname, parts.port, remaining)
+        else:
+            client = connection(parts.hostname, parts.port, timeout=remaining)
         path = parts.path or "/"
         if parts.query:
             path += "?" + parts.query
