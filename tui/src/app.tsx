@@ -6,11 +6,14 @@ import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
-const phaseLabels: Record<Phase, string> = {
-  idle: "Ready",
-  model: "Model running",
-  tool: "Running tool",
-  approval: "Approval needed",
+type WorkerStatus = Phase | "starting" | "disconnected"
+const phaseLabels: Record<WorkerStatus, [string, string]> = {
+  starting: ["Starting worker", "Starting"],
+  disconnected: ["Worker disconnected", "Disconnected"],
+  idle: ["Ready", "Ready"],
+  model: ["Model running", "Model"],
+  tool: ["Running tool", "Tool"],
+  approval: ["Approval needed", "Review"],
 }
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name>"
@@ -59,7 +62,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
-  const [status, setStatus] = useState("Starting worker")
+  const [status, setStatus] = useState<WorkerStatus>("starting")
   const [context, setContext] = useState<ContextUsage | null>(null)
   const [verification, setVerification] = useState<Verification | null>(null)
   const [pending, setPending] = useState(0)
@@ -139,7 +142,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           else addEntry("Agent", event.text, colors.text)
           break
         case "status":
-          setStatus(phaseLabels[event.phase])
+          setStatus(event.phase)
           setConnected(true)
           break
         case "execution_mode":
@@ -176,7 +179,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           setReviewFeedback(null)
           setApprovalChoice(event.name === "retry_save" ? "once" : "deny")
           setApproval(event)
-          setStatus("Approval needed")
+          setStatus("approval")
           break
         case "approval_resolved":
           setApproval((current) => current?.approval_id === event.approval_id ? null : current)
@@ -201,7 +204,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       setExitChoice(null)
       setPending(0)
       setConnected(false)
-      setStatus("Worker disconnected")
+      setStatus("disconnected")
       const endedAt = performance.now()
       setEntries((current) => current.map((entry) => entry.type === "stage" && !entry.finished
         ? { ...entry, finished: { duration_ms: Math.floor(endedAt - entry.startedAt), outcome: "interrupted" } }
@@ -373,35 +376,49 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const reviewFocused = !choosingExit && activeFocus === "review"
   const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
-  const title = executionMode === "local" ? "cipher · Local" : executionMode === "microvm" ? "cipher · MicroVM" : "cipher"
-  const activeTitle = width >= 66 ? "cipher · Local · Sandboxed · Approve all active" : "Approve all active"
   const compact = width < 80
+  const sandbox = compact ? "Sandbox" : "Sandbox (MicroVM)"
+  const mode = executionMode === "microvm" ? sandbox : executionMode === "local" ? "Local" : ""
+  const [fullStatus, shortStatus] = phaseLabels[status]
+  const title = [activeGrant && width < 66 ? "" : "cipher", mode, activeGrant && "Approve all active"]
+    .filter(Boolean).join(width < 44 ? "  " : " · ")
+  const statusLabel = title.length + fullStatus.length + 3 <= width ? fullStatus : shortStatus
   const arrows = stacked ? "↑↓" : "←→"
+
+  // Keep whole shortcuts on one line, in priority order for the focused surface.
+  function hints(first: string, ...rest: string[]) {
+    let line = first
+    for (const hint of rest) {
+      const next = `${line} · ${hint}`
+      if (next.length <= width - 2) line = next
+    }
+    return line
+  }
+
   function placeholder() {
     if (!connected) return "Waiting for the worker"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (width >= composerHint.length + 2) return composerHint
-    if (width >= 50) return "Message cipher · /verify /feedback /checks"
-    return width >= 36 ? "Message cipher · /feedback /checks" : "Message cipher"
+    return hints("Message cipher", "/context", "/verify", "/feedback", "/checks")
   }
 
   function footerHint() {
     if (!connected) return "Ctrl+C exit"
-    if (choosingExit) return "↑↓ select · Enter confirm · Esc cancel"
-    if (checking) return width < 44 ? "Esc stop checks · Enter send" : "Esc stop checks · Tab focus · Enter send"
+    if (choosingExit) return hints(width < 40 ? "↑↓" : "↑↓ select", "Enter confirm", "Esc cancel")
+    if (checking) return transcriptFocused
+      ? hints("Esc stop checks", "Tab compose", "PgUp/PgDn scroll")
+      : hints("Esc stop checks", "Enter send", "Tab transcript")
     if (reviewFocused) {
-      if (reviewFeedback) return compact ? "Tab focus · Esc compose" : "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
-      if (confirmingTrust) return `${arrows} · Enter confirm · Esc back`
-      if (memory) return compact ? `${arrows} · Enter confirm · Esc cancel` : "←→ select · Enter confirm · Esc cancel · Tab focus · PgUp/PgDn preview"
-      if (compact) return `${arrows} · Enter confirm · Tab focus`
-      return "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
+      if (reviewFeedback) return hints("Esc compose", "Tab transcript", "PgUp/PgDn preview", "Ctrl+C exit")
+      const escape = confirmingTrust ? "Esc back" : memory ? "Esc cancel" : "Esc compose"
+      return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", "Tab transcript")
     }
-    if (transcriptFocused) return compact ? "PgUp/PgDn scroll · Tab focus" : "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-    if (memory || approval?.name === "apply_patch") return "Tab review · /context · Ctrl+C copy/exit"
-    if (compact) return "Enter send · /steer · Tab focus"
+    if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", "Ctrl+C copy/exit")
+    if (memory || approval?.name === "apply_patch") return hints("Tab review", "/context", "Ctrl+C copy/exit")
+    if (approval) return hints("Tab review", "Enter send", "/steer", "Shift+Enter newline", "Ctrl+C copy/exit")
     return executionMode === "microvm"
-      ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
-      : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+      ? hints("Enter send", "Tab transcript", "/apply review patch", "/steer", "Ctrl+C exit")
+      : hints("Enter send", "Tab transcript", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
@@ -411,9 +428,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
-  // Reserve the header, workspace, one transcript row, both borders, review title and composer.
-  const reviewSpace = height - 7 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
-    - (context ? 1 : 0) - (verification ? 1 : 0)
+  const headerRows = 1 + (context ? 1 : 0) + (compact ? 1 : 0)
+  // Reserve one transcript row, both borders, review title and composer.
+  const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
+    - (verification ? 1 : 0)
   const reviewRows = Math.max(1, Math.min(10, reviewSpace))
   const collapseReview = transcriptFocused && reviewSpace < 1
   const tightReview = !!approval && !collapseReview && reviewSpace < -1
@@ -443,19 +461,24 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     )
   }
 
+  const workspaceInfo = (
+    <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0} height={1} paddingX={1}>
+      {transcriptFocused && <text fg={colors.accent} flexShrink={0}>▸ Transcript</text>}
+      <text fg={colors.muted} wrapMode="none" truncate>{visibleText(workspace).replaceAll("\n", "\\n")}</text>
+    </box>
+  )
+
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-      <box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0} height={1} paddingX={1}>
-        <text fg={colors.accent} flexShrink={0}>
-          {activeGrant ? activeTitle : title}
-        </text>
-        <text fg={approval ? colors.attention : colors.muted} truncate>{status}</text>
+      <box flexDirection="column" flexShrink={0} backgroundColor={colors.panel}>
+        <box flexDirection="row" justifyContent="space-between" gap={1} height={1} paddingX={1}>
+          <text fg={colors.accent} flexShrink={0}>{title}</text>
+          {!compact && workspaceInfo}
+          <text fg={approval ? colors.attention : colors.muted} flexShrink={0}>{statusLabel}</text>
+        </box>
+        {context && <ContextLine context={context} width={width} />}
+        {compact && (!approval || reviewSpace >= 1 || transcriptFocused) && workspaceInfo}
       </box>
-      {(!approval || reviewSpace >= 1 || transcriptFocused) && (
-        <text paddingX={1} fg={colors.muted} truncate height={1} flexShrink={0}>
-          {transcriptFocused ? "▸ Transcript · " : ""}{activeGrant && width < 66 ? "Local · Sandboxed · " : ""}{visibleText(workspace)}
-        </text>
-      )}
       <scrollbox
         ref={transcript}
         flexGrow={1}
@@ -531,11 +554,6 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           {verification.repairs > 0 && ` · ${verification.repairs} repair${verification.repairs === 1 ? "" : "s"}`}
         </text>
       )}
-      {context && (
-        <text paddingX={1} fg={colors.accent} truncate flexShrink={0}>
-          {contextMeter(context, width - 2)}
-        </text>
-      )}
       <box
         visible={!choosingExit}
         flexDirection="column"
@@ -564,6 +582,24 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {footer}
       </text>
+    </box>
+  )
+}
+
+function ContextLine({ context, width }: { context: ContextUsage; width: number }) {
+  const available = width - 4 // Side padding and the gap between model and usage.
+  const model = visibleText(context.model.replace(/[\n\t]/gu, " ")).trim() || "Unknown model"
+  const remaining = available - Bun.stringWidth(model)
+  let name = model
+  let meter = contextMeter(context, remaining)
+  if (meter.length > remaining && model.includes("/")) {
+    name = model.slice(model.lastIndexOf("/") + 1) || model
+    meter = contextMeter(context, available - Bun.stringWidth(name))
+  }
+  return (
+    <box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} height={1} paddingX={1}>
+      <text fg={colors.text} wrapMode="none" truncate>{name}</text>
+      <text fg={colors.accent} wrapMode="none" flexShrink={0}>{meter}</text>
     </box>
   )
 }

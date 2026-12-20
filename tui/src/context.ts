@@ -1,6 +1,7 @@
 import type { ContextUsage } from "./protocol"
 
 const tokens = new Intl.NumberFormat("en-US").format
+const shortTokens = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format
 
 export function contextDetails(context: ContextUsage): string {
   const { used, reserved, capacity, input_limit: limit, estimated, breakdown } = context
@@ -30,17 +31,24 @@ export function contextDetails(context: ContextUsage): string {
 }
 
 export function contextMeter(context: ContextUsage, width: number): string {
-  const used = (context.estimated ? "~" : "") + tokens(context.used)
+  const estimate = context.estimated ? "~" : ""
+  const used = estimate + tokens(context.used)
   const limit = context.input_limit
   if (limit === null) {
-    const label = `Context  ${used} tokens · Limit unknown`
-    return label.length <= width ? label : `${used} · Limit unknown`
+    const label = `${used} tokens · Limit unknown`
+    if (label.length + 9 <= width) return `Context  ${label}`
+    return label.length <= width ? label : `${used} / ?`
   }
 
   // Round down so the meter never announces a threshold early.
   const percentage = Math.floor(context.used * 1000 / limit) / 10
-  const counts = `${used} / ${tokens(limit)} · ${percentage}%`
-  if (counts.length + 9 > width) return counts
+  const input = `${used} / ${tokens(limit)}`
+  const summary = `${input} · ${percentage}%`
+  if (summary.length > width) return `${estimate}${shortTokens(context.used)}/${shortTokens(limit)} ${percentage}%`
+  if (summary.length + 9 > width) return summary
+  const window = context.capacity === null ? "" : ` · ${tokens(context.capacity)} window`
+  const details = `${input} input (${percentage}%)${window}`
+  const counts = details.length + 9 <= width ? details : summary
   const cells = Math.min(20, width - counts.length - 11)
   if (cells < 8) return `Context  ${counts}`
   const filled = Math.min(cells, Math.floor(percentage * cells / 100))

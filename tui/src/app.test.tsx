@@ -70,16 +70,29 @@ test("/context forwards to the worker before the first snapshot and avoids unkno
   }
 })
 
-test("the meter uses available input and stays visible during a narrow approval", async () => {
-  const { terminal, emit } = await renderApp()
+test("the header shows the model, input usage and full window above the transcript", async () => {
+  const { terminal, emit } = await renderApp(80, 24)
   try {
     act(() => {
+      emit({ type: "execution_mode", mode: "microvm" })
       emit({ type: "status", phase: "idle" })
-      emit(context)
+      emit({ ...context, model: "gpt-5-mini" })
+      emit({ type: "message", role: "user", text: "Review this change" })
     })
     const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
-    expect(ready).toContain("~7,200 / 12,000")
-    expect(ready).toContain("█")
+    const [title, usage, transcript] = ready.split("\n")
+    expect(title).toContain("Sandbox (MicroVM)")
+    expect(title).toContain("/test/workspace")
+    expect(title).toContain("Ready")
+    expect(usage).toContain("gpt-5-mini")
+    expect(usage).toContain("~7,200 / 12,000")
+    expect(usage).toContain("60%")
+    expect(usage).toContain("16,000 window")
+    expect(usage).toContain("█")
+    expect(transcript).toContain("You")
+    expect(ready.match(/60%/gu)).toHaveLength(1)
+    expect(ready).toContain("Message cipher · /context")
+    expect(ready).toContain("Tab transcript")
     act(() => {
       terminal.resize(48, 12)
       emit({ type: "approval_required", name: "edit", approval_id: "1", details: "Review this diff" })
@@ -87,17 +100,55 @@ test("the meter uses available input and stays visible during a narrow approval"
     })
     const compact = await terminal.waitForFrame((frame) => frame.includes("80%"))
     expect(compact).toContain("Review this diff")
-    expect(compact).toContain("7,200 / 9,000")
+    const [mode, updated] = compact.split("\n")
+    expect(mode).toContain("Sandbox")
+    expect(updated).toContain("example")
+    expect(updated).toContain("7,200 / 9,000")
+    expect(updated).toContain("80%")
+    expect(compact).not.toContain("gpt-5-mini")
     expect(compact).not.toContain("~7,200")
-    expect(compact).toContain("Enter send")
+    expect(compact).toContain("Tab review · Enter send")
     act(() => terminal.mockInput.pressTab())
     await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
     act(() => emit({ ...context, capacity: null, input_limit: null }))
     const unknown = await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
-    expect(unknown).toContain("~7,200 tokens")
+    expect(unknown.split("\n")[1]).toContain("~7,200 tokens")
     expect(unknown).not.toContain("%")
     expect(unknown).toContain("▸ Deny")
-    expect(unknown).toContain("Tab focus")
+    expect(unknown).toContain("Esc compose")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("long model IDs leave room for the local mode and usage in narrow terminals", async () => {
+  const { terminal, emit, sent } = await renderApp(34, 12)
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode: "local" })
+      emit({ type: "status", phase: "model" })
+      emit({ ...context, model: "provider/claude-sonnet-4.5-with-a-very-long-suffix" })
+    })
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Model running"))
+    const [title, usage, workspace] = frame.split("\n")
+    expect(title).toContain("Local")
+    expect(title).toContain("Model running")
+    expect(usage).toContain("claude")
+    expect(usage).toContain("60%")
+    expect(workspace).toContain("/test/workspace")
+    act(() => {
+      emit({ ...context, model: "gpt-5-mini", used: 123456, capacity: 400000, input_limit: 396000 })
+      emit({ type: "approval_state", active: true })
+      emit({ type: "status", phase: "approval" })
+    })
+    const narrow = await terminal.waitForFrame((frame) => frame.includes("31.1%"))
+    expect(narrow.split("\n")[0]).toMatch(/Local +Approve all active +Review/u)
+    expect(narrow.split("\n")[1]).toContain("gpt-5-mini")
+    expect(narrow.split("\n")[1]).toContain("~123.5K/396K")
+    await terminal.mockInput.typeText("continue")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "continue" }])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
@@ -259,7 +310,7 @@ test("Approve all covers the current task and waits for worker confirmation", as
       emit({ type: "status", phase: "tool" })
     })
     const active = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
-    expect(active).toContain("cipher · Local · Sandboxed · Approve all active")
+    expect(active.split("\n")[0]).toContain("cipher · Local · Approve all active")
     expect(active).toContain("/approvals off")
     await terminal.mockInput.typeText("/keep web")
     act(() => terminal.mockInput.pressEnter())
@@ -276,11 +327,14 @@ test("a protected action preserves the grant until the worker confirms revocatio
     act(() => {
       emit({ type: "execution_mode", mode: "local" })
       emit({ type: "status", phase: "approval" })
+      emit(context)
       emit({ type: "approval_state", active: true })
       emit({ type: "approval_required", approval_id: "b", name: "bash", details: "Delete a file" })
     })
     const review = await terminal.waitForFrame((frame) => frame.includes("Delete a file"))
-    expect(review).toContain("Approve all active")
+    expect(review.split("\n")[0]).toContain("Local · Approve all active")
+    expect(review.split("\n")[1]).toContain("example")
+    expect(review.split("\n")[1]).toContain("60%")
     expect(review.match(/Approve all/g)).toHaveLength(1)
     act(() => terminal.mockInput.pressTab())
     act(() => terminal.mockInput.pressEnter())
@@ -589,13 +643,13 @@ test("Ctrl+C copies selected text before checking pending suggestions and exits 
   }
 })
 
-async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string) {
+async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string, workspace = "/test/workspace") {
   const sent: WorkerRequest[] = []
   let didExit = false
   let receive: ((event: WorkerEvent) => void) | undefined
   const terminal = await testRender(
     <App
-      workspace="/test/workspace"
+      workspace={workspace}
       devLogPath={devLogPath}
       startWorker={(handle) => {
         receive = handle
@@ -672,10 +726,11 @@ test("narrow verification keeps task approval and trust separately clickable", a
     expect(review).toContain("pytest")
     expect(review).toContain("Approve once")
     expect(review).toContain("Approve all")
-    expect(review).toContain("Enter send")
+    expect(review).toContain("Tab review · Enter send · /steer")
     act(() => terminal.mockInput.pressTab({ shift: true }))
     const transcript = await terminal.waitForFrame((frame) => frame.includes("PgUp/PgDn scroll"))
     expect(transcript).toContain("▸ Transcript")
+    expect(transcript).toContain("Tab compose")
     act(() => terminal.mockInput.pressTab())
     await click(await terminal.waitForFrame((frame) => frame.includes("Enter send")), "Trust command")
     const confirm = await terminal.waitForFrame((frame) => frame.includes("▸ Back"))
@@ -692,11 +747,13 @@ test("narrow verification keeps task approval and trust separately clickable", a
 })
 
 test("review restores transcript focus and cannot extend a one-time exception", async () => {
-  const { terminal, emit, sent } = await renderApp()
+  const workspace = "/long-path".repeat(10) + "/project"
+  const { terminal, emit, sent } = await renderApp(80, 24, false, undefined, workspace)
   try {
     act(() => emit({ type: "status", phase: "model" }))
     act(() => terminal.mockInput.pressTab())
-    await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
+    const focused = await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
+    expect(focused.split("\n")[0]).toMatch(/▸ Transcript .*\/project +Model running/u)
     act(() => emit({ type: "approval_required", approval_id: "outside", name: "edit", details: "Outside workspace" }))
     act(() => terminal.mockInput.pressTab({ shift: true }))
     const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
