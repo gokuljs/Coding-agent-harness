@@ -22,6 +22,13 @@
       "skillPath": "skills/emil-design-eng/SKILL.md",
       "computedHash": "43248a2940206f1b9a2074b0416539a1f53b42943647d383d060f02dc799b5dd"
     },
+    "learn-taste": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/learn-taste/SKILL.md",
+      "computedHash": "0aae7542b8d8447a720b55d399308248dbdd00f4dcdcdd077d2b05106f46960a"
+    },
     "opentui": {
       "source": "opentui.com",
       "sourceUrl": "https://opentui.com",
