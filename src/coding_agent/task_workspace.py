@@ -164,8 +164,16 @@ class TaskDependencies:
     """Share installed packages through private copies, never through live mounts."""
 
     def __init__(self, root: Path):
+        self.root = root.resolve(strict=True)
         self.identity = root.stat()
         self.current = _Packages()
+
+    def installed_paths(self) -> dict[Path, Path]:
+        """Map workspace package directories to their last successful private contents."""
+        if not self.current.storage:
+            return {}
+        cache = Path(self.current.storage.name).resolve()
+        return {self.root.joinpath(*parts): cache.joinpath(*parts) for parts in self.current.saved}
 
     def restore(self, source: int, work: int, snapshot: _Snapshot) -> None:
         packages = self.current

@@ -100,3 +100,22 @@ class EvidenceTests(IsolatedAsyncioTestCase):
             self.assertFalse((self.root / "node_modules").exists())
         finally:
             await session._end_task()
+
+    async def test_task_installed_verification_executable_is_checked_and_run(self):
+        session = self.session
+        session.configure_verification()
+        session._in_turn = True
+        session._set_approval_state(True)
+        try:
+            install = await session._local.prepare("bash", {
+                "command": "mkdir -p node_modules/.bin; printf '#!/bin/sh\\necho passed\\n' > node_modules/.bin/check; "
+                           "chmod +x node_modules/.bin/check",
+            })
+            self.assertEqual((await install.execute()).exit_code, 0)
+            checks = session.verification
+            argv = ("node_modules/.bin/check",)
+            self.assertTrue(await checks.authorize(argv, self.root, ()))
+            self.assertEqual((await checks.execute(argv, self.root)).stdout, "passed\n")
+            self.assertFalse((self.root / argv[0]).exists())
+        finally:
+            await session._end_task()

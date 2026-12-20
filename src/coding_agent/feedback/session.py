@@ -82,7 +82,9 @@ class VerificationSession:
                 str(self.remote.root), tuple(argv), str(self.manager.root / directory), "microvm",
                 f"{self.remote.image}@{self.remote.version}", digest,
             )
-        return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions)
+        packages = self.dependencies.installed_paths() if self.dependencies else {}
+        return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions,
+                                       packages=packages)
 
     async def authorize(self, argv, cwd, definitions) -> str | None:
         self._pending = None
