@@ -231,6 +231,79 @@ test("review defaults to deny and preserves the composer draft", async () => {
   }
 })
 
+test("Approve all covers the current task and waits for worker confirmation", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode: "local" })
+      emit({ type: "status", phase: "approval" })
+      emit({ type: "approval_required", approval_id: "a", name: "edit", details: "+new", allow_all: true })
+    })
+    const review = await terminal.waitForFrame((frame) => frame.includes("Review edit"))
+    expect(review).toContain("Approve all")
+    expect(review).toContain("current task only")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    act(() => terminal.mockInput.pressArrow("right"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Approve once"))
+    act(() => terminal.mockInput.pressArrow("right"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Approve all"))
+    act(() => terminal.mockInput.pressEnter())
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "a", approved: true, all: true }])
+    const waiting = await terminal.waitForFrame((frame) => frame.includes("Sending approval"))
+    expect(waiting).not.toContain("Approve all active")
+    act(() => {
+      emit({ type: "approval_resolved", approval_id: "a" })
+      emit({ type: "approval_state", active: true })
+      emit({ type: "status", phase: "tool" })
+    })
+    const active = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
+    expect(active).toContain("cipher · Local · Sandboxed · Approve all active")
+    expect(active).toContain("/approvals off")
+    await terminal.mockInput.typeText("/keep web")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent[1]).toEqual({ type: "keep_service", name: "web" })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a protected action preserves the grant until the worker confirms revocation", async () => {
+  const { terminal, emit, sent } = await renderApp(48, 12)
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode: "local" })
+      emit({ type: "status", phase: "approval" })
+      emit({ type: "approval_state", active: true })
+      emit({ type: "approval_required", approval_id: "b", name: "bash", details: "Delete a file" })
+    })
+    const review = await terminal.waitForFrame((frame) => frame.includes("Delete a file"))
+    expect(review).toContain("Approve all active")
+    expect(review.match(/Approve all/g)).toHaveLength(1)
+    act(() => terminal.mockInput.pressTab())
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent[0]).toEqual({ type: "approval", approval_id: "b", approved: false })
+    act(() => {
+      emit({ type: "approval_resolved", approval_id: "b" })
+      emit({ type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0 })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("tests running"))
+    await terminal.mockInput.typeText("/approvals off")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent[1]).toEqual({ type: "approvals_off" })
+    expect(terminal.captureCharFrame()).toContain("Approve all active")
+    act(() => emit({ type: "approval_state", active: false }))
+    const off = await terminal.waitForFrame((frame) => frame.includes("Approve all disabled"))
+    expect(off).not.toContain("Approve all active")
+    expect(off).toContain("tests running")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test.each([
   ["save_memory", "Reject", "Save locally"],
   ["discard_memory", "Keep pending", "Discard"],
@@ -549,20 +622,93 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   }
 }
 
-test("persistent trust takes an explicit extra step during verification", async () => {
+test("persistent trust requires a separate confirmation and cannot grant task approval", async () => {
   const { terminal, emit, sent } = await renderApp(80, 24)
   try {
     act(() => emit({ type: "status", phase: "approval" }))
-    act(() => emit({ type: "approval_required", approval_id: "check", name: "verification", details: "pytest" }))
+    act(() => emit({ type: "approval_required", approval_id: "check", name: "verification", details: "pytest", allow_all: true }))
     await terminal.waitForFrame((frame) => frame.includes("Review verification"))
+    await terminal.mockInput.typeText("testing")
     act(() => terminal.mockInput.pressTab())
-    await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    expect(review).toContain("testing")
+    expect(review).toContain("t Trust command")
     act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
     await terminal.waitForFrame((frame) => frame.includes("▸ Approve once"))
+    act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Approve all"))
+    act(() => terminal.mockInput.pressKey("t"))
+    const confirm = await terminal.waitForFrame((frame) => frame.includes("▸ Back"))
+    expect(confirm).toContain("across tasks")
+    expect(confirm).toContain("pytest")
+    expect(confirm).not.toContain("Approve all")
+    expect(sent).toEqual([])
     act(() => terminal.mockInput.pressKey(KeyCodes.ARROW_RIGHT))
     await terminal.waitForFrame((frame) => frame.includes("▸ Trust command"))
     act(() => terminal.mockInput.pressEnter())
     expect(sent).toEqual([{ type: "approval", approval_id: "check", approved: true, trust: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("narrow verification keeps task approval and trust separately clickable", async () => {
+  const { terminal, emit, sent } = await renderApp(34, 12, true)
+  async function click(frame: string, label: string) {
+    const rows = frame.split("\n")
+    const y = rows.findIndex((line) => line.includes(label))
+    expect(y).toBeGreaterThanOrEqual(0)
+    await act(async () => terminal.mockMouse.click(rows[y].indexOf(label), y))
+  }
+  try {
+    act(() => {
+      emit({ type: "status", phase: "approval" })
+      emit(context)
+      emit({ type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0 })
+      emit({ type: "approval_required", approval_id: "check", name: "verification", details: "pytest", allow_all: true })
+    })
+    const review = await terminal.waitForFrame((frame) => frame.includes("Review verification"))
+    expect(review).toContain("pytest")
+    expect(review).toContain("Approve once")
+    expect(review).toContain("Approve all")
+    expect(review).toContain("Enter send")
+    act(() => terminal.mockInput.pressTab({ shift: true }))
+    const transcript = await terminal.waitForFrame((frame) => frame.includes("PgUp/PgDn scroll"))
+    expect(transcript).toContain("▸ Transcript")
+    act(() => terminal.mockInput.pressTab())
+    await click(await terminal.waitForFrame((frame) => frame.includes("Enter send")), "Trust command")
+    const confirm = await terminal.waitForFrame((frame) => frame.includes("▸ Back"))
+    expect(sent).toEqual([])
+    await click(confirm, "Back")
+    const again = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    expect(again).toContain("Enter confirm")
+    await click(again, "Approve all")
+    expect(sent).toEqual([{ type: "approval", approval_id: "check", approved: true, all: true }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("review restores transcript focus and cannot extend a one-time exception", async () => {
+  const { terminal, emit, sent } = await renderApp()
+  try {
+    act(() => emit({ type: "status", phase: "model" }))
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
+    act(() => emit({ type: "approval_required", approval_id: "outside", name: "edit", details: "Outside workspace" }))
+    act(() => terminal.mockInput.pressTab({ shift: true }))
+    const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    expect(review).not.toContain("Approve all")
+    expect(review).not.toContain("Trust command")
+    act(() => terminal.mockInput.pressArrow("right"))
+    act(() => terminal.mockInput.pressArrow("right"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "outside", approved: true }])
+    act(() => emit({ type: "approval_resolved", approval_id: "outside" }))
+    const restored = await terminal.waitForFrame((frame) => !frame.includes("Review edit"))
+    expect(restored).toContain("▸ Transcript")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

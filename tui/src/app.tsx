@@ -13,7 +13,7 @@ const phaseLabels: Record<Phase, string> = {
   approval: "Approval needed",
 }
 
-const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ")
+const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name>"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
 function memoryReview(name?: string) {
@@ -35,6 +35,8 @@ type StageEntry = {
 }
 type Entry = { type: "message"; label: string; text: string; color: string } | StageEntry
 type Focus = "composer" | "review" | "transcript"
+type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
+type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
   workspace: string
@@ -52,7 +54,8 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const connection = useRef<WorkerConnection>(null)
   const awaitingContext = useRef(false)
   const reviewActionSent = useRef<string | null>(null)
-  const pressedChoice = useRef<boolean | "trust" | null>(null)
+  const pressedChoice = useRef<ReviewAction | null>(null)
+  const previousFocus = useRef<Focus>("composer")
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
@@ -65,16 +68,29 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [executionMode, setExecutionMode] = useState<ExecutionMode | null>(null)
   const [connected, setConnected] = useState(false)
   const [approval, setApproval] = useState<Approval | null>(null)
+  const [approveAll, setApproveAll] = useState(false)
   const memory = memoryReview(approval?.name)
   const checking = verification?.status === "running" && !approval && connected
-  const [approvalChoice, setApprovalChoice] = useState<boolean | "trust">(false)
+  const [approvalChoice, setApprovalChoice] = useState<ReviewChoice>("deny")
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
 
-  const reviewSpace = height - (width < 80 ? 10 : 9) - (context ? 1 : 0)
-  const reviewRows = Math.max(1, Math.min(10, reviewSpace - (verification ? 1 : 0)))
+  const allowAll = approval?.allow_all && executionMode !== "microvm" && !memory && approval.name !== "apply_patch"
+  const canTrust = approval?.name === "verification"
+  const confirmingTrust = canTrust && (approvalChoice === "back" || approvalChoice === "confirmTrust")
+  const choices: ReviewChoice[] = confirmingTrust
+    ? ["back", "confirmTrust"]
+    : allowAll ? ["deny", "once", "all"] : ["deny", "once"]
+  const labels: Record<ReviewChoice, string> = {
+    deny: memory?.no ?? "Deny",
+    once: memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once"),
+    all: "Approve all",
+    back: "Back",
+    confirmTrust: "Trust command",
+  }
+  const stacked = choices.reduce((total, choice) => total + labels[choice].length + 4, 0) > width
   const surfaces: Focus[] = approval ? ["composer", "review", "transcript"] : ["composer", "transcript"]
-  const activeFocus = surfaces.includes(focus) ? focus : "composer"
+  const activeFocus = surfaces.includes(focus) ? focus : previousFocus.current
 
   function addEntry(label: string, text: string, color = colors.muted) {
     setEntries((current) => [...current, { type: "message", label, text, color }])
@@ -102,6 +118,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "cleared":
           setEntries([])
+          setApproveAll(false)
           setVerification(null)
           setPending(0)
           setExitChoice(null)
@@ -128,6 +145,10 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         case "execution_mode":
           setExecutionMode(event.mode)
           break
+        case "approval_state":
+          setApproveAll(event.active)
+          if (!event.active) addEntry("Approve all disabled", "", colors.muted)
+          break
         case "queued":
           addEntry(event.kind === "steer" ? "Steering queued" : `Message queued · ${event.count}`, event.text)
           break
@@ -153,7 +174,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           reviewActionSent.current = null
           pressedChoice.current = null
           setReviewFeedback(null)
-          setApprovalChoice(event.name === "retry_save")
+          setApprovalChoice(event.name === "retry_save" ? "once" : "deny")
           setApproval(event)
           setStatus("Approval needed")
           break
@@ -176,6 +197,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       if (!active) return
       connection.current = null
       setApproval(null)
+      setApproveAll(false)
       setExitChoice(null)
       setPending(0)
       setConnected(false)
@@ -203,6 +225,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   }, [startWorker])
 
   useEffect(() => {
+    if (activeFocus !== "review") previousFocus.current = activeFocus
     if (focus !== activeFocus) setFocus(activeFocus)
   }, [focus, activeFocus])
 
@@ -254,13 +277,30 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
   }
 
-  function decide(choice: boolean | "trust", cancelled = false) {
-    const approved = !!choice
+  function decide(choice: ReviewAction, cancelled = false) {
     const worker = connection.current
     if (!approval || !worker || reviewActionSent.current === approval.approval_id) return
+    if (choice === "trust") {
+      if (canTrust) {
+        setFocus("review")
+        setApprovalChoice("back")
+      }
+      return
+    }
+    if (choice === "back") {
+      setApprovalChoice("deny")
+      return
+    }
+    if (!choices.includes(choice)) return
+    const approved = choice !== "deny"
     const id = approval.approval_id
     markReviewAction(id, memory ? "Sending decision…" : approved ? "Sending approval…" : "Sending denial…")
-    void worker.send({ type: "approval", approval_id: id, approved, ...(choice === "trust" && { trust: true }), ...(cancelled && { cancelled }) }).catch((error: unknown) => {
+    void worker.send({
+      type: "approval", approval_id: id, approved,
+      ...(choice === "all" && { all: true }),
+      ...(choice === "confirmTrust" && { trust: true }),
+      ...(cancelled && { cancelled }),
+    }).catch((error: unknown) => {
       undoReviewAction(id)
       addEntry("Approval could not be sent", errorText(error), colors.error)
     })
@@ -314,15 +354,17 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       return
     }
     if (activeFocus !== "review") return
-    if (key.name === "escape") {
-      if (memory && !reviewFeedback) decide(false, true)
+    if (key.name === "escape" || key.name === "f3") {
+      if (confirmingTrust && !reviewFeedback) decide("back")
+      else if (memory && !reviewFeedback) decide("deny", true)
       else setFocus("composer")
       return
     }
     if (reviewFeedback) return
-    if (key.name === "left") setApprovalChoice(approvalChoice === "trust")
-    if (key.name === "right") {
-      setApprovalChoice(approval?.name === "verification" && approvalChoice ? "trust" : true)
+    if (key.name === "t" && canTrust && !confirmingTrust && !key.ctrl && !key.meta) decide("trust")
+    if (key.name === "left" || key.name === "up" || key.name === "right" || key.name === "down") {
+      const step = key.name === "left" || key.name === "up" ? -1 : 1
+      setApprovalChoice((current) => choices[choices.indexOf(current) + step] ?? current)
     }
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
@@ -330,63 +372,95 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const composerFocused = !choosingExit && connected && activeFocus === "composer"
   const reviewFocused = !choosingExit && activeFocus === "review"
   const transcriptFocused = !choosingExit && activeFocus === "transcript"
-  const footer = !connected
-    ? "Ctrl+C exit"
-    : reviewFocused
-      ? reviewFeedback
-        ? "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
-        : memory
-          ? "←→ select · Enter confirm · Esc cancel · Tab focus · PgUp/PgDn preview · Ctrl+C exit"
-          : "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
-      : transcriptFocused
-        ? "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
-        : memory || approval?.name === "apply_patch"
-          ? "Tab review · /context · Ctrl+C copy/exit"
-          : executionMode === "microvm"
-            ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
-            : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+  const activeGrant = approveAll && executionMode !== "microvm"
+  const title = executionMode === "local" ? "cipher · Local" : executionMode === "microvm" ? "cipher · MicroVM" : "cipher"
+  const activeTitle = width >= 66 ? "cipher · Local · Sandboxed · Approve all active" : "Approve all active"
+  const compact = width < 80
+  const arrows = stacked ? "↑↓" : "←→"
+  function placeholder() {
+    if (!connected) return "Waiting for the worker"
+    if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
+    if (width >= composerHint.length + 2) return composerHint
+    if (width >= 50) return "Message cipher · /verify /feedback /checks"
+    return width >= 36 ? "Message cipher · /feedback /checks" : "Message cipher"
+  }
 
-  function reviewButton(approved: boolean | "trust") {
-    const selected = reviewFocused && approvalChoice === approved
-    const yes = memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once")
+  function footerHint() {
+    if (!connected) return "Ctrl+C exit"
+    if (choosingExit) return "↑↓ select · Enter confirm · Esc cancel"
+    if (checking) return width < 44 ? "Esc stop checks · Enter send" : "Esc stop checks · Tab focus · Enter send"
+    if (reviewFocused) {
+      if (reviewFeedback) return compact ? "Tab focus · Esc compose" : "Tab focus · Esc compose · PgUp/PgDn preview · Ctrl+C exit"
+      if (confirmingTrust) return `${arrows} · Enter confirm · Esc back`
+      if (memory) return compact ? `${arrows} · Enter confirm · Esc cancel` : "←→ select · Enter confirm · Esc cancel · Tab focus · PgUp/PgDn preview"
+      if (compact) return `${arrows} · Enter confirm · Tab focus`
+      return "←/→ select · Enter confirm · PgUp/PgDn preview · Tab focus · Ctrl+C exit"
+    }
+    if (transcriptFocused) return compact ? "PgUp/PgDn scroll · Tab focus" : "PgUp/PgDn scroll · Tab focus · Ctrl+C copy/exit"
+    if (memory || approval?.name === "apply_patch") return "Tab review · /context · Ctrl+C copy/exit"
+    if (compact) return "Enter send · /steer · Tab focus"
+    return executionMode === "microvm"
+      ? "Enter send · /apply review patch · /steer · Tab focus · Ctrl+C exit"
+      : "Enter send · Shift+Enter newline · /steer · Tab focus · Ctrl+C copy/exit"
+  }
+
+  const footer = footerHint()
+  const scopeHint = width < 66 ? "Approve all · this task only" : "Approve all applies to the current task only."
+  const trustHint = "Trust across tasks. Revoke with /trust."
+  const separateTrust = canTrust && allowAll && width < scopeHint.length + 20
+  const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
+    : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
+  const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
+  // Reserve the header, workspace, one transcript row, both borders, review title and composer.
+  const reviewSpace = height - 7 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
+    - (context ? 1 : 0) - (verification ? 1 : 0)
+  const reviewRows = Math.max(1, Math.min(10, reviewSpace))
+  const collapseReview = transcriptFocused && reviewSpace < 1
+  const tightReview = !!approval && !collapseReview && reviewSpace < -1
+
+  function reviewButton(action: ReviewAction) {
+    const selected = reviewFocused && approvalChoice === action
     return (
       <text
+        key={action}
         fg={selected ? colors.attention : colors.text}
         selectable={false}
         onMouseDown={(event) => {
-          if (event.button === MouseButton.LEFT) pressedChoice.current = approved
+          if (event.button === MouseButton.LEFT) pressedChoice.current = action
         }}
         onMouseOut={() => { pressedChoice.current = null }}
         onMouseDragEnd={() => { pressedChoice.current = null }}
         onMouseUp={(event) => {
           const pressed = pressedChoice.current
           pressedChoice.current = null
-          if (event.button === MouseButton.LEFT && !event.isDragging && pressed === approved) {
-            decide(approved)
+          if (event.button === MouseButton.LEFT && !event.isDragging && pressed === action) {
+            decide(action)
           }
         }}
       >
-        {selected ? "▸ " : "  "}{approved === "trust" ? "Trust command" : approved ? yes : memory?.no ?? "Deny"}
+        {action === "trust" ? (reviewFocused ? "t " : "") + "Trust command…" : (selected ? "▸ " : "  ") + labels[action]}
       </text>
     )
   }
 
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-      <box flexDirection="row" justifyContent="space-between" flexShrink={0} paddingX={1}>
-        <text fg={colors.accent} truncate>
-          cipher{executionMode && (executionMode === "local" ? " · Local" : " · MicroVM")}
+      <box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0} height={1} paddingX={1}>
+        <text fg={colors.accent} flexShrink={0}>
+          {activeGrant ? activeTitle : title}
         </text>
         <text fg={approval ? colors.attention : colors.muted} truncate>{status}</text>
       </box>
-      <text paddingX={1} fg={colors.muted} truncate>
-        {transcriptFocused ? "▸ Transcript · " : ""}{visibleText(workspace)}
-      </text>
+      {(!approval || reviewSpace >= 1 || transcriptFocused) && (
+        <text paddingX={1} fg={colors.muted} truncate height={1} flexShrink={0}>
+          {transcriptFocused ? "▸ Transcript · " : ""}{activeGrant && width < 66 ? "Local · Sandboxed · " : ""}{visibleText(workspace)}
+        </text>
+      )}
       <scrollbox
         ref={transcript}
         flexGrow={1}
         flexShrink={1}
-        minHeight={1}
+        minHeight={approval && reviewSpace < 0 ? 0 : 1}
         paddingX={1}
         focused={transcriptFocused}
         stickyScroll
@@ -414,11 +488,12 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       )}
       {approval && !choosingExit && (
         <box
+          visible={!collapseReview}
           flexShrink={0}
           flexDirection="column"
           paddingX={1}
           backgroundColor={colors.panel}
-          border={["top"]}
+          border={tightReview ? [] : ["top"]}
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
           <text fg={colors.attention} truncate>
@@ -434,11 +509,18 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </scrollbox>
           {reviewFeedback
             ? <text fg={colors.muted}>{reviewFeedback}</text>
-            : <box flexDirection="row" gap={2}>
-                {reviewButton(false)}
-                {reviewButton(true)}
-                {approval.name === "verification" && reviewButton("trust")}
-              </box>}
+            : <>
+                {confirmingTrust && <text fg={colors.attention} wrapMode="word">{trustHint}</text>}
+                <box flexDirection={stacked ? "column" : "row"} gap={stacked ? 0 : 2}>
+                  {choices.map(reviewButton)}
+                </box>
+                {!confirmingTrust && (allowAll || canTrust) && (
+                  <box flexDirection={separateTrust ? "column" : "row"} gap={separateTrust ? 0 : 2}>
+                    {allowAll && <text fg={colors.muted}>{scopeHint}</text>}
+                    {canTrust && reviewButton("trust")}
+                  </box>
+                )}
+              </>}
         </box>
       )}
       {verification && (
@@ -458,7 +540,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         visible={!choosingExit}
         flexDirection="column"
         flexShrink={0}
-        border={["top"]}
+        border={tightReview ? [] : ["top"]}
         borderColor={composerFocused ? colors.accent : colors.edge}
         backgroundColor={colors.panel}
         paddingX={1}
@@ -469,11 +551,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           height={height >= 14 && !approval ? 3 : 1}
           textColor={colors.text}
           placeholderColor={colors.muted}
-          placeholder={connected
-            ? width >= composerHint.length + 2 ? composerHint
-              : width >= 50 ? "Message cipher · /verify /feedback /checks"
-                : "Message cipher · /feedback /checks"
-            : "Waiting for the worker"}
+          placeholder={placeholder()}
           onSubmit={submit}
           keyBindings={[
             { name: "return", action: "submit" },
@@ -484,7 +562,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         />
       </box>
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
-        {choosingExit ? "↑↓ select · Enter confirm · Esc cancel" : checking ? "Esc stop checks · Tab focus · Enter send" : footer}
+        {footer}
       </text>
     </box>
   )
