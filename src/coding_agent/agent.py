@@ -274,6 +274,8 @@ class AgentSession:
         if self._command and message.get("type") != "approval" and not waiting_prompt:
             self._send({"type": "error", "message": "Finish the current command before sending a message."})
             return
+        if message.get("type") == "steer" and "task_id" in message:
+            self._private = True
         self._record("input", {"message": message})
         kind = message.get("type")
         if kind == "cancel_prompt":
@@ -1144,24 +1146,24 @@ class AgentSession:
 
         try:
             arguments = self._arguments(call)
-            special = self._supervisor.prepare(self, name, arguments) if self._supervisor else None
-            if self._local and self.verification and not self._specialist:
-                staged = name in {"write", "edit", "bash"} or (
-                    name == "delegate" and self._supervisor and self._supervisor.may_write(arguments))
-                if staged and not self._workspace:
-                    work = PromptWorkspace(self)
-                    try:
-                        await work.enter(self)
-                    except BaseException:
-                        await work.exit(self)
-                        raise
-                    self._workspace = work
-                if self._workspace and isinstance(arguments.get("path"), str):
-                    path = Path(arguments["path"])
-                    if path.is_relative_to(self._workspace.work.root):
-                        arguments = {**arguments, "path": str(path.relative_to(self._workspace.work.root))}
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
+                special = self._supervisor.prepare(self, name, arguments) if self._supervisor else None
+                if self._local and self.verification and not self._specialist:
+                    staged = name in {"write", "edit", "bash"} or (
+                        name == "delegate" and self._supervisor and self._supervisor.may_write(arguments))
+                    if staged and not self._workspace:
+                        work = PromptWorkspace(self)
+                        try:
+                            await work.enter(self)
+                        except BaseException:
+                            await work.exit(self)
+                            raise
+                        self._workspace = work
+                    if self._workspace and isinstance(arguments.get("path"), str):
+                        path = Path(arguments["path"])
+                        if path.is_relative_to(self._workspace.work.root):
+                            arguments = {**arguments, "path": str(path.relative_to(self._workspace.work.root))}
                 if special:
                     prepared = special
                 elif self.verification and name == LANGUAGE_TOOL.name:
