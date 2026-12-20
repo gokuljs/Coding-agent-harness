@@ -1,0 +1,166 @@
+"""Exercise the run and model messages Logfire receives from a workspace."""
+
+import asyncio
+import json
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+
+from coding_agent.agent import AgentSession
+from coding_agent.context.limits import ModelLimits
+from coding_agent.context.project import ProjectContext
+from coding_agent.feedback.engine import FeedbackEngine
+from coding_agent.feedback.evaluation import _FixtureTools, _Model, _StatusCheck
+from coding_agent.telemetry import SessionTrace
+from coding_agent.trace_payloads import payload_chunks
+
+
+def messages(span, direction):
+    return json.loads(span.attributes[f"gen_ai.{direction}.messages"])
+
+
+class LogfireMessages(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        (self.root / "AGENTS.md").write_text("project-canary")
+        (self.root / "app.py").write_text("file-canary")
+        provider = TracerProvider()
+        self.addCleanup(provider.shutdown)
+        self.exporter = InMemorySpanExporter()
+        provider.add_span_processor(SimpleSpanProcessor(self.exporter))
+        self.trace = self.enterContext(SessionTrace(
+            "test", tracer=provider.get_tracer("test"), payload_chunks=payload_chunks, share_messages=True,
+        ))
+        self.steps = []
+
+    async def request(self, messages, tools):
+        step = self.steps.pop(0)
+        if isinstance(step, BaseException):
+            raise step
+        return ModelResponse([step])
+
+    async def run_prompts(self, *prompts, model=None, feedback=None):
+        events = asyncio.Queue()
+        session = AgentSession(
+            model or self, _FixtureTools(self.root), events.put_nowait, telemetry=self.trace,
+            project=ProjectContext(self.root, ModelLimits()), feedback=feedback,
+        )
+        try:
+            async with asyncio.timeout(5):
+                for prompt in prompts:
+                    await session.handle({"type": "prompt", "text": prompt})
+                while (event := await events.get()).get("phase") != "idle":
+                    if event["type"] == "approval_required":
+                        await session.handle({"type": "approval", "approval_id": event["approval_id"], "approved": True})
+        finally:
+            await session.close()
+        self.assertEqual(self.steps, [])
+        self.spans = self.exporter.get_finished_spans()
+        self.runs = [s for s in self.spans if s.attributes.get("gen_ai.operation.name") == "invoke_agent"]
+        self.chats = [s for s in self.spans if s.attributes.get("gen_ai.operation.name") == "chat"]
+
+    async def test_messages_survive_tools_and_stay_in_their_own_turn(self):
+        self.steps = [ToolCallPart("read", {"path": "app.py"}), TextPart("Found it."), TextPart("Hello!")]
+        await self.run_prompts("Read the example", "Hi")
+        first, last, greeting = self.chats
+        self.assertEqual([messages(s, "input")[0]["parts"][0]["content"] for s in self.chats],
+                         ["Read the example", "Read the example", "Hi"])
+        self.assertEqual(messages(last, "output")[0]["parts"][0]["content"], "Found it.")
+        self.assertEqual(messages(greeting, "output")[0]["parts"][0]["content"], "Hello!")
+        self.assertNotIn("Read the example", greeting.to_json())
+        self.assertLessEqual(first.end_time, last.start_time)
+        self.assertEqual(messages(first, "output")[0]["parts"][0]["arguments"], {})
+        self.assertEqual(messages(last, "input")[-1]["parts"][0]["result"], "[private context]")
+        history = json.loads(self.runs[0].attributes["pydantic_ai.all_messages"])
+        self.assertEqual([m["role"] for m in history], ["user", "assistant", "tool", "assistant"])
+        self.assertEqual(history[0]["parts"][0]["content"], "Read the example")
+        self.assertEqual(history[-1]["parts"][0]["content"], "Found it.")
+        self.assertEqual(self.runs[0].attributes["final_result"], "Found it.")
+        self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
+        for span in self.spans:
+            self.assertNotIn("Read the example", span.attributes.get("cipher.payload.text", ""))
+
+    async def test_exhausted_repairs_keep_the_prompt_and_hide_verification_details(self):
+        file = self.root / "app.py"
+        file.write_text("status: int = 401\n")
+        feedback = FeedbackEngine(self.root, providers=[_StatusCheck("repeated-failure", file)])
+        await self.run_prompts("Fix the status", model=_Model("repeated-failure", None), feedback=feedback)
+        run, = self.runs
+        self.assertEqual(run.attributes["error.type"], "VerificationIncomplete")
+        self.assertEqual(run.attributes["cipher.verification"], "blocked")
+        self.assertEqual(len(self.chats), 4)
+        for span in [run, *self.chats]:
+            self.assertEqual(messages(span, "input")[0]["parts"][0]["content"], "Fix the status")
+        self.assertIn("VerificationIncomplete", run.attributes["gen_ai.output.messages"])
+        self.assertNotIn("final_result", run.attributes)
+        self.assertNotIn("Expected HTTP 401", "".join(s.to_json() for s in self.spans))
+
+    async def test_provider_failure_and_cancellation_keep_only_safe_prompts(self):
+        self.steps = [ValueError("provider-canary"), asyncio.CancelledError(), ValueError()]
+        await self.run_prompts("Explain this", "Stop early", "password:\n  input-canary")
+        self.assertEqual([s.attributes["cipher.outcome"] for s in self.runs], ["failed", "interrupted", "failed"])
+        for spans in (self.runs, self.chats):
+            self.assertEqual(messages(spans[0], "input")[0]["parts"][0]["content"], "Explain this")
+            self.assertEqual(messages(spans[1], "input")[0]["parts"][0]["content"], "Stop early")
+        self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
+
+    async def test_either_sensitive_message_withholds_the_pair_even_on_earlier_calls(self):
+        self.steps = [
+            ToolCallPart("read", {"path": "app.py"}), TextPart("password: echoed-canary"), TextPart("split-canary"),
+        ]
+        await self.run_prompts("echoed-canary", "api_key:\n  split-canary")
+        self.assertEqual(len(self.chats), 3)
+        self.assertEqual(len(self.runs), 2)
+        self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
+
+    async def test_rejected_answer_can_still_identify_a_sensitive_prompt(self):
+        self.steps = [
+            ToolCallPart("write", {"path": "app.py", "content": "status = 401"}),
+            TextPart("password: echoed-canary"),
+        ]
+        await self.run_prompts("echoed-canary", feedback=FeedbackEngine(self.root))
+        run, = self.runs
+        self.assertEqual(run.attributes["error.type"], "VerificationIncomplete")
+        self.assertFalse(any("echoed-canary" in s.to_json() for s in self.spans))
+
+    async def test_long_answer_is_bounded_in_every_logfire_view(self):
+        self.steps = [TextPart("Start" + "界" * 30000 + "End")]
+        await self.run_prompts("Give a long reply")
+        run, = self.runs
+        for key in ("final_result", "gen_ai.output.messages", "pydantic_ai.all_messages"):
+            value = run.attributes[key]
+            self.assertLessEqual(len(value.encode()), 65536)
+            self.assertIn("Start", value)
+            self.assertIn("End", value)
+
+    async def test_cancel_during_cleanup_still_finishes_the_chat_and_run(self):
+        entered = asyncio.Event()
+
+        async def end_task(keep):
+            entered.set()
+            await asyncio.Event().wait()
+
+        self.steps = [TextPart("Done")]
+        tools = _FixtureTools(self.root)
+        tools.end_task = end_task
+        session = AgentSession(self, tools, lambda event: None, telemetry=self.trace,
+                               project=ProjectContext(self.root, ModelLimits()), sandbox_activity=lambda *_: None)
+        async with asyncio.timeout(3):
+            await session.handle({"type": "prompt", "text": "Test cleanup"})
+            await entered.wait()
+            await session.close()
+        self.assertEqual([s.attributes["gen_ai.operation.name"] for s in self.exporter.get_finished_spans()
+                          if "gen_ai.operation.name" in s.attributes], ["chat", "invoke_agent"])
+
+    async def test_opt_out_keeps_successful_and_failed_prompts_private(self):
+        self.trace.share_messages = False
+        self.steps = [TextPart("answer-canary"), ValueError()]
+        await self.run_prompts("prompt-canary", "failure-canary")
+        self.assertEqual(len(self.chats), 2)
+        self.assertEqual(len(self.runs), 2)
+        self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))

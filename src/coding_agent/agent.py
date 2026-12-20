@@ -166,6 +166,7 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
+        self._trace_messages: dict[str, str] = {}
         if feedback and telemetry:
             report = feedback.on_result
 
@@ -723,7 +724,7 @@ class AgentSession:
         if self._project:
             self._project.invoke(prompt)
             self._private |= self._project.private
-        self._trace(lambda telemetry: telemetry.start_turn(PRIVATE if self._project or self._private else prompt))
+        self._trace(lambda telemetry: self._start_trace(telemetry, prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         self._in_turn = True
@@ -751,22 +752,30 @@ class AgentSession:
         finally:
             self._in_turn = False
             try:
-                try:
-                    if self._supervisor:
-                        await self._supervisor.finish()
-                finally:
-                    await self._end_task()
+                await self._finish_task(outcome)
             finally:
-                if self._workspace:
-                    await self._workspace.exit(self)
-                    self._workspace = None
-            if self._project and not self._closed:
-                if self.feedback and outcome == "completed":
-                    self._project.memory.propose_lessons(self.feedback.state.history)
-                if self._project.memory.pending_count != self._pending_count:
-                    self._update_pending()
-                    self._notify_pending = True
-            self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
+                if self._trace_messages:
+                    self._trace(lambda t: t.observe("turn_text", self._trace_messages))
+                    self._trace_messages = {}
+                self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
+
+    async def _finish_task(self, outcome: TurnOutcome) -> None:
+        try:
+            try:
+                if self._supervisor:
+                    await self._supervisor.finish()
+            finally:
+                await self._end_task()
+        finally:
+            if self._workspace:
+                await self._workspace.exit(self)
+                self._workspace = None
+        if self._project and not self._closed:
+            if self.feedback and outcome == "completed":
+                self._project.memory.propose_lessons(self.feedback.state.history)
+            if self._project.memory.pending_count != self._pending_count:
+                self._update_pending()
+                self._notify_pending = True
 
     async def _end_task(self):
         keep, self._keep_servers = self._keep_servers, set()
@@ -922,10 +931,9 @@ class AgentSession:
                 self.show_context()
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
+            text = "\n".join(part.content for part in response.parts if isinstance(part, TextPart))
+            self._screen_trace_text(text)
             if not self._steering and not calls:
-                text = "\n".join(
-                    part.content for part in response.parts if isinstance(part, TextPart)
-                )
                 if text.strip():
                     verdict = await self._verify_completion()
                     if (not self._specialist and self._supervisor and self._supervisor.conflicts
@@ -968,7 +976,8 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(message)])
                             self._message("assistant", message)
                             return "failed", "PublicationFailed"
-                    self._trace(lambda t: self._share_turn(t, prompt, text))
+                    if self._trace_messages:
+                        self._trace_messages["assistant"] = text
                     if verdict:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
@@ -1014,6 +1023,7 @@ class AgentSession:
         prompts: list[ModelRequestPart] = []
         while self._steering:
             text = self._steering.popleft()
+            self._screen_trace_text(text)
             if self._project:
                 self._project.invoke(text)
                 self._private |= self._project.private
@@ -1061,12 +1071,16 @@ class AgentSession:
                            resolved=len(diff.resolved), unknown=len(diff.unknown))
         return metrics
 
-    @staticmethod
-    def _share_turn(telemetry: AgentTelemetry, prompt: str, answer: str) -> None:
-        # A credential may span lines or be echoed without its label. Withhold
-        # both messages if either one trips the sensitive-content filter.
-        if telemetry.share_messages is True and redact(prompt) == prompt and redact(answer) == answer:
-            telemetry.observe("turn_text", {"user": prompt, "assistant": answer})
+    def _start_trace(self, telemetry: AgentTelemetry, prompt: str) -> None:
+        telemetry.start_turn(PRIVATE if self._project or self._private else prompt)
+        if telemetry.share_messages is True and redact(prompt) == prompt:
+            self._trace_messages = {"user": prompt}
+
+    def _screen_trace_text(self, text: str) -> None:
+        # Even a discarded draft or steering message can identify an unlabelled
+        # credential in the prompt or answer. Withhold the whole pair in that case.
+        if self._trace_messages and redact(text) != text:
+            self._trace_messages.clear()
 
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
         if self._telemetry is None:

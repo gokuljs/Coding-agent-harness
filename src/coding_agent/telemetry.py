@@ -149,8 +149,25 @@ class _Turn:
     repairs: int = 0
     verification: str | None = None
     shared_text: dict[str, str] = field(default_factory=dict)
+    chat_input: str | None = None
+    pending_chats: list[tuple[trace.Span, str, int]] = field(default_factory=list)
     agent_numbers: dict[str, int] = field(default_factory=dict)
     agents: dict[str, _AgentSpan] = field(default_factory=dict)
+
+    def tool_messages(self) -> list[dict[str, Any]]:
+        # Rebuild the public transcript without steering, discarded drafts,
+        # or payloads from before the turn became private.
+        tools = []
+        for message in self.messages:
+            parts = []
+            for part in message["parts"]:
+                if part["type"] == "tool_call":
+                    parts.append({**part, "arguments": {}})
+                elif part["type"] == "tool_call_response":
+                    parts.append({**part, "result": PRIVATE})
+            if parts:
+                tools.append({"role": message["role"], "parts": parts})
+        return tools
 
     def summary(self, outcome: str, error_type: str | None) -> str:
         parts = [outcome.capitalize()]
@@ -242,9 +259,30 @@ class SessionTrace:
         self._interrupt_steps()
         self._turn = None
         try:
+            self._finish_chats(turn)
             self._finish_turn_span(turn, outcome, error_type)
         finally:
             turn.span.end()
+
+    def _finish_chats(self, turn: _Turn) -> None:
+        # Logfire can reconstruct Messages from child chat spans. A sensitive
+        # answer vetoes sharing even the first request, so finalize these
+        # together, retaining the actual end time of each provider call.
+        prompt = turn.shared_text.get("user")
+        answer = turn.shared_text.get("assistant")
+        for index, (span, inputs, ended) in enumerate(turn.pending_chats):
+            try:
+                if prompt:
+                    messages = json.loads(inputs)
+                    if messages and messages[0] == self._text_message("user", PRIVATE):
+                        messages[0] = self._text_message("user", prompt)
+                        span.set_attribute(_INPUT_MESSAGES, trace_payloads.native_messages(messages))
+                if answer and index == len(turn.pending_chats) - 1:
+                    span.set_attribute(_OUTPUT_MESSAGES, trace_payloads.native_messages([
+                        self._text_message("assistant", answer),
+                    ]))
+            finally:
+                span.end(end_time=ended)
 
     def _finish_turn_span(self, turn: _Turn, outcome: str, error_type: str | None) -> None:
         # Keep totals separate from the per-call usage that Logfire sums for billing.
@@ -266,14 +304,20 @@ class SessionTrace:
             answer = turn.shared_text.get("assistant") or activity
             turn.span.set_attribute("cipher.private", True)
             turn.span.set_attribute("cipher.activity", activity)
+            if turn.shared_text:
+                history = [*messages, *turn.tool_messages()]
+                if "assistant" in turn.shared_text:
+                    history.append(self._text_message("assistant", answer))
+                turn.span.set_attribute("pydantic_ai.all_messages", trace_payloads.native_messages(history))
         elif answer is not None and turn.last_response_index is not None:
             messages = messages[:turn.last_response_index]
         turn.span.set_attribute(_INPUT_MESSAGES, trace_payloads.native_messages(messages))
         if answer is not None:
-            turn.span.set_attribute(
-                _OUTPUT_MESSAGES,
-                trace_payloads.native_messages([self._text_message("assistant", answer)]),
-            )
+            output = trace_payloads.native_messages([self._text_message("assistant", answer)])
+            turn.span.set_attribute(_OUTPUT_MESSAGES, output)
+            if turn.private and "assistant" in turn.shared_text:
+                # Use the same bounded, masked text in Logfire's run preview.
+                turn.span.set_attribute("final_result", json.loads(output)[0]["parts"][0]["content"])
         turn.span.set_attribute("cipher.end_sequence", self._end_sequence)
         self._set_outcome(turn.span, outcome)
         if outcome == "failed":
@@ -338,7 +382,7 @@ class SessionTrace:
                 self._turn.repairs = data["repairs"]
         elif self._turn and kind in ("verification", "verification_stop"):
             self._turn.verification = "blocked" if kind == "verification_stop" else data["action"]
-        elif self._turn and kind == "turn_text":
+        elif self._turn and kind == "turn_text" and self.share_messages:
             self._turn.shared_text = data
         elif kind == "approval_decision":
             span = self._span("Cipher approval decision", event, self._tool_parent())
@@ -420,6 +464,8 @@ class SessionTrace:
                 if self._turn.history_start is None:
                     self._turn.history_start = max(0, len(data["messages"]) - 1)
                 attributes.update(trace_payloads.native_request_attributes(data, history_start=self._turn.history_start))
+                if self.share_messages and self._turn.private:
+                    self._turn.chat_input = str(attributes[_INPUT_MESSAGES])
                 attributes["gen_ai.operation.name"] = "chat"
                 attributes[_CONVERSATION_ID] = self._session_id
                 if self._requested_model:
@@ -495,6 +541,10 @@ class SessionTrace:
         self._set_outcome(span, outcome)
         if outcome == "failed":
             self._set_error_type(span, data.get("type"))
+        if start == "model_request" and self._turn and self._turn.chat_input is not None:
+            self._turn.pending_chats.append((span, self._turn.chat_input, event["time_ns"]))
+            self._turn.chat_input = None
+            return
         span.end(end_time=event["time_ns"])
 
     def _record_protocol_event(self, event: dict[str, Any]) -> None:
