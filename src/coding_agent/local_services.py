@@ -1,4 +1,4 @@
-"""Run each Local development server in its own disposable workspace."""
+"""Run each Local server and terminal in its own disposable workspace."""
 
 import asyncio
 import socket
@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .feedback.execution.processes import ProcessManager
 from .feedback.providers.runtime import RuntimeTools, Service
+from .feedback.providers.terminal import TerminalRequest, _ATTACH
 from .native_sandbox import NativeSandbox
 from .task_workspace import TaskWorkspace
 from .tools import PreparedTool, WorkspaceToolError
@@ -106,6 +107,7 @@ class _ServiceProcesses(ProcessManager):
         self.port = port
         self.resources = ExitStack()
         self.preview = None
+        self.terminal = False
 
     def _isolate(self):
         workspace = TaskWorkspace(self.root)
@@ -124,6 +126,11 @@ class _ServiceProcesses(ProcessManager):
             raise
 
     async def start(self, key, argv, cwd=None, *, terminal_fd=None):
+        if terminal_fd is not None:
+            if list(argv[:4]) != [sys.executable, "-I", "-c", _ATTACH]:
+                raise WorkspaceToolError("Unexpected terminal setup.")
+            self.terminal = True
+            argv = argv[4:]
         if self.port and self.sandbox.system == "linux":
             self.preview = _Preview(self.port)
             address = self.sandbox.home / "preview.sock"
@@ -133,7 +140,12 @@ class _ServiceProcesses(ProcessManager):
 
     def _launch(self, argv, directory):
         cwd = self.sandbox.root / directory.relative_to(self.root)
-        return self.sandbox.launch(argv, cwd, listen_port=self.port)
+        command, folder, options = self.sandbox.launch(argv, cwd, listen_port=self.port)
+        if self.terminal:
+            # Attach only the private slave PTY before the sandbox forbids TIOCSCTTY.
+            # The fixed Python bootstrap execs the sandbox, never the requested command.
+            command = [sys._base_executable, "-IS", "-c", _ATTACH, *command]
+        return command, folder, options
 
     async def close(self):
         if self.preview:
@@ -159,21 +171,27 @@ class LocalServices:
     async def prepare(self, name: str, arguments: dict) -> PreparedTool:
         # The worker serializes approvals. A previous unlaunched service was denied or interrupted.
         await self._discard_pending()
-        if name != "service":
-            raise WorkspaceToolError("Only development services are supported.")
-        args = Service.model_validate(arguments)
-        key = args.name
+        if name == "service":
+            args = Service.model_validate(arguments)
+            key = args.name
+            port = args.ready_port
+        elif name == "terminal":
+            args = TerminalRequest.model_validate(arguments)
+            key = "terminal:" + args.name
+            port = None
+        else:
+            raise WorkspaceToolError("Expected a service or terminal.")
         start = args.action == "start"
         if start:
             if key in self._active:
-                raise WorkspaceToolError("Stop the current service before reusing its name.")
+                raise WorkspaceToolError(f"Stop the current {name} before reusing its name.")
             if len(self._active) >= 32:
-                raise WorkspaceToolError("Stop an existing service before starting another.")
-            runtime = RuntimeTools(_ServiceProcesses(self.root, args.ready_port))
+                raise WorkspaceToolError("Stop an existing process before starting another.")
+            runtime = RuntimeTools(_ServiceProcesses(self.root, port))
         elif key in self._active:
             runtime = self._active[key]
         else:
-            raise WorkspaceToolError("Unknown service.")
+            raise WorkspaceToolError(f"Unknown {name}.")
         tool = runtime.prepare(name, arguments)
         if start:
             self._pending = runtime
@@ -184,26 +202,33 @@ class LocalServices:
                 raise
 
         async def execute():
+            processes = runtime.services if name == "service" else runtime.terminals
             if not start:
-                result = await tool.execute()
-                if args.action == "stop":
-                    await self._remove(key)
-                return result
+                if self._active.get(key) is not runtime:
+                    raise WorkspaceToolError(f"Unknown {name}.")
+                try:
+                    return await tool.execute()
+                finally:
+                    if args.name not in processes:
+                        await self._remove(key)
             if self._pending is not runtime:
-                raise WorkspaceToolError("This service approval is no longer pending.")
+                raise WorkspaceToolError(f"This {name} approval is no longer pending.")
             self._pending = None
             try:
                 result = await tool.execute()
-                service = runtime.services.get(key)
-                if service and service.process.returncode is None:
+                instance = processes.get(args.name)
+                if instance and instance.process.returncode is None:
                     self._active[key] = runtime
                 return result
             finally:
                 if self._active.get(key) is not runtime:
                     await runtime.close()
 
-        preview = f"Sandboxed service · /keep {key} to keep it running after this task\n{args.model_dump_json(indent=2)}"
-        return PreparedTool(preview if start else None, execute, auto_eligible=start)
+        if name == "service" and start:
+            preview = f"Sandboxed service · /keep {key} to keep it running after this task\n{args.model_dump_json(indent=2)}"
+            return PreparedTool(preview, execute, auto_eligible=True)
+        preview = tool.approval.replace("Host terminal", "Sandboxed terminal", 1) if tool.approval else None
+        return PreparedTool(preview, execute)
 
     def keep(self, name: str) -> bool:
         runtime = self._active.get(name)

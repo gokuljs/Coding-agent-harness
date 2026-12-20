@@ -85,6 +85,29 @@ http.server.HTTPServer(('127.0.0.1', int(sys.argv[1])), http.server.SimpleHTTPRe
         with self.assertRaisesRegex(WorkspaceToolError, "Unknown service"):
             await self.action("status")
 
+    async def test_terminal_commands_are_reviewed_and_use_a_disposable_copy(self):
+        script = 'echo ready > copy; cat copy; read line; echo "$line" > "$1"; echo ok:$line; exec sleep 30'
+        args = dict(name="shell", action="start", expected_text="ready",
+                    argv=["/bin/sh", "-c", script, "shell", str(self.root / "outside")])
+        start = await self.services.prepare("terminal", args)
+        self.assertFalse(start.auto_eligible)
+        self.assertIn("Sandboxed terminal", start.approval)
+        result = json.loads(await start.execute())
+        self.assertEqual(result["status"], "passed", result)
+        self.assertFalse((self.root / "copy").exists())
+        self.assertFalse(self.services.keep("shell"))
+        send = await self.services.prepare("terminal", dict(
+            name="shell", action="interact", keys="world\n", expected_text="ok:world",
+        ))
+        self.assertFalse(send.auto_eligible)
+        self.assertIn("world", send.approval)
+        response = json.loads(await send.execute())
+        self.assertEqual(response["status"], "passed", response)
+        self.assertFalse((self.root / "outside").exists())
+        await self.services.end_task()
+        with self.assertRaisesRegex(WorkspaceToolError, "Unknown terminal"):
+            await self.services.prepare("terminal", dict(name="shell", action="interact", keys="ignored"))
+
     async def test_timeout_and_early_exit_release_the_service(self):
         result = await self.action("start", argv=["/bin/sleep", "30"], ready_text="never", timeout_seconds=.1)
         self.assertEqual(result["status"], "timeout")
