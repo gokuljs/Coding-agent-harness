@@ -66,7 +66,7 @@ class ApprovalTest(unittest.IsolatedAsyncioTestCase):
         await self.decide(request, all=True)
         self.assertTrue((await self.next("approval_state"))["active"])
 
-    async def test_grant_survives_denial_but_expires_before_next_queued_prompt(self):
+    async def test_grant_survives_denial_and_covers_next_queued_prompt(self):
         await self.start("write edit browser bash", "", "write", "")
         await self.session.handle({"type": "prompt", "text": "second"})
         await self.enable()
@@ -76,9 +76,9 @@ class ApprovalTest(unittest.IsolatedAsyncioTestCase):
         await self.decide(protected, all=True)
         self.assertEqual((await self.next("error"))["type"], "error")
         await self.decide(protected, approved=False)
-        self.assertFalse((await self.next("approval_state"))["active"])
-        self.assertEqual(self.tools.completed, ["write", "edit", "bash"])
-        self.assertEqual((await self.next())["name"], "write")
+        self.assertEqual((await self.next()).get("phase"), "idle")
+        self.assertEqual(self.tools.completed, ["write", "edit", "bash", "write"])
+        self.assertTrue(self.session._approve_all)
 
     async def test_steering_keeps_grant_and_revocation_restores_prompts(self):
         await self.start("edit browser", "bash browser", "write", "")
@@ -104,13 +104,15 @@ class ApprovalTest(unittest.IsolatedAsyncioTestCase):
         await self.decide(second)
         self.assertEqual((await self.next())["name"], "edit")
 
-    async def test_failure_and_cancellation_clear_the_active_indicator(self):
+    async def test_closing_after_failure_or_cancellation_clears_the_active_indicator(self):
         for step in (ValueError("model failure"), "browser"):
             await self.start("edit", step)
             await self.enable()
             if isinstance(step, str):
                 await self.next()
-                await self.session.close()
+            else:
+                self.assertEqual((await self.next()).get("phase"), "idle")
+            await self.session.close()
             self.assertFalse((await self.next("approval_state"))["active"])
 
     async def test_immediate_revocation_does_not_turn_a_grant_into_approval_once(self):

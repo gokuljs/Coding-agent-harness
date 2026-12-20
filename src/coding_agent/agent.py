@@ -509,6 +509,7 @@ class AgentSession:
     async def close(self) -> None:
         self._record("session_close", {})
         self._closed = True
+        self._set_approval_state(False)
         self._prompts.clear()
         self._steering.clear()
         if self._task is not None:
@@ -587,7 +588,7 @@ class AgentSession:
         def check():
             if (not self._in_turn or self._closed or self._steering or not self._approve_all
                     or self._approval_revision != revision):
-                raise PermissionError("The task approval is no longer active.")
+                raise PermissionError("The session approval is no longer active.")
 
         return check
 
@@ -682,7 +683,6 @@ class AgentSession:
                     self._error("Queued steering could not be applied because the run ended.")
         finally:
             self._in_turn = False
-            self._set_approval_state(False)
             await self._end_task()
             if self._project and not self._closed:
                 if self.feedback and outcome == "completed":

@@ -6,11 +6,11 @@ When a review opens, use the arrow keys and Enter or click a choice. Focus start
 
 | Choice | Effect |
 | --- | --- |
-| **Deny** | Skip this action. A grant already active for the task stays active. |
+| **Deny** | Skip this action. A grant already active for the session stays active. |
 | **Approve once** | Allow only this action. |
-| **Approve all** | Allow this action and later eligible actions for the current prompt. |
+| **Approve all** | Allow this action and later eligible actions in this folder for this session. |
 
-The header shows **Approve all active** after the worker confirms the grant. Enter `/approvals off` to restore prompts. The grant survives retries, verification and `/steer`. It ends on completion, failure, cancellation or exit. Every queued prompt starts with its own permissions.
+The header shows **Approve all active** after the worker confirms the grant. Enter `/approvals off` to restore prompts. The grant covers retries, verification, specialists and later prompts in this folder, including queued prompts. It ends when revoked or when Cipher exits.
 
 For example, approve the creation of `auth.py` with **Approve all**. Cipher can add tests, run them, repair a failure and verify again. If a formatter would change lines you edited, you get a separate diff to review. Denying the formatter leaves the previous successful changes in place.
 

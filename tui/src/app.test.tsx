@@ -282,7 +282,7 @@ test("review defaults to deny and preserves the composer draft", async () => {
   }
 })
 
-test("Approve all covers the current task and waits for worker confirmation", async () => {
+test("Approve all covers this folder for the session after worker confirmation", async () => {
   const { terminal, emit, sent } = await renderApp()
   try {
     act(() => {
@@ -292,7 +292,7 @@ test("Approve all covers the current task and waits for worker confirmation", as
     })
     const review = await terminal.waitForFrame((frame) => frame.includes("Review edit"))
     expect(review).toContain("Approve all")
-    expect(review).toContain("current task only")
+    expect(review).toContain("this folder for this session")
     act(() => terminal.mockInput.pressTab())
     await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
     act(() => terminal.mockInput.pressArrow("right"))
@@ -312,9 +312,41 @@ test("Approve all covers the current task and waits for worker confirmation", as
     const active = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
     expect(active.split("\n")[0]).toContain("cipher · Local · Approve all active")
     expect(active).toContain("/approvals off")
+    act(() => {
+      emit({ type: "cleared" })
+      emit({ type: "message", role: "user", text: "Next prompt" })
+    })
+    expect(await terminal.waitForFrame((frame) => frame.includes("Next prompt"))).toContain("Approve all active")
     await terminal.mockInput.typeText("/keep web")
     act(() => terminal.mockInput.pressEnter())
     expect(sent[1]).toEqual({ type: "keep_service", name: "web" })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test.each([
+  ["local", "Review local patch"],
+  ["microvm", "Review sandbox patch"],
+] as const)("/apply requires a separate %s patch review", async (mode, title) => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode })
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "approval_state", active: true })
+    })
+    expect(await terminal.waitForFrame((frame) => frame.includes("Ready"))).toContain("/apply")
+    await terminal.mockInput.typeText("/apply")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "apply_patch" }])
+    act(() => emit({ type: "approval_required", approval_id: "a", name: "apply_patch", details: "+new", allow_all: true }))
+    act(() => terminal.mockInput.pressTab())
+    const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
+    expect(review).toContain(title)
+    expect(review).toContain("Apply locally")
+    expect(review).not.toContain("this session")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

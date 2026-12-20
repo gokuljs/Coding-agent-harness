@@ -121,7 +121,6 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "cleared":
           setEntries([])
-          setApproveAll(false)
           setVerification(null)
           setPending(0)
           setExitChoice(null)
@@ -416,13 +415,14 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", "Ctrl+C copy/exit")
     if (memory || approval?.name === "apply_patch") return hints("Tab review", "/context", "Ctrl+C copy/exit")
     if (approval) return hints("Tab review", "Enter send", "/steer", "Shift+Enter newline", "Ctrl+C copy/exit")
-    return executionMode === "microvm"
+    return executionMode === "microvm" || (executionMode === "local" && status === "idle")
       ? hints("Enter send", "Tab transcript", "/apply review patch", "/steer", "Ctrl+C exit")
       : hints("Enter send", "Tab transcript", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
-  const scopeHint = width < 66 ? "Approve all · this task only" : "Approve all applies to the current task only."
+  const scopeHint = width < 66 ? "This folder · this session" : "Approve all covers this folder for this session."
+  const patchTitle = executionMode === "local" ? "Review local patch" : "Review sandbox patch"
   const trustHint = "Trust across tasks. Revoke with /trust."
   const separateTrust = canTrust && allowAll && width < scopeHint.length + 20
   const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
@@ -520,7 +520,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
           <text fg={colors.attention} truncate>
-            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? "Review sandbox patch" : `Review ${visibleText(approval.name)}`)}
+            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? patchTitle : `Review ${visibleText(approval.name)}`)}
           </text>
           <scrollbox
             key={approval.approval_id}
