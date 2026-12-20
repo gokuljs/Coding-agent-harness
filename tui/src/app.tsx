@@ -1,7 +1,7 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { AgentInspector, AgentSummary, updateAgent } from "./agents"
+import { AgentInspector, AgentRail, AgentSummary, updateAgent } from "./agents"
 import { contextDetails, contextMeter } from "./context"
 import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type Phase, type SessionUsage, type Verification, type WorkerEvent } from "./protocol"
@@ -563,6 +563,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
   const headerRows = 1 + (context ? 1 : 0) + (compact ? 1 : 0)
+  const showRail = width >= 120 && height >= 24 && !approval && !confirmWorkspace && !choosingExit
+  const railRows = height - headerRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
     - (verification ? 1 : 0) - (agents.length ? 1 : 0)
@@ -616,28 +618,31 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
       {inspecting && (
         <AgentInspector agents={agents} usage={usage} selected={selectedAgent} select={setSelectedAgent} />
       )}
-      <scrollbox
-        ref={transcript}
-        visible={!inspecting}
-        flexGrow={1}
-        flexShrink={1}
-        minHeight={confirmWorkspace || (approval && reviewSpace < 0) ? 0 : 1}
-        paddingX={1}
-        focused={transcriptFocused}
-        stickyScroll
-        stickyStart="bottom"
-        verticalScrollbarOptions={{ visible: false }}
-      >
-        {entries.map((entry, index) => entry.type === "stage" ? (
-          <StageLine key={`stage:${entry.id}`} stage={entry} />
-        ) : (
-          <box key={index} flexDirection="column" marginBottom={1}>
-            <text fg={entry.color}>{visibleText(entry.label)}</text>
-            {entry.text && <text fg={colors.text} wrapMode="word">{visibleText(entry.text)}</text>}
-          </box>
-        ))}
-      </scrollbox>
-      {agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace && <AgentSummary agents={agents} focused={agentsFocused} />}
+      <box visible={!inspecting} flexDirection="row" flexGrow={1} flexShrink={1}
+        minHeight={confirmWorkspace || (approval && reviewSpace < 0) ? 0 : 1}>
+        <scrollbox
+          ref={transcript}
+          minWidth={0}
+          flexGrow={1}
+          flexShrink={1}
+          paddingX={1}
+          focused={transcriptFocused}
+          stickyScroll
+          stickyStart="bottom"
+          verticalScrollbarOptions={{ visible: false }}
+        >
+          {entries.map((entry, index) => entry.type === "stage" ? (
+            <StageLine key={`stage:${entry.id}`} stage={entry} />
+          ) : (
+            <box key={index} flexDirection="column" marginBottom={1}>
+              <text fg={entry.color}>{visibleText(entry.label)}</text>
+              {entry.text && <text fg={colors.text} wrapMode="word">{visibleText(entry.text)}</text>}
+            </box>
+          ))}
+        </scrollbox>
+        {showRail && <AgentRail agents={agents} focused={agentsFocused} rows={railRows} />}
+      </box>
+      {!showRail && agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace && <AgentSummary agents={agents} focused={agentsFocused} />}
       {choosingExit && (
         <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
           <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>

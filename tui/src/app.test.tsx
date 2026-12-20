@@ -195,6 +195,41 @@ test("an idle worker can check a workspace switch after an interrupted verificat
   }
 })
 
+test("the wide agent list shares the transcript row and preserves focus across resize", async () => {
+  const { terminal, emit } = await renderApp(120, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "tool" })
+      emit({ type: "message", role: "user", text: "Check release" })
+      emit(agent)
+    })
+    const wide = await terminal.waitForFrame((frame) => frame.includes("Check release"))
+    expect(wide).toContain("Subagents")
+    expect(wide).toMatch(/●  Implementer +working/u)
+    expect(wide).toContain("Reading tests")
+    await terminal.mockInput.typeText("continue")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame((frame) => frame.includes("▸ Subagents"))
+    act(() => terminal.resize(80, 24))
+    const narrow = await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
+    expect(narrow).not.toContain("Reading tests")
+    expect(narrow).toContain("continue")
+    act(() => terminal.mockInput.pressEnter())
+    await terminal.waitForFrame((frame) => frame.includes("Fix release tests"))
+    await act(async () => {
+      terminal.resize(120, 24)
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    const restored = await terminal.waitForFrame((frame) => frame.includes("continue"))
+    expect(restored).toContain("Enter send")
+    expect(restored).toContain("Reading tests")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("the agent inspector follows the task tree and restores the draft after resize", async () => {
   const { terminal, emit, sent } = await renderApp(80, 24)
   try {
