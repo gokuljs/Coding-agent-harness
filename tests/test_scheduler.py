@@ -26,6 +26,9 @@ class SchedulerTests(unittest.IsolatedAsyncioTestCase):
             [a, Assignment("b", "explorer", "inspect", ("missing",))],
             [Assignment("a", "explorer", "inspect", ("b",)), Assignment("b", "explorer", "inspect", ("a",))],
             [a, Assignment("bad id", "planner", "inspect")],
+            [a, Assignment("b", "planner", "inspect", depends_on="a")],
+            [a, Assignment("b", "planner", "inspect", findings="note")],
+            [a, Assignment("b", "planner", "inspect", depends_on=None)],
         ):
             with self.subTest(items=items), self.assertRaises(ValueError):
                 await scheduler.batch(items)

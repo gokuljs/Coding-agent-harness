@@ -89,14 +89,15 @@ class Scheduler:
                 raise ValueError("Use a short task ID with letters, digits, hyphens or underscores.")
             if task.id in graph or task.id in self._parents or task.id in self._open:
                 raise ValueError(f"Duplicate task ID {task.id}.")
-            if task.role not in self.roles or task.role not in allowed:
+            if not isinstance(task.role, str) or task.role not in self.roles or task.role not in allowed:
                 raise ValueError(f"Unknown or forbidden role for {task.id}.")
             if task.role == "integration-agent" and (parent or not conflict):
                 raise ValueError("The Integration Agent requires a conflict and supervisor review.")
             if not isinstance(task.assignment, str) or not task.assignment.strip():
                 raise ValueError(f"Missing assignment for {task.id}.")
-            if not all(isinstance(item, str) for item in (*task.depends_on, *task.findings)):
-                raise ValueError("Dependencies and findings must be strings.")
+            for items in (task.depends_on, task.findings):
+                if not isinstance(items, tuple) or not all(isinstance(item, str) for item in items):
+                    raise ValueError("Dependencies and findings must be tuples of strings.")
             graph[task.id] = task.depends_on
         if any(key not in graph for links in graph.values() for key in links):
             raise ValueError("Every prerequisite must belong to this batch.")
