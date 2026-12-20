@@ -100,3 +100,19 @@ class VerificationTest(unittest.IsolatedAsyncioTestCase):
                 pending.cancel()
                 request.cancel()
                 await asyncio.gather(request, pending, return_exceptions=True)
+
+    async def test_revocation_while_rechecking_the_fingerprint_blocks_launch(self):
+        resolve = self.checks._resolve
+        calls = 0
+
+        async def recheck(*args):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                await self.session.handle({"type": "approvals_off"})
+            return await resolve(*args)
+
+        with patch.object(self.checks, "_resolve", recheck):
+            await self.authorize(all=True)
+            with self.assertRaises(PermissionError):
+                await self.checks.execute(self.argv, self.root)

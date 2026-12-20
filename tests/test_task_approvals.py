@@ -112,3 +112,10 @@ class ApprovalTest(unittest.IsolatedAsyncioTestCase):
                 await self.next()
                 await self.session.close()
             self.assertFalse((await self.next("approval_state"))["active"])
+
+    async def test_immediate_revocation_does_not_turn_a_grant_into_approval_once(self):
+        await self.start("write edit", "")
+        await self.decide(await self.next(), all=True)
+        await self.session.handle({"type": "approvals_off"})
+        self.assertEqual((await self.next())["name"], "edit")
+        self.assertFalse(self.tools.completed)

@@ -563,13 +563,13 @@ class AgentSession:
             )
             if decision != "approved" or self._closed or self._steering:
                 return False
+            if local and self._approve_all:
+                self.verification.guard_launch = self._grant_guard()
             if request != await resolve():
                 self._send({"type": "warning", "message": "The check changed during approval. It did not run."})
                 return False
             if self._trust_requested and not protected:
                 self.trust.grant(request)
-            elif local and self._approve_all:
-                self.verification.guard_launch = self._grant_guard()
             return True
         finally:
             self._verification_prompt = False
@@ -1129,6 +1129,7 @@ class AgentSession:
         self, name: str, details: str, *, tool_call_id: str, allow_all: bool = False,
     ) -> ApprovalDecision:
         approval_id = uuid4().hex
+        revision = self._approval_revision
         decision = asyncio.get_running_loop().create_future()
         self._approval = approval_id, decision
         self._allow_all = allow_all and self._in_turn and self._sandbox_activity is None
@@ -1142,6 +1143,11 @@ class AgentSession:
                 try:
                     async with asyncio.timeout(self._approval_timeout):
                         resolved = await decision
+                    # The input loop can receive /approvals off before this
+                    # coroutine resumes after accepting Approve all.
+                    if (resolved == "approved" and self._allow_all and not self._approve_all
+                            and revision != self._approval_revision):
+                        resolved = "denied"
                 except TimeoutError:
                     resolved = "expired"
                     self._error("Approval expired. The tool did not run.")
