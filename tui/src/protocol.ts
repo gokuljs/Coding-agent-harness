@@ -73,6 +73,8 @@ export type Agent = {
   elapsed_ms: number
   tokens: number
   cost: number | null
+  retries?: number
+  repairs?: number
 }
 
 export type SessionUsage = {
@@ -141,11 +143,14 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "agent": {
       const status = agentStates.find((state) => state === data.status)
       if (status && string("id") && strings(data.files) && strings(data.checks) &&
+          (data.retries === undefined || count(data.retries)) && (data.repairs === undefined || count(data.repairs)) &&
           count(data.elapsed_ms) && count(data.tokens) && cost(data.cost)) {
         return {
           type: data.type, prompt_id: string("prompt_id"), id: string("id"), parent_id: string("parent_id"),
           role: string("role"), assignment: string("assignment"), status, detail: string("detail"),
           files: data.files, checks: data.checks, elapsed_ms: data.elapsed_ms, tokens: data.tokens, cost: data.cost,
+          ...(data.retries !== undefined && { retries: data.retries }),
+          ...(data.repairs !== undefined && { repairs: data.repairs }),
         }
       }
       break

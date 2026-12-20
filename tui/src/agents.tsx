@@ -74,7 +74,11 @@ function details(agent: Agent) {
   return visibleText([
     agent.assignment,
     agent.detail,
-    `${usageLine(agent)} · ${price(agent.cost)}`,
+    `${usageLine(agent)} · Model ${price(agent.cost)}`,
+    [
+      agent.retries && `${agent.retries} ${agent.retries === 1 ? "retry" : "retries"}`,
+      agent.repairs && `${agent.repairs} ${agent.repairs === 1 ? "repair" : "repairs"}`,
+    ].filter(Boolean).join(" · "),
     active && `/steer @${agent.id} <instruction>`,
     agent.parent_id && `Assigned by @${agent.parent_id}`,
     agent.checks.length > 0 && `Checks\n${agent.checks.join("\n")}`,

@@ -59,11 +59,14 @@ test("the agent inspector follows the task tree and restores the draft after res
     await terminal.waitForFrame((frame) => frame.includes("Find release jobs"))
     act(() => {
       emit({ ...agent, status: "waiting", detail: "Waiting on scan" })
-      emit({ ...child, status: "failed", detail: "Missing release job", checks: ["pytest failed"], files: ["build.py"] })
+      emit({ ...child, status: "failed", detail: "Missing release job", checks: ["pytest failed"], files: ["build.py"],
+             retries: 1, repairs: 2 })
     })
     const failed = await terminal.waitForFrame((frame) => frame.includes("Missing release job"))
     expect(failed).toContain("1 failed")
     expect(failed).toContain("pytest failed")
+    expect(failed).toContain("1 retry")
+    expect(failed).toContain("2 repairs")
     expect(failed).toContain("build.py")
     expect(failed).not.toContain("1 completed")
     act(() => {

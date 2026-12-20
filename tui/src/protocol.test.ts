@@ -35,9 +35,11 @@ test("agent progress accepts known states and strips private fields", () => {
   for (const status of ["queued", "running", "waiting", "completed", "failed", "blocked", "cancelled"] as const) {
     expect(parseWorkerEvent(JSON.stringify({ ...agent, status, stdout: "private" }))).toEqual({ ...agent, status })
   }
+  const retried = { ...agent, retries: 1, repairs: 2 }
+  expect(parseWorkerEvent(JSON.stringify(retried))).toEqual(retried)
   for (const invalid of [
     { status: "denied" }, { id: "" }, { parent_id: 3 }, { files: [null] }, { checks: {} },
-    { elapsed_ms: -1 }, { tokens: 0.3 }, { cost: "0" }, { cost: -1 },
+    { elapsed_ms: -1 }, { tokens: 0.3 }, { cost: "0" }, { cost: -1 }, { retries: -1 }, { repairs: 0.5 },
   ]) {
     expect(() => parseWorkerEvent(JSON.stringify({ ...agent, ...invalid }))).toThrow()
   }
