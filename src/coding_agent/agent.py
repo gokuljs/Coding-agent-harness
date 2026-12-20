@@ -36,6 +36,7 @@ from coding_agent.context.privacy import PRIVATE, private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
+from coding_agent.destructive import destructive_git
 from coding_agent.feedback.changes import Snapshot
 from coding_agent.feedback.configuration import load_settings as feedback_settings
 from coding_agent.feedback.engine import FeedbackEngine
@@ -969,6 +970,12 @@ class AgentSession:
         name = call.tool_name
         call_id = call.tool_call_id
         self._status("tool")
+        guard = None
+
+        def check_grant():
+            if guard:
+                guard()
+
         try:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
@@ -977,8 +984,8 @@ class AgentSession:
                     prepared = LocalTool(None, lambda: self.verification.query(arguments))
                 elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
-                elif self._local and name in {"write", "edit", "bash", "command_output"}:
-                    prepared = await self._local.prepare(name, arguments)
+                elif self._local and name in {"read", "grep", "glob", "write", "edit", "bash", "command_output"}:
+                    prepared = await self._local.prepare(name, arguments, guard=check_grant)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
@@ -994,7 +1001,8 @@ class AgentSession:
                     "type": type(error).__name__, "message": str(error),
                 }, tool_call_id=call_id)
                 raise
-            eligible = self._in_turn and getattr(prepared, "auto_eligible", False) is True
+            eligible = (self._in_turn and getattr(prepared, "auto_eligible", False) is True
+                        and not destructive_git(name, arguments))
             remote = self._sandbox_activity is not None
             automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._approve_all)
             self._record("tool_prepared", {
@@ -1017,12 +1025,13 @@ class AgentSession:
 
             # Preserve an accepted tool approval, but honor new steering while
             # the baseline or its separate approval is still pending.
+            if eligible and not remote and self._approve_all:
+                guard = self._grant_guard()
             queued = len(self._steering)
             monitor, before = await self._before_tool(name, arguments)
             if len(self._steering) > queued:
                 return self._result(call, _STEERED, "interrupted")
-            if automatic and not remote and not self._approve_all:
-                return self._result(call, "Approval was revoked before launch. Request this action again.", "interrupted")
+            check_grant()
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
                 self._record("tool_execute", {"name": name}, tool_call_id=call_id)

@@ -84,3 +84,18 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         await self.respond(first, False)
         self.assertTrue((await self.prompt()).get("allow_all"))
         self.assertEqual((self.root / "draft").read_text(), "mine")
+
+    async def test_protect_git_and_outside_files_while_a_task_is_approved(self):
+        with TemporaryDirectory() as tmp:
+            outside = Path(tmp).resolve() / "public.txt"
+            outside.write_text("separate")
+            await self.run_task(create("start"), ("bash", {"command": "git reset --hard"}),
+                                ("read", {"path": str(outside)}), create("last"))
+            await self.respond(await self.prompt(), all=True)
+            for action in ("bash", "read"):
+                request = await self.prompt()
+                self.assertEqual(request.get("name"), action, self.trail)
+                self.assertFalse(request.get("allow_all"))
+                await self.respond(request, False)
+            self.assertEqual((await self.prompt()).get("phase"), "idle")
+            self.assertEqual((self.root / "last").read_text(), "ok")
