@@ -6,11 +6,14 @@ import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Approval, type ContextUsage, type ExecutionMode, type Phase, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 
-const phaseLabels: Record<Phase, string> = {
-  idle: "Ready",
-  model: "Model running",
-  tool: "Running tool",
-  approval: "Approval needed",
+type WorkerStatus = Phase | "starting" | "disconnected"
+const phaseLabels: Record<WorkerStatus, [string, string]> = {
+  starting: ["Starting worker", "Starting"],
+  disconnected: ["Worker disconnected", "Disconnected"],
+  idle: ["Ready", "Ready"],
+  model: ["Model running", "Model"],
+  tool: ["Running tool", "Tool"],
+  approval: ["Approval needed", "Review"],
 }
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name>"
@@ -59,7 +62,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
-  const [status, setStatus] = useState("Starting worker")
+  const [status, setStatus] = useState<WorkerStatus>("starting")
   const [context, setContext] = useState<ContextUsage | null>(null)
   const [verification, setVerification] = useState<Verification | null>(null)
   const [pending, setPending] = useState(0)
@@ -139,7 +142,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           else addEntry("Agent", event.text, colors.text)
           break
         case "status":
-          setStatus(phaseLabels[event.phase])
+          setStatus(event.phase)
           setConnected(true)
           break
         case "execution_mode":
@@ -176,7 +179,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           setReviewFeedback(null)
           setApprovalChoice(event.name === "retry_save" ? "once" : "deny")
           setApproval(event)
-          setStatus("Approval needed")
+          setStatus("approval")
           break
         case "approval_resolved":
           setApproval((current) => current?.approval_id === event.approval_id ? null : current)
@@ -201,7 +204,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       setExitChoice(null)
       setPending(0)
       setConnected(false)
-      setStatus("Worker disconnected")
+      setStatus("disconnected")
       const endedAt = performance.now()
       setEntries((current) => current.map((entry) => entry.type === "stage" && !entry.finished
         ? { ...entry, finished: { duration_ms: Math.floor(endedAt - entry.startedAt), outcome: "interrupted" } }
@@ -373,9 +376,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   const reviewFocused = !choosingExit && activeFocus === "review"
   const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
-  const title = executionMode === "local" ? "cipher · Local" : executionMode === "microvm" ? "cipher · MicroVM" : "cipher"
-  const activeTitle = width >= 66 ? "cipher · Local · Sandboxed · Approve all active" : "Approve all active"
   const compact = width < 80
+  const sandbox = compact ? "Sandbox" : "Sandbox (MicroVM)"
+  const mode = executionMode === "microvm" ? sandbox : executionMode === "local" ? "Local" : ""
+  const [fullStatus, shortStatus] = phaseLabels[status]
+  const title = [activeGrant && width < 66 ? "" : "cipher", mode, activeGrant && "Approve all active"]
+    .filter(Boolean).join(width < 44 ? "  " : " · ")
+  const statusLabel = title.length + fullStatus.length + 3 <= width ? fullStatus : shortStatus
   const arrows = stacked ? "↑↓" : "←→"
   function placeholder() {
     if (!connected) return "Waiting for the worker"
@@ -446,14 +453,13 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
       <box flexDirection="row" justifyContent="space-between" gap={1} flexShrink={0} height={1} paddingX={1}>
-        <text fg={colors.accent} flexShrink={0}>
-          {activeGrant ? activeTitle : title}
-        </text>
-        <text fg={approval ? colors.attention : colors.muted} truncate>{status}</text>
+        <text fg={colors.accent} flexShrink={0}>{title}</text>
+        <text fg={approval ? colors.attention : colors.muted} truncate>{statusLabel}</text>
       </box>
+      {context && <ContextLine context={context} width={width} />}
       {(!approval || reviewSpace >= 1 || transcriptFocused) && (
         <text paddingX={1} fg={colors.muted} truncate height={1} flexShrink={0}>
-          {transcriptFocused ? "▸ Transcript · " : ""}{activeGrant && width < 66 ? "Local · Sandboxed · " : ""}{visibleText(workspace)}
+          {transcriptFocused ? "▸ Transcript · " : ""}{visibleText(workspace)}
         </text>
       )}
       <scrollbox
@@ -531,11 +537,6 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           {verification.repairs > 0 && ` · ${verification.repairs} repair${verification.repairs === 1 ? "" : "s"}`}
         </text>
       )}
-      {context && (
-        <text paddingX={1} fg={colors.accent} truncate flexShrink={0}>
-          {contextMeter(context, width - 2)}
-        </text>
-      )}
       <box
         visible={!choosingExit}
         flexDirection="column"
@@ -564,6 +565,24 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {footer}
       </text>
+    </box>
+  )
+}
+
+function ContextLine({ context, width }: { context: ContextUsage; width: number }) {
+  const available = width - 4 // Side padding and the gap between model and usage.
+  const model = visibleText(context.model.replace(/[\n\t]/gu, " ")).trim() || "Unknown model"
+  const remaining = available - Bun.stringWidth(model)
+  let name = model
+  let meter = contextMeter(context, remaining)
+  if (meter.length > remaining && model.includes("/")) {
+    name = model.slice(model.lastIndexOf("/") + 1) || model
+    meter = contextMeter(context, available - Bun.stringWidth(name))
+  }
+  return (
+    <box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} height={1} paddingX={1}>
+      <text fg={colors.text} wrapMode="none" truncate>{name}</text>
+      <text fg={colors.accent} wrapMode="none" flexShrink={0}>{meter}</text>
     </box>
   )
 }
