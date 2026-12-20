@@ -1,12 +1,89 @@
 {
   "version": 2,
   "skills": {
+    "animation-vocabulary": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/animation-vocabulary/SKILL.md",
+      "computedHash": "6c2de7f4126c87c69e270a9a1dfa48764ee6a60e092b156a0925ec35104ea74f"
+    },
+    "ask-emil": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/ask-emil/SKILL.md",
+      "computedHash": "09ab846f80d96cc51260703542407e15bc2a916651f328d3397b0c2f41c94781"
+    },
+    "break-ui": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/break-ui/SKILL.md",
+      "computedHash": "20d5c4a53d3c29bca37e78c3cc56380fb59565e5552bfe746edb146d6b4f83a3"
+    },
+    "choreograph": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/choreograph/SKILL.md",
+      "computedHash": "256a0d3cd3468585b34a0fd63a625f9d7a9be1e3c6b5a325f84c9eac63796139"
+    },
+    "emil-design-eng": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/emil-design-eng/SKILL.md",
+      "computedHash": "43248a2940206f1b9a2074b0416539a1f53b42943647d383d060f02dc799b5dd"
+    },
+    "find-animation-opportunities": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/find-animation-opportunities/SKILL.md",
+      "computedHash": "8162dda54b3dfef95244c130ceef9bf2ddb0aab0aeeca620d4e6b18cb0f87a97"
+    },
+    "improve-animations": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/improve-animations/SKILL.md",
+      "computedHash": "98aea687d8c6f2eca0083dbed44d775facbcbe433785876d86352c18f6664163"
+    },
+    "learn-taste": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/learn-taste/SKILL.md",
+      "computedHash": "0aae7542b8d8447a720b55d399308248dbdd00f4dcdcdd077d2b05106f46960a"
+    },
     "opentui": {
       "source": "opentui.com",
       "sourceUrl": "https://opentui.com",
       "sourceType": "well-known",
       "computedHash": "ef5e81dfdc080f7aa142d7c6d1f11aa1edecfe94220b868230468373f36da80f",
       "wellKnownDigest": "sha256:ecfa87fdbfdab137e58785a0409efd48e0d92cf53aa2b84412ff6827db113b78"
+    },
+    "remove-animations": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/remove-animations/SKILL.md",
+      "computedHash": "2d5be5df7b136e2f2a9fef5efeddd1647f67fb011407ac57c276a93a68977c3c"
+    },
+    "review-animations": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/review-animations/SKILL.md",
+      "computedHash": "6a54582e52a21dce84fc011706476dcd7866e355ed3f896f3f843a0ec0244aaf"
+    },
+    "ui-research": {
+      "source": "emilkowalski/skills",
+      "ref": "82d613b20ae1ef6e8c1951232d8f8edabf784f95",
+      "sourceType": "github",
+      "skillPath": "skills/ui-research/SKILL.md",
+      "computedHash": "4ec6f54d5873d9902e8a769cf81f9aacf5cdcd8c3404047406ca136127c52954"
     }
   }
 }
