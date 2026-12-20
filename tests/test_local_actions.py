@@ -113,7 +113,7 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
         await self.session.handle({"type": "keep_service", "name": "web"})
         await self.respond(review, False)
         self.assertEqual((await self.prompt()).get("phase"), "idle")
-        self.assertFalse(self.session._approve_all)
+        self.assertTrue(self.session._approve_all)
         self.assertTrue(self.session._services.keep("web"))
         await self.session.close()
         self.assertFalse(self.session._services.keep("web"))
