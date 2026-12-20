@@ -2,21 +2,13 @@ import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
 import { AgentInspector, AgentRail, AgentSummary, updateAgent } from "./agents"
-import { contextDetails, contextMeter } from "./context"
+import { ActivityHistory } from "./activity"
+import { contextDetails } from "./context"
+import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type Phase, type SessionUsage, type Verification, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 import { resolveWorkspace } from "./workspace"
-
-type WorkerStatus = Phase | "starting" | "disconnected"
-const phaseLabels: Record<WorkerStatus, [string, string]> = {
-  starting: ["Starting worker", "Starting"],
-  disconnected: ["Worker disconnected", "Disconnected"],
-  idle: ["Ready", "Ready"],
-  model: ["Model running", "Model"],
-  tool: ["Running tool", "Tool"],
-  approval: ["Approval needed", "Review"],
-}
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
@@ -38,7 +30,7 @@ type StageEntry = {
   startedAt: number
   finished?: StageFinish
 }
-type Entry = { type: "message"; label: string; text: string; color: string } | StageEntry
+type Entry = { type: "message" | "context"; label: string; text: string; color: string } | StageEntry
 type Focus = "composer" | "review" | "transcript" | "agents"
 type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
 type ReviewAction = ReviewChoice | "trust"
@@ -85,6 +77,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
   const [status, setStatus] = useState<WorkerStatus>("starting")
+  const [clock, setClock] = useState<SessionClock>(() => ({ start: performance.now() }))
+  const [history] = useState(() => new ActivityHistory(clock.start))
+  const [sandbox, setSandbox] = useState<SandboxStatus>("pending")
   const [context, setContext] = useState<ContextUsage | null>(null)
   const [verification, setVerification] = useState<Verification | null>(null)
   const [pending, setPending] = useState(0)
@@ -133,7 +128,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   }
 
   function showContext(snapshot: ContextUsage) {
-    addEntry(`Context usage · ${snapshot.model}`, contextDetails(snapshot), colors.accent)
+    setEntries((current) => [...current, {
+      type: "context", label: `Context usage · ${snapshot.model}`, text: contextDetails(snapshot), color: colors.accent,
+    }])
   }
 
   function switchFailed(reason: string) {
@@ -157,6 +154,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
 
     function receive(event: WorkerEvent) {
       if (!active) return
+      const now = performance.now()
+      history.observe(event, now)
       switch (event.type) {
         case "workspace_switch_blocked":
           switchFailed(event.message)
@@ -180,6 +179,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           setAgents((current) => updateAgent(current, event))
           break
         case "usage":
+          setClock({ start: now - event.elapsed_ms })
           setUsage(event)
           break
         case "verification":
@@ -220,6 +220,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           setStatus(event.phase)
           setConnected(true)
           break
+        case "sandbox_status":
+          setSandbox(event.status)
+          break
         case "execution_mode":
           setExecutionMode(event.mode)
           break
@@ -234,7 +237,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           addEntry("Steering applied", event.text, colors.accent)
           break
         case "stage_started": {
-          const startedAt = performance.now()
+          const startedAt = now
           const label = event.kind === "model"
             ? "Thinking"
             : event.kind === "approval" ? "Waiting for approval" : `Running ${event.name ?? "tool"}`
@@ -285,6 +288,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
       resetAgents()
       setStatus("disconnected")
       const endedAt = performance.now()
+      setClock((prev) => ({ ...prev, end: endedAt }))
+      setSandbox("pending")
       setEntries((current) => current.map((entry) => entry.type === "stage" && !entry.finished
         ? { ...entry, finished: { duration_ms: Math.floor(endedAt - entry.startedAt), outcome: "interrupted" } }
         : entry))
@@ -304,7 +309,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
       if (connection.current) void worker.close().catch(() => {})
       connection.current = null
     }
-  }, [startWorker])
+  }, [startWorker, history])
 
   useEffect(() => {
     if (activeFocus === "composer" || activeFocus === "transcript") previousFocus.current = activeFocus
@@ -503,13 +508,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   const reviewFocused = !choosingExit && activeFocus === "review"
   const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
-  const compact = width < 80
-  const sandbox = compact ? "Sandbox" : "Sandbox (MicroVM)"
-  const mode = executionMode === "microvm" ? sandbox : executionMode === "local" ? "Local" : ""
-  const [fullStatus, shortStatus] = phaseLabels[status]
-  const title = [activeGrant && width < 66 ? "" : "cipher", mode, activeGrant && "Approve all active"]
-    .filter(Boolean).join(width < 44 ? "  " : " · ")
-  const statusLabel = title.length + fullStatus.length + 3 <= width ? fullStatus : shortStatus
+  const stage = status === "model" || status === "tool"
+    ? entries.findLast((entry): entry is StageEntry => entry.type === "stage" && !entry.finished)
+    : undefined
   const arrows = stacked ? "↑↓" : "←→"
 
   // Keep whole shortcuts on one line, in priority order for the focused surface.
@@ -562,15 +563,22 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
-  const headerRows = 1 + (context ? 1 : 0) + (compact ? 1 : 0)
-  const showRail = width >= 120 && height >= 24 && !approval && !confirmWorkspace && !choosingExit
+  // Give the inspector, detailed context report and compact reviews room to breathe.
+  const contextReport = entries.at(-1)?.type === "context"
+  const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit
+    && !contextReport
+  const compactReview = approval && height <= 12 && controlRows >= 4
+  const headerRows = dashboard ? 7 : compactReview ? 2 : contextReport || height < 14 ? 3 : 4
+  const showRail = width >= 120 && dashboard && !approval
+  const showSummary = !dashboard && agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace
   const railRows = height - headerRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, width - 2))
-    - (verification ? 1 : 0) - (agents.length ? 1 : 0)
-  const reviewRows = Math.max(1, Math.min(10, reviewSpace))
+    - (verification ? 1 : 0) - (showSummary ? 1 : 0)
+  // Keep the latest message and its label above the approval preview when space permits.
+  const reviewRows = Math.max(1, Math.min(10, reviewSpace - 2))
   const collapseReview = transcriptFocused && reviewSpace < 1
-  const tightReview = !!approval && !collapseReview && reviewSpace < -1
+  const tightReview = !!approval && !collapseReview && reviewSpace <= 0
 
   function reviewButton(action: ReviewAction) {
     const selected = reviewFocused && approvalChoice === action
@@ -597,24 +605,14 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     )
   }
 
-  const workspaceInfo = (
-    <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0} height={1} paddingX={1}>
-      {transcriptFocused && <text fg={colors.accent} flexShrink={0}>▸ Transcript</text>}
-      <text fg={colors.muted} wrapMode="none" truncate>{visibleText(workspace).replaceAll("\n", "\\n")}</text>
-    </box>
-  )
-
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-      <box flexDirection="column" flexShrink={0} backgroundColor={colors.panel}>
-        <box flexDirection="row" justifyContent="space-between" gap={1} height={1} paddingX={1}>
-          <text fg={colors.accent} flexShrink={0}>{title}</text>
-          {!compact && workspaceInfo}
-          <text fg={approval ? colors.attention : colors.muted} flexShrink={0}>{statusLabel}</text>
-        </box>
-        {context && <ContextLine context={context} width={width} />}
-        {compact && !inspecting && (!approval || reviewSpace >= 1 || transcriptFocused) && workspaceInfo}
-      </box>
+      <SessionHeader
+        width={width} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
+        sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
+        history={history} stage={stage} agents={agents} agentsFocused={!showRail && agentsFocused}
+        transcriptFocused={transcriptFocused}
+      />
       {inspecting && (
         <AgentInspector agents={agents} usage={usage} selected={selectedAgent} select={setSelectedAgent} />
       )}
@@ -642,7 +640,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
         </scrollbox>
         {showRail && <AgentRail agents={agents} focused={agentsFocused} rows={railRows} />}
       </box>
-      {!showRail && agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace && <AgentSummary agents={agents} focused={agentsFocused} />}
+      {showSummary && <AgentSummary agents={agents} focused={agentsFocused} />}
       {choosingExit && (
         <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
           <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
@@ -733,24 +731,6 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
       <text paddingX={1} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {footer}
       </text>
-    </box>
-  )
-}
-
-function ContextLine({ context, width }: { context: ContextUsage; width: number }) {
-  const available = width - 4 // Side padding and the gap between model and usage.
-  const model = visibleText(context.model.replace(/[\n\t]/gu, " ")).trim() || "Unknown model"
-  const remaining = available - Bun.stringWidth(model)
-  let name = model
-  let meter = contextMeter(context, remaining)
-  if (meter.length > remaining && model.includes("/")) {
-    name = model.slice(model.lastIndexOf("/") + 1) || model
-    meter = contextMeter(context, available - Bun.stringWidth(name))
-  }
-  return (
-    <box flexDirection="row" justifyContent="space-between" gap={2} flexShrink={0} height={1} paddingX={1}>
-      <text fg={colors.text} wrapMode="none" truncate>{name}</text>
-      <text fg={colors.accent} wrapMode="none" flexShrink={0}>{meter}</text>
     </box>
   )
 }

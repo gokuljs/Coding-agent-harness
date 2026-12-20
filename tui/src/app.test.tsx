@@ -3,7 +3,7 @@ import { testRender } from "@opentui/react/test-utils"
 import { expect, spyOn, test } from "bun:test"
 import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { dirname, join } from "node:path"
+import { basename, dirname, join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
@@ -55,7 +55,7 @@ test("an idle /workspace change closes the old session before opening the parent
     expect(lifecycle).toEqual([import.meta.dir])
     await act(async () => emit({ type: "workspace_switch_ready" }))
     const starting = await terminal.waitForFrame((frame) => frame.includes("Starting worker"))
-    expect(starting).toContain(dirname(import.meta.dir))
+    expect(starting.split("\n")[0]).toContain(basename(dirname(import.meta.dir)))
     expect(lifecycle).toEqual([import.meta.dir, "closed", dirname(import.meta.dir)])
     act(() => emit({ type: "status", phase: "idle" }))
     await terminal.waitForFrame((frame) => frame.includes("Ready"))
@@ -248,7 +248,9 @@ test("the agent inspector follows the task tree and restores the draft after res
       emit(usage)
     })
     const compact = await terminal.waitForFrame((frame) => frame.includes("my draft"))
-    expect(compact).toContain("Agents · 1 running · 1 completed · 1 queued")
+    expect(compact).toContain("1 active")
+    expect(compact).toContain("✓ 1 done")
+    expect(compact).toContain("· 1 queued")
     expect(compact).toContain("Tab agents")
     expect(compact).toContain("/cancel")
     act(() => terminal.mockInput.pressTab())
@@ -466,7 +468,39 @@ test("/context forwards to the worker before the first snapshot and avoids unkno
   }
 })
 
-test("the header shows the model, input usage and full window above the transcript", async () => {
+test("the header distinguishes backend selection from command isolation and freezes on disconnect", async () => {
+  const { terminal, emit, disconnect } = await renderApp(48, 16, false, undefined, "/work/調査-project")
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode: "microvm" })
+      emit({ type: "status", phase: "idle" })
+      emit({ ...usage, elapsed_ms: 3_723_000 })
+    })
+    const ready = await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    expect(ready).toContain("01:02:03")
+    expect(ready).toContain("調査-project")
+    expect(ready).not.toContain("/work/")
+    expect(ready).toContain("MicroVM")
+    expect(ready).toContain("Sandbox pending")
+    for (const [status, label] of [
+      ["checking", "Checking sandbox"], ["blocked", "Commands blocked"], ["verified", "Sandbox verified"],
+    ] as const) {
+      act(() => emit({ type: "sandbox_status", status }))
+      await terminal.waitForFrame((frame) => frame.includes(label))
+    }
+    act(() => emit({ type: "cleared" }))
+    expect(await terminal.waitForFrame((frame) => frame.includes("Ready"))).toContain("01:02:03")
+    act(() => disconnect("offline"))
+    const closed = await terminal.waitForFrame((frame) => frame.includes("Disconnected"))
+    expect(closed).not.toContain("Sandbox verified")
+    expect(closed).toContain("01:02:03")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("the seven-row dashboard shows input usage, activity and model before the transcript", async () => {
   const { terminal, emit } = await renderApp(80, 24)
   try {
     act(() => {
@@ -476,15 +510,12 @@ test("the header shows the model, input usage and full window above the transcri
       emit({ type: "message", role: "user", text: "Review this change" })
     })
     const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
-    const [title, usage, transcript] = ready.split("\n")
-    expect(title).toContain("Sandbox (MicroVM)")
-    expect(title).toContain("/test/workspace")
-    expect(title).toContain("Ready")
-    expect(usage).toContain("gpt-5-mini")
-    expect(usage).toContain("~7,200 / 12,000")
-    expect(usage).toContain("60%")
-    expect(usage).toContain("16,000 window")
-    expect(usage).toContain("█")
+    const [title, usage, , , history, totals, state, transcript] = ready.split("\n")
+    expect(title).toMatch(/◈ cipher +workspace +gpt-5-mini +MicroVM +Sandbox pending/)
+    expect(usage).toMatch(/SESSION.*CONTEXT +~60%.*SUBAGENTS +0 active/)
+    expect(totals).toContain("~7,200 / 12,000")
+    expect(history.split("│")[1]).toContain("█")
+    expect(state).toContain("Ready")
     expect(transcript).toContain("You")
     expect(ready.match(/60%/gu)).toHaveLength(1)
     expect(ready).toContain("Message cipher · /context")
@@ -497,8 +528,8 @@ test("the header shows the model, input usage and full window above the transcri
     const compact = await terminal.waitForFrame((frame) => frame.includes("80%"))
     expect(compact).toContain("Review this diff")
     const [mode, updated] = compact.split("\n")
-    expect(mode).toContain("Sandbox")
-    expect(updated).toContain("example")
+    expect(mode).toContain("example")
+    expect(updated).toContain("MicroVM Sandbox pending")
     expect(updated).toContain("7,200 / 9,000")
     expect(updated).toContain("80%")
     expect(compact).not.toContain("gpt-5-mini")
@@ -507,8 +538,8 @@ test("the header shows the model, input usage and full window above the transcri
     act(() => terminal.mockInput.pressTab())
     await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
     act(() => emit({ ...context, capacity: null, input_limit: null }))
-    const unknown = await terminal.waitForFrame((frame) => frame.includes("Limit unknown"))
-    expect(unknown.split("\n")[1]).toContain("~7,200 tokens")
+    const unknown = await terminal.waitForFrame((frame) => frame.includes("~7,200 / ?"))
+    expect(unknown.split("\n")[1]).toContain("~7,200 / ?")
     expect(unknown).not.toContain("%")
     expect(unknown).toContain("▸ Deny")
     expect(unknown).toContain("Esc compose")
@@ -527,21 +558,21 @@ test("long model IDs leave room for the local mode and usage in narrow terminals
       emit({ ...context, model: "provider/claude-sonnet-4.5-with-a-very-long-suffix" })
     })
     const frame = await terminal.waitForFrame((frame) => frame.includes("Model running"))
-    const [title, usage, workspace] = frame.split("\n")
-    expect(title).toContain("Local")
-    expect(title).toContain("Model running")
-    expect(usage).toContain("claude")
-    expect(usage).toContain("60%")
-    expect(workspace).toContain("/test/workspace")
+    const [title, usage, phase] = frame.split("\n")
+    expect(title).toMatch(/workspace.*◷ 00:00:00/)
+    expect(usage).toContain("Local Sandbox pending")
+    expect(usage).toContain("~60%")
+    expect(phase).toContain("Model running")
+    expect(phase).toContain("0 active")
     act(() => {
       emit({ ...context, model: "gpt-5-mini", used: 123456, capacity: 400000, input_limit: 396000 })
       emit({ type: "approval_state", active: true })
       emit({ type: "status", phase: "approval" })
     })
     const narrow = await terminal.waitForFrame((frame) => frame.includes("31.1%"))
-    expect(narrow.split("\n")[0]).toMatch(/Local +Approve all active +Review/u)
-    expect(narrow.split("\n")[1]).toContain("gpt-5-mini")
-    expect(narrow.split("\n")[1]).toContain("~123.5K/396K")
+    expect(narrow.split("\n")[0]).toContain("Approve all active")
+    expect(narrow.split("\n")[1]).toContain("Local Sandbox pending ~31.1%")
+    expect(narrow.split("\n")[2]).toContain("Approval needed")
     await terminal.mockInput.typeText("continue")
     act(() => terminal.mockInput.pressEnter())
     expect(sent).toEqual([{ type: "prompt", text: "continue" }])
@@ -560,6 +591,58 @@ test.each([
     act(() => emit({ type: "execution_mode", mode }))
     await terminal.waitForFrame((frame) => frame.includes(label))
   } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("the smallest header keeps the sandbox result, timer, context and active count together", async () => {
+  const { terminal, emit } = await renderApp(34, 12, false, undefined, "/work/coding-agent-harness")
+  try {
+    act(() => {
+      emit({ type: "execution_mode", mode: "microvm" })
+      emit({ type: "sandbox_status", status: "verified" })
+      emit({ type: "status", phase: "tool" })
+      emit({ ...context, used: 3780 })
+      emit(agent)
+    })
+    const frame = await terminal.waitForFrame((frame) => frame.includes("1 active"))
+    const [root, budget, stage] = frame.split("\n")
+    expect(root).toMatch(/coding-agent-harness +◷ 00:00:00/)
+    expect(budget).toMatch(/MicroVM +Sandbox verified +~31.5%/)
+    expect(stage).toContain("Running tool")
+    expect(stage).toContain("1 active")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("only the busy indicator animates and reduced motion keeps the stage label and timer", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "0"
+  const { terminal, emit } = await renderApp(120, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "tool" })
+      emit({ type: "stage_started", stage_id: "read", kind: "tool", name: "read_file" })
+    })
+    const first = await terminal.waitForFrame((frame) => frame.includes("Running read_file 00:00"))
+    const phase = (frame: string) => frame.split("\n")[6].trim()
+    expect(phase(first)).toMatch(/^⠋ Running read_file 00:00/)
+    expect(first).toMatch(/TOOL CALLS +1/)
+    await act(async () => { await Bun.sleep(110) })
+    await terminal.waitForFrame((frame) => phase(frame)[0] !== phase(first)[0])
+    act(() => emit({ type: "status", phase: "approval" }))
+    const waiting = await terminal.waitForFrame((frame) => frame.includes("! Approval needed"))
+    expect(phase(waiting)).toBe("! Approval needed")
+    process.env.CIPHER_REDUCED_MOTION = "1"
+    act(() => emit({ type: "status", phase: "tool" }))
+    const reduced = await terminal.waitForFrame((frame) => phase(frame).startsWith("› Running read_file"))
+    expect(phase(reduced)).toMatch(/^› Running read_file 00:\d{2}/)
+  } finally {
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
   }
@@ -706,7 +789,7 @@ test("Approve all covers this folder for the session after worker confirmation",
       emit({ type: "status", phase: "tool" })
     })
     const active = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
-    expect(active.split("\n")[0]).toContain("cipher · Local · Approve all active")
+    expect(active.split("\n")[0]).toMatch(/cipher.*Local +Sandbox pending +Approve all active/)
     expect(active).toContain("/approvals off")
     act(() => {
       emit({ type: "cleared" })
@@ -760,8 +843,8 @@ test("a protected action preserves the grant until the worker confirms revocatio
       emit({ type: "approval_required", approval_id: "b", name: "bash", details: "Delete a file" })
     })
     const review = await terminal.waitForFrame((frame) => frame.includes("Delete a file"))
-    expect(review.split("\n")[0]).toContain("Local · Approve all active")
-    expect(review.split("\n")[1]).toContain("example")
+    expect(review.split("\n")[0]).toContain("Approve all active")
+    expect(review.split("\n")[1]).toContain("Local Sandbox pending")
     expect(review.split("\n")[1]).toContain("60%")
     expect(review.match(/Approve all/g)).toHaveLength(1)
     act(() => terminal.mockInput.pressTab())
@@ -1076,11 +1159,13 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   const lifecycle: string[] = []
   let didExit = false
   let receive: ((event: WorkerEvent) => void) | undefined
+  let closeWorker: ((reason: string) => void) | undefined
   const terminal = await testRender(
     <App
       workspace={workspace}
       devLogPath={devLogPath}
-      workerFor={(folder) => (handle) => {
+      workerFor={(folder) => (handle, disconnected) => {
+        closeWorker = disconnected
         lifecycle.push(folder)
         receive = handle
         return {
@@ -1100,6 +1185,10 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
     sent,
     lifecycle,
     exited: () => didExit,
+    disconnect(reason: string) {
+      if (!closeWorker) throw new Error("No worker connected.")
+      closeWorker(reason)
+    },
     emit(event: WorkerEvent) {
       if (!receive) throw new Error("Worker event handler is missing.")
       receive(event)
@@ -1184,7 +1273,8 @@ test("review restores transcript focus and cannot extend a one-time exception", 
     act(() => emit({ type: "status", phase: "model" }))
     act(() => terminal.mockInput.pressTab())
     const focused = await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
-    expect(focused.split("\n")[0]).toMatch(/▸ Transcript .*\/project +Model running/u)
+    expect(focused.split("\n")[0]).toMatch(/▸ Transcript +project/u)
+    expect(focused.split("\n")[6]).toContain("Model running")
     act(() => emit({ type: "approval_required", approval_id: "outside", name: "edit", details: "Outside workspace" }))
     act(() => terminal.mockInput.pressTab({ shift: true }))
     const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))
