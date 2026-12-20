@@ -248,6 +248,18 @@ class AgentSession:
         if self._closed:
             return
 
+        if message.get("type") == "prepare_workspace_switch":
+            if self._approval:
+                reason = "Finish the current review before switching folders."
+            elif self._task is not None or self._command:
+                reason = "Wait for the current task to finish before switching folders."
+            elif self._project and self._project.memory.pending_count:
+                reason = "Review pending suggestions with /memory before switching folders."
+            else:
+                self._send({"type": "workspace_switch_ready"})
+                return
+            self._send({"type": "workspace_switch_blocked", "message": reason})
+            return
         if message.get("type") == "keep_service":
             name = message.get("name")
             if (not self._in_turn or not isinstance(name, str) or name not in self._running_servers

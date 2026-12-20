@@ -2,6 +2,16 @@ import { expect, test } from "bun:test"
 import { parseSubmission, parseWorkerEvent, type WorkerEvent } from "./protocol"
 import { readWorkerEvents } from "./worker"
 
+test("the worker can allow a workspace change or explain why it must wait", () => {
+  for (const event of [
+    { type: "workspace_switch_ready" },
+    { type: "workspace_switch_blocked", message: "Finish the current run." },
+  ] satisfies WorkerEvent[]) {
+    expect(parseWorkerEvent(JSON.stringify(event))).toEqual(event)
+  }
+  expect(() => parseWorkerEvent('{"type":"workspace_switch_blocked"}')).toThrow()
+})
+
 test("ordinary text stays a prompt and only /steer redirects a run", () => {
   expect(parseSubmission("Check /steer in the docs")).toEqual({
     type: "prompt", text: "Check /steer in the docs",

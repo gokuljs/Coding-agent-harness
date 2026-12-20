@@ -1,6 +1,9 @@
 import { KeyCodes } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, spyOn, test } from "bun:test"
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { dirname, join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
@@ -19,6 +22,158 @@ const agent = {
 const usage = {
   type: "usage", prompt_id: "prompt", tokens: 987, model_cost: 0.06, infrastructure_cost: null, elapsed_ms: 4320,
 } satisfies WorkerEvent
+
+test("an idle /workspace change closes the old session before opening the parent", async () => {
+  const { terminal, emit, sent, lifecycle } = await renderApp(120, 24, false, undefined, import.meta.dir)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    const initial = await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    expect(initial).toContain("/workspace")
+    await terminal.mockInput.typeText("/workspace ..")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prepare_workspace_switch" }])
+    expect(lifecycle).toEqual([import.meta.dir])
+    await act(async () => emit({ type: "workspace_switch_ready" }))
+    const starting = await terminal.waitForFrame((frame) => frame.includes("Starting worker"))
+    expect(starting).toContain(dirname(import.meta.dir))
+    expect(lifecycle).toEqual([import.meta.dir, "closed", dirname(import.meta.dir)])
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("hello")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent.at(-1)).toEqual({ type: "prompt", text: "hello" })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a workspace change after a prompt can be cancelled and resets chat and approvals when confirmed", async () => {
+  const { terminal, emit, sent, lifecycle } = await renderApp(48, 12, false, undefined, import.meta.dir)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "user", text: "Old conversation" })
+      emit(context)
+      emit({ ...agent, status: "completed" })
+      emit({ type: "verification", name: "tests", status: "passed", duration_ms: 10, existing: 0, repairs: 0 })
+      emit({ type: "approval_state", active: true })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Approve all active"))
+    await terminal.mockInput.typeText("/workspace ..")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([])
+    const confirmation = await terminal.waitForFrame((frame) => frame.includes("Esc cancel"))
+    expect(confirmation).toContain("Enter switch")
+    expect(confirmation).toContain("unapplied")
+    act(() => terminal.resize(34, 8))
+    await terminal.renderOnce()
+    expect(terminal.captureCharFrame()).toContain("Enter switch · Esc cancel")
+    act(() => terminal.resize(48, 12))
+    await act(async () => {
+      terminal.mockInput.pressEscape()
+      await Bun.sleep(40)
+    })
+    const cancelled = await terminal.waitForFrame((frame) => frame.includes("Enter send"))
+    expect(cancelled).toContain("Old conversation")
+    expect(cancelled).toContain("/workspace ..")
+    act(() => terminal.mockInput.pressEnter())
+    await terminal.waitForFrame((frame) => frame.includes("Enter switch"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prepare_workspace_switch" }])
+    await act(async () => emit({ type: "workspace_switch_ready" }))
+    const next = await terminal.waitForFrame((frame) => frame.includes("Starting worker"))
+    expect(lifecycle).toEqual([import.meta.dir, "closed", dirname(import.meta.dir)])
+    expect(next).not.toContain("Old conversation")
+    expect(next).not.toContain("Approve all active")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("workspace help, unchanged and invalid paths stay local and preserve the session", async () => {
+  const { terminal, emit, sent } = await renderApp(88, 24, false, undefined, import.meta.dir)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    for (const [command, feedback] of [
+      ["/workspace", "/workspace <directory>"],
+      ["/workspace .", "Already"],
+      ["/workspace app.test.tsx", "existing"],
+    ]) {
+      await terminal.mockInput.typeText(command)
+      act(() => terminal.mockInput.pressEnter())
+      expect(sent).toEqual([])
+      expect(await terminal.waitForFrame((frame) => frame.includes(feedback))).toContain("Ready")
+    }
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a worker that just became busy can block a workspace switch without losing the draft", async () => {
+  const { terminal, emit, sent, lifecycle } = await renderApp(48, 12, false, undefined, import.meta.dir)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/workspace ..")
+    act(() => terminal.mockInput.pressEnter())
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prepare_workspace_switch" }])
+    act(() => emit({ type: "workspace_switch_blocked", message: "Finish the current task." }))
+    const blocked = await terminal.waitForFrame((frame) => frame.includes("Finish the current task."))
+    expect(blocked).toContain("/workspace ..")
+    expect(lifecycle).toEqual([import.meta.dir])
+    await terminal.mockInput.typeText("/src")
+    expect(await terminal.waitForFrame((frame) => frame.includes("/workspace ../src"))).toContain("Ready")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a workspace redirected while waiting for the worker keeps the current session open", async () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "cipher-switch-")))
+  const target = join(base, "other project")
+  mkdirSync(target)
+  const { terminal, emit, sent, lifecycle } = await renderApp(88, 24, false, undefined, base)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/workspace other project")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prepare_workspace_switch" }])
+    renameSync(target, join(base, "moved"))
+    symlinkSync("moved", target)
+    await act(async () => emit({ type: "workspace_switch_ready" }))
+    expect(lifecycle).toEqual([base])
+    const frame = await terminal.waitForFrame((frame) => frame.includes("Workspace unchanged"))
+    expect(frame).toContain("/workspace other project")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+    rmSync(base, { recursive: true, force: true })
+  }
+})
+
+test("an idle worker can check a workspace switch after an interrupted verification", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24, false, undefined, import.meta.dir)
+  try {
+    act(() => {
+      emit({ type: "verification", name: "tests", status: "running", duration_ms: 0, existing: 0, repairs: 0 })
+      emit({ type: "status", phase: "idle" })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("Ready"))
+    await terminal.mockInput.typeText("/workspace ..")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "prepare_workspace_switch" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
 
 test("the agent inspector follows the task tree and restores the draft after resize", async () => {
   const { terminal, emit, sent } = await renderApp(80, 24)
@@ -863,19 +1018,21 @@ test("Ctrl+C copies selected text before checking pending suggestions and exits 
 
 async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string, workspace = "/test/workspace") {
   const sent: WorkerRequest[] = []
+  const lifecycle: string[] = []
   let didExit = false
   let receive: ((event: WorkerEvent) => void) | undefined
   const terminal = await testRender(
     <App
       workspace={workspace}
       devLogPath={devLogPath}
-      startWorker={(handle) => {
+      workerFor={(folder) => (handle) => {
+        lifecycle.push(folder)
         receive = handle
         return {
           async send(request) {
             sent.push(request)
           },
-          async close() {},
+          async close() { lifecycle.push("closed") },
         }
       }}
       onExit={() => { didExit = true }}
@@ -886,6 +1043,7 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   return {
     terminal,
     sent,
+    lifecycle,
     exited: () => didExit,
     emit(event: WorkerEvent) {
       if (!receive) throw new Error("Worker event handler is missing.")

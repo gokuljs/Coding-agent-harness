@@ -6,6 +6,7 @@ import { contextDetails, contextMeter } from "./context"
 import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type Phase, type SessionUsage, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
+import { resolveWorkspace } from "./workspace"
 
 type WorkerStatus = Phase | "starting" | "disconnected"
 const phaseLabels: Record<WorkerStatus, [string, string]> = {
@@ -17,7 +18,7 @@ const phaseLabels: Record<WorkerStatus, [string, string]> = {
   approval: ["Approval needed", "Review"],
 }
 
-const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel"
+const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
 function memoryReview(name?: string) {
@@ -44,18 +45,33 @@ type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
   workspace: string
-  startWorker: StartWorker
+  workerFor: (workspace: string) => StartWorker
   onExit: () => void
   devLogPath?: string
 }
 
-export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
+export function App({ workspace: initial, workerFor, ...props }: AppProps) {
+  const [workspace, setWorkspace] = useState(initial)
+  // Remount the whole session so approvals, chat and drafts stay in their original workspace.
+  return <Session key={workspace} {...props} workspace={workspace} startWorker={workerFor(workspace)} onSwitch={setWorkspace} />
+}
+
+interface SessionProps extends Omit<AppProps, "workerFor"> {
+  startWorker: StartWorker
+  onSwitch: (workspace: string) => void
+}
+
+function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: SessionProps) {
   const renderer = useRenderer()
   const { width, height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
   const connection = useRef<WorkerConnection>(null)
+  const destination = useRef<string | null>(null)
+  const [switching, setSwitching] = useState(false)
+  const [confirmWorkspace, setConfirmWorkspace] = useState<string | null>(null)
+  const hasRun = useRef(false)
   const awaitingContext = useRef(false)
   const reviewActionSent = useRef<string | null>(null)
   const pressedChoice = useRef<ReviewAction | null>(null)
@@ -120,12 +136,46 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     addEntry(`Context usage · ${snapshot.model}`, contextDetails(snapshot), colors.accent)
   }
 
+  function switchFailed(reason: string) {
+    destination.current = null
+    setSwitching(false)
+    addEntry("Workspace unchanged", reason, colors.attention)
+  }
+
+  function requestSwitch(folder: string) {
+    const worker = connection.current
+    if (!worker || destination.current) return
+    setConfirmWorkspace(null)
+    destination.current = folder
+    setSwitching(true)
+    // The worker may already have a task before its first status event reaches the UI.
+    void worker.send({ type: "prepare_workspace_switch" }).catch((error) => switchFailed(errorText(error)))
+  }
+
   useEffect(() => {
     let active = true
 
     function receive(event: WorkerEvent) {
       if (!active) return
       switch (event.type) {
+        case "workspace_switch_blocked":
+          switchFailed(event.message)
+          break
+        case "workspace_switch_ready": {
+          const folder = destination.current
+          if (!folder || !connection.current) return
+          try {
+            if (resolveWorkspace(folder) !== folder) throw new Error("The destination changed. Check the path and try again.")
+          } catch (error) {
+            switchFailed(errorText(error))
+            return
+          }
+          connection.current = null
+          void worker.close().then(() => {
+            if (active) onSwitch(folder)
+          }).catch((error) => disconnected(errorText(error)))
+          break
+        }
         case "agent":
           setAgents((current) => updateAgent(current, event))
           break
@@ -159,6 +209,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           break
         case "message":
           if (event.role === "user") {
+            hasRun.current = true
             resetAgents()
             setVerification(null)
             addEntry("You", event.text, colors.accent)
@@ -223,6 +274,9 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     function disconnected(reason: string) {
       if (!active) return
       connection.current = null
+      destination.current = null
+      setSwitching(false)
+      setConfirmWorkspace(null)
       setApproval(null)
       setApproveAll(false)
       setExitChoice(null)
@@ -247,8 +301,8 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     }
     return () => {
       active = false
+      if (connection.current) void worker.close().catch(() => {})
       connection.current = null
-      void worker.close().catch(() => {})
     }
   }, [startWorker])
 
@@ -272,9 +326,29 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
   function submit() {
     const input = composer.current
     const worker = connection.current
-    if (!input || !worker || !connected || choosingExit) return
+    if (!input || !worker || !connected || choosingExit || confirmWorkspace || destination.current) return
     const draft = input.plainText
     try {
+      if (/^\/workspace(?:\s|$)/u.test(draft.trim())) {
+        const path = draft.trim().slice("/workspace".length).trim()
+        if (!path) {
+          input.setText("")
+          addEntry("Current workspace", `${workspace}\nUse /workspace <directory> to start a fresh session.\nUse /workspace .. to open the parent folder.`, colors.accent)
+          return
+        }
+        if (status !== "idle" || approval) throw new Error("Finish the current task or review before switching folders.")
+        if (pending) throw new Error("Review pending suggestions with /memory before switching folders.")
+        const folder = resolveWorkspace(path, workspace)
+        if (folder === workspace) {
+          input.setText("")
+          addEntry("Already in this workspace", workspace)
+        } else if (hasRun.current) {
+          setConfirmWorkspace(folder)
+        } else {
+          requestSwitch(folder)
+        }
+        return
+      }
       if (/^\/agents(?:\s|$)/u.test(draft.trim())) {
         if (draft.trim() !== "/agents") throw new Error("Use /agents without arguments.")
         input.setText("")
@@ -351,6 +425,12 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
       else onExit()
       return
     }
+    if (switching || confirmWorkspace) {
+      key.preventDefault()
+      if (key.name === "escape" || key.name === "f3") setConfirmWorkspace(null)
+      if (confirmWorkspace && (key.name === "return" || key.name === "enter")) requestSwitch(confirmWorkspace)
+      return
+    }
     if (choosingExit) {
       key.preventDefault()
       if (key.name === "escape") setExitChoice(null)
@@ -419,7 +499,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const composerFocused = !choosingExit && connected && activeFocus === "composer"
+  const composerFocused = !choosingExit && !confirmWorkspace && !switching && connected && activeFocus === "composer"
   const reviewFocused = !choosingExit && activeFocus === "review"
   const transcriptFocused = !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
@@ -446,10 +526,12 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
     if (!connected) return "Waiting for the worker"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (width >= composerHint.length + 2) return composerHint
-    return hints("Message cipher", "/context", "/agents", "/verify", "/feedback", "/checks")
+    return hints("Message cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
   }
 
   function footerHint() {
+    if (switching) return "Switching workspace…"
+    if (confirmWorkspace) return "Enter switch · Esc cancel"
     if (!connected) return "Ctrl+C exit"
     if (choosingExit) return hints(width < 40 ? "↑↓" : "↑↓ select", "Enter confirm", "Esc cancel")
     if (inspecting) return agents.length ? hints("↑↓ select", "Esc back", "PgUp/PgDn details", "Tab transcript") : "Esc back"
@@ -539,7 +621,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
         visible={!inspecting}
         flexGrow={1}
         flexShrink={1}
-        minHeight={approval && reviewSpace < 0 ? 0 : 1}
+        minHeight={confirmWorkspace || (approval && reviewSpace < 0) ? 0 : 1}
         paddingX={1}
         focused={transcriptFocused}
         stickyScroll
@@ -555,7 +637,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           </box>
         ))}
       </scrollbox>
-      {agents.length > 0 && !inspecting && !choosingExit && <AgentSummary agents={agents} focused={agentsFocused} />}
+      {agents.length > 0 && !inspecting && !choosingExit && !confirmWorkspace && <AgentSummary agents={agents} focused={agentsFocused} />}
       {choosingExit && (
         <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
           <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
@@ -603,7 +685,7 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
               </>}
         </box>
       )}
-      {verification && !inspecting && (
+      {verification && !inspecting && !confirmWorkspace && (
         <text paddingX={1} fg={verification.status === "failed" ? colors.error : colors.muted} truncate flexShrink={0}>
           {width >= 72 ? "Verification · " : ""}{visibleText(verification.name)} {visibleText(verification.status)}
           {verification.status !== "running" && ` · ${verification.duration_ms}ms`}
@@ -611,8 +693,15 @@ export function App({ workspace, startWorker, onExit, devLogPath }: AppProps) {
           {verification.repairs > 0 && ` · ${verification.repairs} repair${verification.repairs === 1 ? "" : "s"}`}
         </text>
       )}
+      {confirmWorkspace && (
+        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
+          <text fg={colors.accent}>Start a fresh session?</text>
+          <text fg={colors.text} wrapMode="none" truncate>{visibleText(confirmWorkspace).replaceAll("\n", "\\n")}</text>
+          <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
+        </box>
+      )}
       <box
-        visible={!choosingExit && !inspecting}
+        visible={!choosingExit && !inspecting && !confirmWorkspace && !switching}
         flexDirection="column"
         flexShrink={0}
         border={tightReview ? [] : ["top"]}

@@ -1,6 +1,7 @@
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
+  | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt"; text: string }
   | { type: "steer"; text: string; task_id?: string }
@@ -93,6 +94,8 @@ export type WorkerEvent =
   | ContextUsage
   | { type: "cleared" }
   | { type: "memory_pending"; count: number }
+  | { type: "workspace_switch_ready" }
+  | { type: "workspace_switch_blocked"; message: string }
   | { type: "exit_ready" }
   | { type: "message"; role: "user" | "assistant"; text: string }
   | { type: "status"; phase: Phase }
@@ -174,6 +177,7 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "memory_pending":
       if (count(data.count)) return { type: data.type, count: data.count }
       break
+    case "workspace_switch_ready":
     case "exit_ready":
     case "cleared":
       return { type: data.type }
@@ -246,6 +250,7 @@ export function parseWorkerEvent(line: string): WorkerEvent {
         label: boundText(string("label").replace(/[\t\r\n]/g, " "), 128, "…"),
         text: boundText(string("text"), 16_384, "\n… (truncated)"),
       }
+    case "workspace_switch_blocked":
     case "error":
     case "warning":
       return { type: data.type, message: string("message") }

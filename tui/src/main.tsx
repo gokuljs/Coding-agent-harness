@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { App } from "./app"
 import { errorText, workerLauncher } from "./worker"
-import { WorkspacePicker, workspaceOptions } from "./workspace"
+import { resolveWorkspace } from "./workspace"
 
 async function main() {
   const { values } = parseArgs({
@@ -16,33 +16,27 @@ async function main() {
   })
   if (values.help) {
     console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--dev]")
+    console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
+    console.log("In Cipher, /workspace <directory> starts a fresh session in that folder.")
     return
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Launch the coding agent in an interactive terminal.")
   }
-  const folders = workspaceOptions(values.workspace)
+  const workspace = resolveWorkspace(values.workspace)
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url))
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
   renderer.once("destroy", () => root.unmount())
-  const exit = () => renderer.destroy()
-  function start(workspace: string) {
-    root.render(
-      <App
-        workspace={workspace}
-        startWorker={workerLauncher(projectRoot, workspace, devLogPath, values.execution)}
-        devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
-        onExit={exit}
-      />,
-    )
-  }
-  if (folders.length === 2) {
-    root.render(<WorkspacePicker folders={folders} onSelect={start} onExit={exit} />)
-  } else {
-    start(folders[0])
-  }
+  root.render(
+    <App
+      workspace={workspace}
+      workerFor={(folder) => workerLauncher(projectRoot, folder, devLogPath, values.execution)}
+      devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
+      onExit={() => renderer.destroy()}
+    />,
+  )
   await renderer.closed
 }
 
