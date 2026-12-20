@@ -104,6 +104,7 @@ def workspace_tool_definitions() -> list[ToolDefinition]:
 class PreparedTool:
     approval: str | None
     _action: Callable[[], Awaitable[str]]
+    auto_eligible: bool = False
 
     async def execute(self) -> str:
         try:
@@ -521,12 +522,17 @@ def _capture(buffer: bytearray, chunk: bytes, *, prefix_only: bool, log: bytearr
     return True
 
 
-async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False) -> _ProcessOutput:
+async def _run(
+    argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool = False,
+    sandbox_env: dict[str, str] | None = None,
+) -> _ProcessOutput:
     allowed_environment = (
         "PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "TMPDIR", "TMP", "TEMP",
         "VIRTUAL_ENV", "CARGO_HOME", "RUSTUP_HOME", "GOROOT", "GOPATH", "JAVA_HOME", "SDKROOT",
     )
-    env = {name: os.environ[name] for name in allowed_environment if name in os.environ}
+    env = sandbox_env if sandbox_env is not None else {
+        name: os.environ[name] for name in allowed_environment if name in os.environ
+    }
     started = monotonic_ns()
     process = await asyncio.create_subprocess_exec(
         *argv,
@@ -561,7 +567,7 @@ async def _run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit: bool 
     except TimeoutError:
         timed_out = True
     finally:
-        if process.returncode is None or timed_out or any(not r.done() or r.cancelled() for r in readers):
+        if sandbox_env is not None or process.returncode is None or timed_out or any(not r.done() or r.cancelled() for r in readers):
             _kill_group(process.pid)
             with suppress(TimeoutError):
                 await asyncio.wait_for(asyncio.gather(process.wait(), *readers, return_exceptions=True), 1)

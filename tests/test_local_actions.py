@@ -1,0 +1,86 @@
+import asyncio
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+
+from coding_agent.agent import AgentSession
+from coding_agent.tools import WorkspaceTools
+
+
+class Model:
+    def __init__(self, *calls):
+        self.steps = iter(calls)
+
+    async def request(self, messages, tools):
+        call = next(self.steps, None)
+        return ModelResponse([ToolCallPart(*call) if call else TextPart("done")])
+
+
+def create(path):
+    return ("write", {"path": path, "content": "ok"})
+
+
+class LocalTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.queue = asyncio.Queue()
+        self.trail = []
+
+    async def run_task(self, *calls):
+        self.session = AgentSession(Model(*calls), WorkspaceTools(self.root), self.queue.put_nowait)
+        self.addAsyncCleanup(self.session.close)
+        await self.session.handle({"type": "prompt", "text": "build"})
+
+    async def prompt(self):
+        async with asyncio.timeout(15):
+            while True:
+                event = await self.queue.get()
+                self.trail.append(event)
+                if event["type"] == "approval_required" or event.get("phase") == "idle":
+                    return event
+
+    async def respond(self, request, yes=True, **kw):
+        await self.session.handle({"type": "approval", "approval_id": request["approval_id"],
+                                   "approved": yes, **kw})
+
+    async def test_task_runs_safe_tools_and_reviews_destructive_script_before_publication(self):
+        (self.root / "old").write_text("preserve")
+        await self.run_task(create("auth.py"), create("routes.py"),
+                            ("bash", {"command": "echo result > checked"}),
+                            ("bash", {"command": "sh -c 'rm old'"}), create("last"))
+        first = await self.prompt()
+        self.assertTrue(first.get("allow_all"), self.trail)
+        self.assertFalse((self.root / "auth.py").exists())
+        await self.respond(first, all=True)
+        protected = await self.prompt()
+        self.assertIn("old", protected.get("details", ""), self.trail)
+        self.assertFalse(protected.get("allow_all"))
+        self.assertEqual((self.root / "checked").read_text(), "result\n")
+        self.assertEqual((self.root / "old").read_text(), "preserve")
+        await self.respond(protected, False)
+        self.assertEqual((await self.prompt()).get("phase"), "idle", self.trail)
+        self.assertEqual((self.root / "last").read_text(), "ok")
+        self.assertEqual((self.root / "old").read_text(), "preserve")
+
+    async def test_failed_script_cannot_publish_or_leak_changes_to_next_action(self):
+        await self.run_task(("bash", {"command": "echo no > failed; exit 1"}),
+                            ("bash", {"command": "test ! -e failed && echo yes > done"}))
+        first = await self.prompt()
+        self.assertTrue(first.get("allow_all"), self.trail)
+        await self.respond(first, all=True)
+        self.assertEqual((await self.prompt()).get("phase"), "idle", self.trail)
+        self.assertFalse((self.root / "failed").exists())
+        self.assertEqual((self.root / "done").read_text(), "yes\n")
+
+    async def test_protected_edit_does_not_offer_a_grant(self):
+        (self.root / "draft").write_text("mine")
+        await self.run_task(create("draft"), create("new"))
+        first = await self.prompt()
+        self.assertFalse(first.get("allow_all"))
+        await self.respond(first, False)
+        self.assertTrue((await self.prompt()).get("allow_all"))
+        self.assertEqual((self.root / "draft").read_text(), "mine")

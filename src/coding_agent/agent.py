@@ -47,8 +47,9 @@ from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.memory.extraction import redact
+from coding_agent.local_actions import LocalActions
 from coding_agent.recording import serialize_model_request, serialize_model_response
-from coding_agent.tools import CommandResult
+from coding_agent.tools import CommandResult, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
 from coding_agent.trace_payloads import contains_credentials, trace_event
 
@@ -149,6 +150,9 @@ class AgentSession:
         self._meter = TokenMeter(limits) if limits else None
         self._model = model
         self._tools = tools
+        local = getattr(tools, "tools", tools)
+        self._local = LocalActions(local, self._review_changes) if isinstance(local, WorkspaceTools) else None
+        self._reviewing_changes = False
         self._send = emit
         self._max_model_calls = max_model_calls
         self._observe = observe
@@ -215,6 +219,7 @@ class AgentSession:
             return
 
         if message.get("type") == "approvals_off":
+            self._record("input", {"message": message})
             if self._approve_all:
                 self._set_approval_state(False)
             else:
@@ -469,6 +474,17 @@ class AgentSession:
     async def _decide_memory(self, name: str, details: str) -> ApprovalDecision:
         return await self._request_approval(name, details, tool_call_id=uuid4().hex)
 
+    async def _review_changes(self, preview: str) -> bool:
+        if self._closed or self._steering:
+            return False
+        self._reviewing_changes = True
+        try:
+            decision = await self._request_approval("apply_changes", preview, tool_call_id=uuid4().hex)
+            self._status("tool")
+            return decision == "approved" and not self._closed and not self._steering
+        finally:
+            self._reviewing_changes = False
+
     def _update_pending(self) -> None:
         if self._project:
             self._pending_count = self._project.memory.pending_count
@@ -616,6 +632,8 @@ class AgentSession:
         finally:
             self._in_turn = False
             self._set_approval_state(False)
+            if self._local:
+                await self._local.end_task()
             if self._project and not self._closed:
                 if self.feedback and outcome == "completed":
                     self._project.memory.propose_lessons(self.feedback.state.history)
@@ -889,7 +907,7 @@ class AgentSession:
             self._private = contains_credentials(payload)
         # Verification previews and grants are local controls. Replay consumes
         # the resulting evidence without opening a prompt or consulting grants.
-        if self._verification_prompt and (
+        if (self._verification_prompt or self._reviewing_changes) and (
             kind == "approval_decision"
             or (kind == "input" and payload["message"].get("type") == "approval")
             or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
@@ -932,6 +950,8 @@ class AgentSession:
                     prepared = LocalTool(None, lambda: self.verification.query(arguments))
                 elif self._project and name in {tool.name for tool in PROJECT_TOOLS}:
                     prepared = self._project.prepare(name, arguments)
+                elif self._local and name in {"write", "edit", "bash", "command_output"}:
+                    prepared = await self._local.prepare(name, arguments)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
@@ -947,12 +967,15 @@ class AgentSession:
                     "type": type(error).__name__, "message": str(error),
                 }, tool_call_id=call_id)
                 raise
-            self._record("tool_prepared", {"approval": approval}, tool_call_id=call_id)
-            if self._steering:
-                return self._result(call, _STEERED, "interrupted")
             eligible = self._in_turn and getattr(prepared, "auto_eligible", False) is True
             remote = self._sandbox_activity is not None
             automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._approve_all)
+            self._record("tool_prepared", {
+                "approval": approval, **({"auto_eligible": True} if eligible else {}),
+                **({"automatic": True} if automatic else {}),
+            }, tool_call_id=call_id)
+            if self._steering:
+                return self._result(call, _STEERED, "interrupted")
             if approval is not None and not automatic:
                 decision = await self._request_approval(
                     name, approval, tool_call_id=call_id, allow_all=eligible and not remote,
