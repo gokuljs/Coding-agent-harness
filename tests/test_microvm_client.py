@@ -7,6 +7,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from coding_agent.microvm import MicroVMTools, RemoteError
+from coding_agent.sandbox_status import monitor_sandboxes
 
 
 class ClientTests(unittest.IsolatedAsyncioTestCase):
@@ -32,12 +33,51 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_old_or_unverified_guests_cannot_self_approve_or_launch(self):
         self.initialized["isolation_verified"] = "yes"
-        with self.assertRaisesRegex(RemoteError, "isolation"):
+        events = []
+        with monitor_sandboxes(events.append), self.assertRaisesRegex(RemoteError, "isolation"):
             await self.tools.prepare("bash", {"command": "ls"})
+        self.assertEqual([e["status"] for e in events], ["pending", "checking", "blocked"])
         self.assertFalse(self.tools.automatic_ready)
         with self.assertRaisesRegex(RemoteError, "isolation"):
             await self.tools.processes.start("verify", ["test"])
         self.assertFalse((await self.tools.prepare("write", {"path": "a", "content": "ok"})).auto_eligible)
+
+    async def test_verified_isolation_survives_prompts_but_not_guest_shutdown(self):
+        events = []
+        self.initialized["isolation_verified"] = True
+        self.tools._trusted_image = False
+        with monitor_sandboxes(events.append):
+            await self.tools.ensure_started()
+            await self.tools.end_task(set())
+            await self.tools.ensure_started()
+            self.assertEqual([e["status"] for e in events], ["pending", "checking", "verified"])
+            self.assertFalse(self.tools.automatic_ready)
+            await self.tools.close()
+            self.assertEqual(events[-1]["status"], "pending")
+
+    async def test_fork_checks_are_part_of_the_shared_guest_status(self):
+        self.initialized["isolation_verified"] = True
+        events = []
+        with monitor_sandboxes(events.append):
+            await self.tools.ensure_started()
+
+            async def respond(path, data=None):
+                if path == "/fork":
+                    return {"workspace_id": data["workspace_id"], "isolation_verified": False}
+                if path.endswith("/workspace"):
+                    return {"files": []}
+                if path == "/discard":
+                    return {"discarded": True}
+                self.fail(path)
+
+            with patch.object(self.tools, "_send", respond):
+                child = await self.tools.fork_workspace()
+                self.assertEqual(events[-1]["status"], "blocked")
+                await child.discard_workspace()
+                self.assertEqual(events[-1]["status"], "verified")
+                await self.tools.fork_workspace()
+                await self.tools.close()
+                self.assertEqual(events[-1]["status"], "pending")
 
     async def test_automatic_requires_agreement_and_never_covers_external_requests(self):
         self.initialized["isolation_verified"] = True
