@@ -124,6 +124,7 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
         blocked = (
             ".git/config", ".ssh/id_rsa", ".env.dev", ".config/cipher/registries.toml",
             ".local/state/cipher/trust", ".cipher/memory/project.md", "token.pem", ".aws/credentials",
+            ".git-credentials", ".docker/config.json", "credentials.json", ".config/gcloud/account.db",
             "../notes", "linked", "linked-dir/name", "aliased",
         )
         secret = self.base / ".env"
@@ -132,6 +133,10 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
             (root / "linked").symlink_to(secret)
             (root / "linked-dir").symlink_to(self.base)
             os.link(secret, root / "aliased")
+            for sensitive in (".git-credentials", ".docker/config.json", "credentials.json", ".config/gcloud/account.db"):
+                file = root / sensitive
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("private")
             for name in blocked:
                 path = name if root == self.root else str(root / name)
                 with self.subTest(path=path), self.assertRaises(WorkspaceToolError):
@@ -141,6 +146,7 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
     async def test_search_only_sees_filtered_files_and_ignores_project_tools(self):
         (self.root / "visible.txt").write_text("needle")
         (self.root / "secret.pem").write_text("needle")
+        (self.root / "credentials.json").write_text("needle")
         (self.root / "link.txt").symlink_to(self.root / "secret.pem")
         os.link(self.root / "secret.pem", self.root / "alias.txt")
         marker = self.base / "ran"
@@ -161,6 +167,7 @@ class LocalExceptions(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("alias.txt", found)
                     self.assertNotIn("link.txt", found)
                     self.assertNotIn("secret.pem", found)
+                    self.assertNotIn("credentials.json", found)
 
     async def test_search_cannot_fall_back_to_unfiltered_files(self):
         with patch.object(self.actions, "_start", side_effect=PermissionError):

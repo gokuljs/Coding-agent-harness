@@ -19,10 +19,18 @@ MAX_WORKSPACE_BYTES = 48 * 1024 * 1024
 MAX_WORKSPACE_FILES = 50_000
 _DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 _EXCLUDED_NAMES = frozenset({
-    ".aws", ".azure", ".env", ".git", ".gnupg", ".kube", ".netrc", ".npmrc", ".pypirc", ".ssh",
-    ".terraform", ".venv", "__pycache__", "node_modules",
+    ".aws", ".azure", ".bash_history", ".docker", ".env", ".envrc", ".git", ".git-credentials",
+    ".gitconfig", ".gnupg", ".kube", ".netrc", ".npmrc", ".pypirc", ".python_history", ".s3cfg",
+    ".ssh", ".terraform", ".venv", ".zsh_history", "__pycache__", "_netrc", "node_modules",
+    "credentials.json", "id_dsa", "id_ecdsa", "id_ecdsa_sk", "id_ed25519", "id_ed25519_sk", "id_rsa",
+    "secrets.json", "service-account.json", "service_account.json",
 })
-_KEY_SUFFIXES = (".key", ".p8", ".p12", ".pem", ".pfx")
+_KEY_SUFFIXES = (".key", ".p8", ".p12", ".pem", ".pfx", ".tfstate", ".tfstate.backup")
+_PRIVATE_PATHS = (
+    ".codex/auth.json", ".config/cipher", ".config/gcloud", ".config/gh",
+    ".config/git/credentials", ".config/glab-cli", ".config/rclone", ".local/share/keyrings",
+    ".local/state/cipher", ".cargo/credentials", ".cargo/credentials.toml", ".m2/settings.xml",
+)
 
 
 class WorkspaceError(ValueError):
@@ -60,12 +68,15 @@ def managed_memory(parts: tuple[str, ...]) -> bool:
 def exportable(parts: tuple[str, ...]) -> bool:
     if managed_memory(parts):
         return False
-    for part in map(str.lower, parts):
+    lowered = tuple(map(str.lower, parts))
+    for part in lowered:
         if part in _EXCLUDED_NAMES or (part.startswith(".env.") and part != ".env.example"):
             return False
         if part.endswith(_KEY_SUFFIXES):
             return False
-    return True
+    # Check complete path components, including ancestors of a supplied file.
+    path = "/" + "/".join(lowered) + "/"
+    return not any(f"/{private}/" in path for private in _PRIVATE_PATHS)
 
 
 def symlink_target(parts: tuple[str, ...], data: bytes) -> str:
@@ -167,6 +178,8 @@ def read_entry(
         opened = os.fstat(stream.fileno())
         if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
             raise WorkspaceError(f"Workspace file {name!r} changed while being read.")
+        if opened.st_nlink != 1:
+            raise WorkspaceError(f"Cannot export hard-linked file {name!r}.")
         if not prefix_only and opened.st_size > limit:
             raise WorkspaceError("The workspace exceeds the upload size limit.")
         data = stream.read(limit if prefix_only else limit + 1)
@@ -181,11 +194,12 @@ def read_entry(
 
 
 def _git_paths(root: Path) -> list[str] | None:
-    env = {key: value for key, value in os.environ.items() if key not in {"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"}}
-    env["LC_ALL"] = "C"
+    env = {key: os.environ[key] for key in ("HOME", "XDG_CONFIG_HOME") if key in os.environ}
+    env.update(LC_ALL="C", PATH=os.defpath, GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     try:
         result = subprocess.run(
-            ["git", "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
+            ["/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+             "-c", "protocol.allow=never", "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--", "."],
             cwd=root, env=env, capture_output=True, timeout=30,
         )
     except FileNotFoundError:
@@ -231,6 +245,8 @@ def collect_workspace(root: Path) -> list[WorkspaceFile]:
                 with open_parent(root_fd, parts) as parent:
                     info = os.stat(parts[-1], dir_fd=parent, follow_symlinks=False)
                     if not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
+                        continue
+                    if info.st_nlink != 1:
                         continue
                     entry = read_entry(parent, parts[-1], limit=MAX_WORKSPACE_BYTES - total)
             except (FileNotFoundError, NotADirectoryError):

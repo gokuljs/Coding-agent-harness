@@ -10,8 +10,9 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from .microvm_workspace import exportable
 from .native_sandbox import NativeSandbox
-from .task_workspace import TaskWorkspace, _visible
+from .task_workspace import TaskWorkspace
 from .tools import (
     MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
     _Edit, _LocalBash, _Read, _Search, _Write, _run,
@@ -38,7 +39,7 @@ def _checked_path(value: str) -> Path:
     path = Path(value)
     if not value.isprintable() or "\\" in value or ".." in path.parts or path.anchor == "//":
         raise WorkspaceToolError("Use a file path without parent segments or control characters.")
-    if not all(_visible(path.parts[:end]) for end in range(1, len(path.parts) + 1)):
+    if not exportable(path.parts):
         raise WorkspaceToolError("This path is protected.")
     return path
 

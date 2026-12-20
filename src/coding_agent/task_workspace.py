@@ -31,14 +31,6 @@ _GENERATED = (IGNORED - {".git"}) | {"dist", "build", "coverage", "test-results"
 _DEPENDENCIES = {".venv", "node_modules"}
 
 
-def _visible(parts: tuple[str, ...]) -> bool:
-    lowered = tuple(part.lower() for part in parts)
-    return (
-        exportable(lowered) and lowered[-2:] != (".config", "cipher")
-        and lowered[-3:] != (".local", "state", "cipher")
-    )
-
-
 @contextmanager
 def _directory(path: Path, expected: os.stat_result):
     fd = os.open(path, _DIRECTORY)
@@ -77,7 +69,7 @@ def _scan(root: int, *, source: bool) -> _Snapshot:
                 if name.lower() in _DEPENDENCIES:
                     snapshot.dependencies.append(parts)
                 continue
-            if not _visible(parts):
+            if not exportable(parts):
                 if not source:
                     raise WorkspaceError(f"Cannot publish protected path {path!r}.")
                 if name in dirs:
@@ -120,14 +112,14 @@ def _copy_dependency(source: int, destination: int, parts: tuple[str, ...]) -> N
                 os.mkdir(full[-1], dir_fd=parent)
             with open_parent(destination, (*full, ".")) as out:
                 for name in dirs[:]:
-                    if name != "node_modules" and not _visible((*protected, name)):
+                    if name != "node_modules" and not exportable((*protected, name)):
                         dirs.remove(name)
                     elif stat.S_ISLNK(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
                         dirs.remove(name)
                         files.append(name)
                 for name in files:
                     local = (*relative, name)
-                    if not _visible((*protected, name)):
+                    if not exportable((*protected, name)):
                         continue
                     info = os.stat(name, dir_fd=fd, follow_symlinks=False)
                     if info.st_nlink != 1 or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
