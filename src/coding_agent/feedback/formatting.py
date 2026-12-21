@@ -1,6 +1,8 @@
 """Present a bounded view of evidence, independent of recorded chat history."""
 
+from collections.abc import Iterator
 from dataclasses import replace
+from itertools import islice
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, ToolCallPart, ToolReturnPart
 
@@ -9,24 +11,37 @@ from ..memory.extraction import redact
 from .engine import FeedbackEngine
 
 
-def summary(engine: FeedbackEngine) -> str:
+def diagnostic_lines(engine: FeedbackEngine, *, include_successes: bool = False) -> Iterator[str]:
+    """Put errors and unsuccessful check output ahead of advisory findings in both views."""
     rows = []
-    statuses = []
     for check, result in engine.state.results.items():
-        statuses.append(f"{check.name} {result.status}")
-        if result.status == "stale":
+        if result.status in {"stale", "running"}:
             continue
         diff = engine.comparison(check)
         for priority, label, findings in (
             (0, "New", diff.new), (1, "Unknown", diff.unknown),
             (2, "Existing", diff.existing), (3, "Resolved", diff.resolved),
         ):
+            if label == "Resolved" and not include_successes:
+                continue
             for finding in findings:
                 location = f"{finding.path}:{finding.line}:{finding.column}"
-                detail = f"{location} {finding.severity} {finding.code} {finding.message}"
-                rows.append((priority, label, detail[:500]))
-        if result.summary:
-            rows.append((1 if result.status == "failed" else 4, check.name, result.summary[:500]))
+                symbol = f" {finding.symbol}" if finding.symbol else ""
+                detail = f"{location} {finding.severity} {finding.code}{symbol} {finding.message}"
+                error = finding.severity == "error" and label != "Resolved"
+                rows.append((0 if error else 3, priority, label, detail[:500]))
+        if result.summary and (result.status != "passed" or include_successes):
+            group = {"failed": 1, "passed": 4}.get(result.status, 2)
+            rows.append((group, 0, check.name, result.summary[:500]))
+    seen = set()
+    for _, _, label, detail in sorted(rows):
+        if detail not in seen:
+            seen.add(detail)
+            yield f"{label} · {detail}"
+
+
+def summary(engine: FeedbackEngine) -> str:
+    statuses = [f"{check.name} {result.status}" for check, result in engine.state.results.items()]
     if not statuses and not engine.notices:
         return ""
     lines = [
@@ -34,14 +49,8 @@ def summary(engine: FeedbackEngine) -> str:
         f"Repair attempts: {engine.repair_attempts} of {engine.max_repair_attempts}",
         " · ".join(statuses)[:600],
         *engine.notices,
+        *islice(diagnostic_lines(engine, include_successes=True), 12),
     ]
-    seen = set()
-    for _, label, detail in sorted(rows):
-        if detail not in seen:
-            lines.append(f"{label} · {detail}")
-            seen.add(detail)
-        if len(seen) >= 12:
-            break
     return redact("\n".join(lines)[:4000])
 
 

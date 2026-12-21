@@ -15,11 +15,27 @@ from .native_sandbox import IsolationError, NativeSandbox
 from .sandbox_status import checking_sandbox, sandbox_status
 from .task_workspace import TaskDependencies, TaskWorkspace
 from .tools import (
-    MAX_PREVIEW_BYTES, CommandResult, PreparedTool, WorkspaceToolError, WorkspaceTools,
+    MAX_PREVIEW_BYTES, CommandResult, PreparedTool, ToolArgumentError, WorkspaceToolError, WorkspaceTools,
     _Edit, _LocalBash, _Read, _Search, _Write, _run,
 )
 
 _FILE_ACTIONS = {"read": _Read, "write": _Write, "edit": _Edit}
+
+
+def _bash_request(arguments: dict) -> _LocalBash:
+    try:
+        return _LocalBash.model_validate(arguments)
+    except ValidationError as error:
+        # Unknown field names and values can contain arbitrary text. Use only fixed hints.
+        hints = {
+            ("command",): "command is required and must be a string of 1 to 8192 characters.",
+            ("cwd",): "Use a nonempty workspace-relative path for cwd or omit it.",
+            ("timeout_seconds",): "Use an integer from 1 to 120 for timeout_seconds.",
+            ("network",): "Use a boolean (true or false) for network or omit it.",
+        }
+        unsupported = "Remove unsupported fields. Only command, cwd, timeout_seconds and network are allowed."
+        messages = dict.fromkeys(hints.get(item["loc"], unsupported) for item in error.errors(include_input=False))
+        raise ToolArgumentError("Invalid Local Bash arguments. " + " ".join(messages)) from None
 
 
 def _ripgrep(root: Path) -> Path:
@@ -151,6 +167,7 @@ class LocalActions:
                 return await self.files.prepare(name, arguments)
         if name not in {"write", "edit", "bash", "grep", "glob"}:
             return await self.tools.prepare(name, arguments)
+        request = _bash_request(arguments) if name == "bash" else None
         try:
             if self.sandbox is None:
                 with checking_sandbox(self):
@@ -182,7 +199,7 @@ class LocalActions:
             prepared = tools._prepare_search(search, files_only=name == "glob", runner=run_search)
             await _blocking(work.prepare, dependencies=False)
             return prepared
-        if name != "bash":
+        if request is None:
             await _blocking(work.prepare, dependencies=False)
             # This writes only the isolated copy. Freeze the exact diff before asking.
             staged = await tools.prepare(name, arguments)
@@ -198,11 +215,6 @@ class LocalActions:
                 return result
 
             return PreparedTool(patch.preview, publish, auto_eligible=self.private or not patch.needs_approval)
-
-        try:
-            request = _LocalBash.model_validate(arguments)
-        except ValidationError as error:
-            raise WorkspaceToolError("Invalid Local Bash arguments. Use a boolean for network.") from error
 
         async def run(argv: list[str], cwd: Path, timeout: int, *, stop_on_limit=False):
             command, directory, options = sandbox.launch(argv, cwd, network=request.network)

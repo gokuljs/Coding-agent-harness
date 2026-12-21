@@ -2,6 +2,7 @@
 
 import os
 import pwd
+import subprocess
 import sys
 import tempfile
 import time
@@ -118,3 +119,17 @@ class GuestTests(unittest.TestCase):
                 self.assertIn(f"coding_agent/microvm_{name}.py", archive.namelist())
             for package_name in (b"iproute", b"util-linux", b"libseccomp"):
                 self.assertIn(package_name, archive.read("Dockerfile"))
+
+    def test_packaged_guest_can_fingerprint_a_checker_without_host_modules(self):
+        artifact = self.project.parent / "image.zip"
+        package(artifact)
+        probe = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from coding_agent.feedback.permissions import VerificationCommand
+VerificationCommand.local(Path.cwd(), ["echo"], Path.cwd(), search_path="/usr/bin:/bin")
+"""
+        result = subprocess.run([sys.executable, "-IS", "-c", probe, str(artifact)], cwd=artifact.parent,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)

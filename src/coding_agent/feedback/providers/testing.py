@@ -1,11 +1,14 @@
 """Select tests within a package and require positive evidence of execution."""
 
+import ast
 import json
+import os
 import re
 from pathlib import Path
 
+from ...microvm_workspace import exportable, read_entry
 from ..configuration import Settings
-from ..discovery import Package
+from ..discovery import IGNORED, Package
 from ..state import CheckResult, Finding
 
 
@@ -39,6 +42,69 @@ def _targets(package: Package, paths: tuple[Path, ...]) -> tuple[str, ...]:
     return tuple(sorted(targets))
 
 
+def _unittest_module(source: str) -> bool:
+    """Require a real TestCase and reject pytest-style tests in the same file."""
+    bases = set()
+    found = False
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Import) and any(n.name == "unittest" and not n.asname for n in node.names):
+            bases.add("unittest.TestCase")
+        elif isinstance(node, ast.ImportFrom) and node.module == "unittest" and not node.level:
+            bases.update(n.asname or n.name for n in node.names if n.name == "TestCase")
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            return False
+        elif isinstance(node, ast.ClassDef):
+            if not any(ast.unparse(base) in bases for base in node.bases):
+                if node.name.startswith("Test"):
+                    return False
+                continue
+            found |= any(isinstance(item, ast.FunctionDef) and item.name.startswith("test") for item in node.body)
+    return found
+
+
+def _unittest_command(root: Path, targets: tuple[str, ...], settings: Settings) -> tuple[str, ...]:
+    """Only switch runners for a small, unambiguous, flat tests/ suite."""
+    # Discovery accepts one pattern. Never widen a targeted check to a forbidden full run.
+    if len(targets) > 1 and settings.full_suite == "never":
+        return ()
+    if (root / "tests").is_symlink() or not (root / "tests").is_dir():
+        return ()
+    suite = set()
+    remaining = 512 * 1024
+    entries = 1024
+    try:
+        for folder, dirs, names, directory in os.fwalk(root, follow_symlinks=False):
+            relative = Path(folder).relative_to(root)
+            dirs[:] = [d for d in dirs if d not in IGNORED and exportable((*relative.parts, d))]
+            entries -= len(dirs) + len(names)
+            if entries < 0:
+                return ()
+            for name in names:
+                if name in {"pytest.ini", ".pytest.ini", "pytest.toml", ".pytest.toml", "conftest.py"}:
+                    return ()
+                test = name.endswith(".py") and (name.startswith("test") or name.endswith("_test.py"))
+                if not test and name not in {"pyproject.toml", "setup.cfg", "tox.ini", "requirements.txt", "uv.lock"}:
+                    continue
+                entry = read_entry(directory, name, limit=min(remaining, 128 * 1024))
+                if not entry or entry.kind != "file" or b"pytest" in entry.data.lower():
+                    return ()
+                remaining -= len(entry.data)
+                if test:
+                    if relative != Path("tests") or not re.fullmatch(r"test\w*\.py", name):
+                        return ()
+                    if not _unittest_module(entry.data.decode()):
+                        return ()
+                    suite.add(str(relative / name))
+    except (OSError, ValueError, SyntaxError, RecursionError):
+        return ()
+    discover = ("python", "-m", "unittest", "discover", "-s", "tests")
+    if len(targets) == 1 and targets[0] in suite:
+        return (*discover, "-p", Path(targets[0]).name)
+    if suite and (not targets or set(targets) == suite):
+        return discover
+    return ()
+
+
 def command(package: Package, settings: Settings, paths: tuple[Path, ...], *, completing: bool) -> tuple[str, ...]:
     configured = settings.command("tests")
     if configured:
@@ -55,6 +121,8 @@ def command(package: Package, settings: Settings, paths: tuple[Path, ...], *, co
     if not targets and settings.full_suite == "never":
         return ()
     if package.language == "python":
+        if unittest_command := _unittest_command(package.root, targets, settings):
+            return unittest_command
         return ("python", "-m", "pytest", "-q", "-p", "no:cacheprovider", *targets)
     if package.language == "go":
         return ("go", "test", "-json", *(targets or ("./...",)))

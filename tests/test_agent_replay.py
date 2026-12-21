@@ -18,7 +18,7 @@ from coding_agent.tools import WorkspaceTools
 
 
 _TASK = "private-client-42"
-_STEER = {"type": "steer", "task_id": _TASK, "text": "private correction"}
+_STEER = {"type": "steer", "task_id": "implementer-1", "text": "private correction"}
 
 
 def delegate():
@@ -143,4 +143,11 @@ class AgentReplayTests(IsolatedAsyncioTestCase):
         self.steps = [delegate(), TextPart("no delegation")]
         tape = await self.record(["Work alone."], late=True)
         self.assertTrue(any(event["kind"] == "tool_prepare_error" for event in tape))
+        await self.offline(tape)
+
+    async def test_corrected_tool_arguments_replay_without_printing_the_first_error(self):
+        self.steps = [ToolCallPart("bash", {"network": "false", "command": "echo private"}),
+                      ToolCallPart("bash", {"command": "true"}), TextPart("done")]
+        tape = await self.record(["run a check"])
+        self.assertFalse(any(e["kind"] == "output" and e["data"]["event"]["type"] == "error" for e in tape))
         await self.offline(tape)

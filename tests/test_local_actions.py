@@ -3,10 +3,11 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 
 from coding_agent.agent import AgentSession
-from coding_agent.tools import WorkspaceTools
+from coding_agent.local_actions import LocalActions
+from coding_agent.tools import ToolArgumentError, WorkspaceTools
 
 
 class Model:
@@ -46,6 +47,55 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
     async def respond(self, request, yes=True, **kw):
         await self.session.handle({"type": "approval", "approval_id": request["approval_id"],
                                    "approved": yes, **kw})
+
+    async def test_invalid_bash_arguments_explain_the_offending_fields_without_echoing_input(self):
+        actions = LocalActions(WorkspaceTools(self.root), self.fail)
+        self.addAsyncCleanup(actions.end_task)
+        for arguments, hints in (
+            ({}, ("command", "required")),
+            ({"command": "private" * 1200}, ("command", "8192")),
+            ({"command": "private", "timeout_seconds": 600}, ("timeout_seconds", "1", "120")),
+            ({"command": "private", "cwd": None}, ("cwd", "relative")),
+            ({"command": "private", "network": "true"}, ("network", "boolean")),
+            ({"command": "private", "cwd": "", "network": 1}, ("cwd", "network", "boolean")),
+            ({"command": "private", "private-key": "private"}, ("unsupported", "command", "timeout_seconds")),
+        ):
+            with self.subTest(hints=hints):
+                with self.assertRaises(ToolArgumentError) as caught:
+                    await actions.prepare("bash", arguments)
+                message = str(caught.exception).lower()
+                for hint in hints:
+                    self.assertIn(hint, message)
+                self.assertNotIn("private", message)
+                if "network" not in arguments and "private-key" not in arguments:
+                    self.assertNotIn("network", message)
+
+    async def test_corrected_arguments_stay_in_tool_history_without_a_chat_error(self):
+        await self.run_task(("bash", {"command": "echo invalid > unsafe", "network": "false"}),
+                            ("bash", {"command": "echo ok > checked", "network": False}))
+        review = await self.prompt()
+        self.assertEqual(review.get("name"), "bash")
+        await self.respond(review)
+        self.assertEqual((await self.prompt()).get("phase"), "idle")
+        self.assertFalse((self.root / "unsafe").exists())
+        self.assertEqual((self.root / "checked").read_text(), "ok\n")
+        results = [p for m in self.session._history for p in m.parts if isinstance(p, ToolReturnPart)]
+        self.assertEqual([r.outcome for r in results], ["failed", "success"])
+        self.assertIn("boolean", results[0].content)
+        self.assertFalse([e for e in self.trail if e["type"] == "error"])
+
+    async def test_only_last_uncorrected_argument_error_is_shown_at_completion(self):
+        (self.root / "file.txt").write_text("ok")
+        await self.run_task(("bash", {"command": "private", "network": 0}),
+                            ("bash", {"command": "private", "timeout_seconds": 300}),
+                            ("read", {"path": "file.txt"}))
+        self.assertEqual((await self.prompt()).get("phase"), "idle")
+        errors = [e for e in self.trail if e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("timeout_seconds", errors[0]["message"])
+        self.assertNotIn("private", errors[0]["message"])
+        answer = next(i for i, e in enumerate(self.trail) if e.get("role") == "assistant")
+        self.assertLess(self.trail.index(errors[0]), answer)
 
     async def test_task_runs_safe_tools_and_reviews_destructive_script_before_publication(self):
         (self.root / "old").write_text("preserve")

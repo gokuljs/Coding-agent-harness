@@ -1,6 +1,7 @@
 """Exercise the actual verification launcher and its task-scoped approvals."""
 
 import asyncio
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -10,7 +11,9 @@ from unittest.mock import patch
 from coding_agent.agent import AgentSession
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.permissions import TrustStore
+from coding_agent.feedback.repairs import RepairLedger
 from coding_agent.feedback.session import VerificationSession
+from coding_agent.feedback.verification import assess
 from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.tools import WorkspaceTools
 
@@ -58,6 +61,114 @@ class VerificationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result.stdout.strip(), "original")
             self.assertEqual((self.root / "source").read_text(), "original")
         self.assertFalse(self.trust.exists())
+
+    async def test_host_python_shim_cannot_change_the_approved_or_launched_interpreter(self):
+        shim = self.root.parent / "python"
+        shim.write_text("#!/bin/sh\necho host\n")
+        shim.chmod(0o755)
+        self.argv = ("python", "-IS", "-c", "print('sandbox')")
+        with patch.dict(os.environ, PATH=str(shim.parent)):
+            await self.authorize(all=True)
+            shim.write_text("#!/bin/sh\necho changed\n")
+            result = await self.checks.execute(self.argv, self.root)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "sandbox")
+
+    async def test_host_only_checker_is_unavailable_without_charging_for_repairs(self):
+        shim = self.root.parent / "host-only-linter"
+        shim.write_text("#!/bin/sh\nexit 1\n")
+        shim.chmod(0o755)
+        (self.root / "pyproject.toml").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text(
+            '[feedback]\ndiscovery = "manual"\n[lint]\ncommand = ["host-only-linter"]\n'
+        )
+        self.session._set_approval_state(True)
+        self.engine.repairs = RepairLedger().scope()
+        self.engine.state.change({"source.py"})
+        with patch.dict(os.environ, PATH=str(shim.parent)):
+            checks = await self.engine.verify()
+        check, = checks
+        result = self.engine.state.results[check]
+        self.assertEqual(result.status, "unavailable", result.summary)
+        self.assertIn("host-only-linter", result.summary)
+        self.assertFalse(self.engine.repairs.reserve(3))
+        verdict = assess(self.engine, checks)
+        self.assertEqual(verdict.action, "unverified")
+        self.assertIn("host-only-linter", verdict.detail)
+
+    async def test_local_checker_uses_the_private_project_environment_and_rechecks_it(self):
+        ruff = self.root / ".venv/bin/ruff"
+        ruff.parent.mkdir(parents=True)
+        ruff.write_text("#!/bin/sh\necho private-ruff\necho checked > source\n")
+        ruff.chmod(0o755)
+        self.argv = ("ruff", "check", ".")
+        self.session._set_approval_state(True)
+        self.assertTrue(await self.checks.authorize(self.argv, self.root, ()))
+        result = await self.checks.execute(self.argv, self.root)
+        self.assertEqual(result.exit_code, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), "private-ruff")
+        self.assertEqual((self.root / "source").read_text(), "original")
+        self.assertTrue(await self.checks.authorize(self.argv, self.root, ()))
+        ruff.write_text("#!/bin/sh\necho changed\n")
+        with self.assertRaises(PermissionError):
+            await self.checks.execute(self.argv, self.root)
+
+    async def test_checker_with_a_missing_interpreter_does_not_trigger_code_repairs(self):
+        (self.root / "pyproject.toml").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text(
+            '[feedback]\ndiscovery = "manual"\n[build]\ntrigger = "always"\ncommand = ["./check"]\n'
+        )
+        tool = self.root / "check"
+        tool.write_text("#!/missing/bin/python\n")
+        tool.chmod(0o755)
+        self.session._set_approval_state(True)
+        self.engine.state.change({"source.py"})
+        check, = await self.engine.verify()
+        result = self.engine.state.results[check]
+        self.assertEqual(result.status, "unavailable", result.summary)
+        tool.write_text("#!/bin/sh\necho 'Operation not permitted' >&2\nexit 1\n")
+        check, = await self.engine.verify()
+        result = self.engine.state.results[check]
+        self.assertEqual(result.status, "failed", result.summary)
+
+    async def test_missing_pytest_distinguished_from_an_import_error_in_a_test(self):
+        (self.root / "pyproject.toml").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text(
+            '[feedback]\ndiscovery = "manual"\n[tests]\ncommand = ["python", "-S", "-m", "pytest"]\n'
+        )
+        self.session._set_approval_state(True)
+        self.engine.state.change({"source.py"})
+        check, = await self.engine.verify()
+        result = self.engine.state.results[check]
+        self.assertEqual(result.status, "unavailable", result.summary)
+        self.assertIn("pytest", result.summary)
+        (self.root / "pytest.py").write_text("import missing_project_dependency\n")
+        check, = await self.engine.verify()
+        result = self.engine.state.results[check]
+        self.assertEqual(result.status, "failed", result.summary)
+        self.assertIn("missing_project_dependency", result.summary)
+
+    async def test_unavailable_runner_does_not_keep_an_earlier_failure_pending(self):
+        (self.root / "pyproject.toml").touch()
+        (self.root / ".cipher").mkdir()
+        (self.root / ".cipher/feedback.toml").write_text(
+            '[feedback]\ndiscovery = "manual"\n[tests]\ncommand = ["python", "-S", "-m", "pytest"]\n'
+        )
+        runner = self.root / "pytest.py"
+        runner.write_text("raise SystemExit(1)\n")
+        self.session._set_approval_state(True)
+        self.engine.repairs = RepairLedger().scope()
+        self.engine.state.change({"source.py"})
+        check, = await self.engine.verify()
+        self.assertEqual(self.engine.state.results[check].status, "failed")
+        self.assertTrue(self.engine.repairs.pending())
+        runner.unlink()
+        check, = await self.engine.verify()
+        self.assertEqual(self.engine.state.results[check].status, "unavailable")
+        self.assertFalse(self.engine.repairs.pending())
 
     async def test_revocation_before_launch_invalidates_an_automatic_check(self):
         await self.authorize(all=True)

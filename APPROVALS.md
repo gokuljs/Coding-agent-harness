@@ -36,6 +36,10 @@ When reviewing verification, press **t** or click **Trust command** to open a se
 
 Local execution uses the installed `/usr/bin/sandbox-exec` on macOS or `/usr/bin/bwrap` on Linux. Install ripgrep for search. Cipher probes filesystem and network restrictions with a child process before enabling commands. If the probe fails, automatic commands stay disabled and file changes require individual review.
 
+For verification, Cipher looks up a command such as `ruff` in the package's private `.venv/bin` and then on the sandbox's `PATH`. Your shell's version-manager shims may be unavailable there. Cipher checks the selected executable again before launch. A missing required tool keeps the patch private without starting a code repair. Use `/diagnostics` to see the reason.
+
+For a small Python project with only `unittest.TestCase` tests directly under `tests/`, Cipher can run `python -m unittest discover -s tests`. Mixed or ambiguous suites default to pytest. An explicit `[tests]` command in `.cipher/feedback.toml` takes precedence.
+
 The macOS launcher is deprecated. Linux requires permission to create isolated namespaces and configure private loopback. The Ubuntu 22.04 CI runner supports this. The Ubuntu 24.04 hosted runner rejected private loopback setup during testing. Check the launcher error and host policy if **Approve all** is unavailable.
 
 ## MicroVM

@@ -14,6 +14,10 @@ class IsolationError(PermissionError):
     """A required OS restriction could not be established."""
 
 
+def sandbox_path() -> str:
+    return f"{sys.base_prefix}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+
+
 # Run with an isolated interpreter rather than loading anything from the project.
 _PROBE = """
 import socket, sys, subprocess
@@ -93,7 +97,7 @@ class NativeSandbox:
             raise IsolationError("The working directory left the sandbox.")
         # Do not carry over host secrets, user config, agent sockets or writable caches.
         env = dict(HOME=str(self.home), TMPDIR=str(self.home), LANG="en_US.UTF-8",
-                   PATH=f"{sys.base_prefix}/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin",
+                   PATH=sandbox_path(),
                    GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_TERMINAL_PROMPT="0")
         paths = [Path(p) for p in ("/usr/bin", "/usr/lib", "/usr/lib64", "/usr/libexec", "/usr/share",
                                    "/usr/include", "/usr/sbin", "/usr/local/bin", "/usr/local/lib",

@@ -244,9 +244,16 @@ class FeedbackEngine:
                         self.notices.append(notice[:512])
 
     def _observe_cycle(self, run: Run, result: CheckResult) -> None:
-        if not run.check.required or result.status not in ("passed", "failed", "unknown"):
+        if not run.check.required:
             return
         previous = self._failed.pop(run.check.name, None)
+        if result.status not in ("passed", "failed", "unknown"):
+            # An unavailable runner still blocks verification, but does not
+            # give the agent a code failure to repair.
+            if self.repairs:
+                self.repairs.observe(run.check.name, None)
+                self.repair_attempts = self.repairs.attempts
+            return
         # Several edits and the following completion check may all recheck
         # one correction. Only a later batch can spend another attempt.
         cycle = self._batch_revision or run.revision
