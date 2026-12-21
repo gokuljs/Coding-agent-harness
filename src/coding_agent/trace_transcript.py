@@ -66,10 +66,11 @@ class Transcript:
         self.calls.append(call)
         self.parents.append((span, timestamp))
 
-    def response(self, response: ModelResponse) -> None:
+    def response(self, response: ModelResponse, *, auxiliary: bool) -> None:
         messages = self._project([response])
         self.calls[-1]["output"] = messages
-        self.messages.extend(messages)
+        if not auxiliary:
+            self.messages.extend(messages)
 
     def tool_result(self, name: str, call_id: str, result: str) -> None:
         self.messages.append({"role": "tool", "parts": [{
@@ -152,10 +153,11 @@ def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trac
             prompt = text_message("user", data["prompt"])
             target.set_attribute("gen_ai.input.messages", native_messages([prompt]))
             history = [prompt, *data["messages"]]
-            if data["calls"]:
-                system = [p for m in data["calls"][0]["input"] if m["role"] == "system" for p in m["parts"]]
+            for call in data["calls"]:
+                system = [p for m in call["input"] if m["role"] == "system" for p in m["parts"]]
                 if system:
                     target.set_attribute("gen_ai.system_instructions", _bounded_json(system, []))
+                    break
             if data["answer"] is not None:
                 answer = text_message("assistant", data["answer"])
                 output = native_messages([answer])

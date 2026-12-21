@@ -464,6 +464,8 @@ class SessionTrace:
                 span_kind = trace.SpanKind.CLIENT
                 parent = self._turn.span
                 attributes["gen_ai.operation.name"] = "chat"
+                if data.get("purpose") in ("memory", "summary"):
+                    attributes["cipher.context.operation"] = data["purpose"]
                 attributes[_CONVERSATION_ID] = self._session_id
                 if self._requested_model:
                     attributes[_REQUEST_MODEL] = self._requested_model
@@ -505,7 +507,7 @@ class SessionTrace:
                     if key.startswith("gen_ai.usage.") and isinstance(value, int):
                         self._turn.usage[key.replace("gen_ai.usage.", "gen_ai.aggregated_usage.", 1)] += value
                 if self._turn.transcript:
-                    self._turn.transcript.response(response)
+                    self._turn.transcript.response(response, auxiliary=bool(data.get("purpose")))
                 for key in ("gen_ai.provider.name", "gen_ai.response.model"):
                     if key in attributes:
                         self._turn.span.set_attribute(key, attributes[key])

@@ -467,6 +467,25 @@ class AgentSession:
             self._send({"type": "message", "role": "assistant",
                         "text": f"{count} memory {noun} pending · /memory to review"})
 
+    async def _generate_context(self, purpose: str, prompt: str) -> str:
+        # Automatic compaction belongs to the active prompt. Explicit local
+        # commands and maintenance requests stay out of the replay tape.
+        async def request(prepared: PreparedRequest) -> ModelResponse:
+            if not self._in_turn or not self._telemetry:
+                return await self._model.request(prepared.messages, prepared.tools)
+            self._trace(lambda t: t.observe("model_request", {"messages": prepared.messages, "purpose": purpose}))
+            try:
+                response = await self._model.request(prepared.messages, prepared.tools)
+            except (Exception, asyncio.CancelledError) as error:
+                self._trace(lambda t: t.observe("model_error", {"type": type(error).__name__}))
+                raise
+            self._trace(lambda t: t.observe("model_response", {
+                "response": serialize_model_response(response), "purpose": purpose,
+            }))
+            return response
+
+        return await generate(request, self._meter, prompt)
+
     async def _compact(self) -> bool:
         if not self._meter or len(self._history) < 3:
             self._send({"type": "warning", "message": "There is no earlier conversation to summarize."})
@@ -476,7 +495,7 @@ class AgentSession:
         self._notify_pending = True
         try:
             source = transcript(self._history, self._meter)
-            text = await generate(self._model, self._meter, SUMMARY_PROMPT + source)
+            text = await self._generate_context("summary", SUMMARY_PROMPT + source)
             summary = parse_summary(text)
             fresh = TokenMeter(self._meter.limits)
             current = fresh.snapshot(self._prepare())["used"]
@@ -531,7 +550,7 @@ class AgentSession:
             return True
         while True:
             try:
-                await self._project.memory.extract(source, lambda prompt: generate(self._model, self._meter, prompt))
+                await self._project.memory.extract(source, lambda prompt: self._generate_context("memory", prompt))
                 self._update_pending()
                 return True
             except ValueError:

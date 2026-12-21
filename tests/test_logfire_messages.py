@@ -5,6 +5,7 @@ import json
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
@@ -47,7 +48,7 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         events = asyncio.Queue()
         session = AgentSession(
             model or self, _FixtureTools(self.root), events.put_nowait, telemetry=self.trace,
-            project=ProjectContext(self.root, ModelLimits()), feedback=feedback,
+            project=ProjectContext(self.root, ModelLimits()), limits=ModelLimits(), feedback=feedback,
         )
         try:
             async with asyncio.timeout(5):
@@ -154,8 +155,6 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(raw)[-1]["parts"][0]["content"], "Start" + "界" * 30000 + "End")
 
     async def test_screening_failure_keeps_progress_without_any_text(self):
-        from unittest.mock import patch
-
         self.steps = [TextPart("answer-canary")]
         with patch("coding_agent.trace_transcript.screen_transcript", side_effect=ValueError):
             await self.run_prompts("prompt-canary")
@@ -181,6 +180,20 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
             await session.close()
         self.assertEqual([s.attributes["gen_ai.operation.name"] for s in self.exporter.get_finished_spans()
                           if "gen_ai.operation.name" in s.attributes], ["chat", "invoke_agent"])
+
+    async def test_automatic_compaction_traces_auxiliary_calls_without_changing_the_answer(self):
+        self.steps = [TextPart("First answer"), TextPart('{"memories":[]}'),
+                      TextPart("invalid summary"), TextPart("Second answer")]
+        with patch("coding_agent.agent.threshold", side_effect=[None, "compact"]):
+            await self.run_prompts("First", "Second")
+        self.assertEqual([s.attributes.get("cipher.context.operation") for s in self.chats],
+                         [None, "memory", "summary", None])
+        second = self.runs[1]
+        self.assertTrue(all(s.parent.span_id == second.context.span_id for s in self.chats[1:]))
+        self.assertIn("project-instructions", second.attributes["gen_ai.system_instructions"])
+        self.assertEqual(second.attributes["final_result"], "Second answer")
+        self.assertNotIn("invalid summary", second.attributes["pydantic_ai.all_messages"])
+        self.assertTrue(any("invalid summary" in s.to_json() for s in self.spans if s.name == "Model messages"))
 
     async def test_opt_out_keeps_successful_and_failed_prompts_private(self):
         self.trace.share_messages = False
