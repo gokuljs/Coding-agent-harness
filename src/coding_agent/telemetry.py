@@ -249,7 +249,8 @@ class SessionTrace:
         agent.attempts += 1
         child = SessionTrace(self._session_id, tracer=self._tracer, share_messages=self.share_messages,
                              requested_model=model or agent.requested_model)
-        child._turn = _Turn(agent.span)
+        # Sum all attempts in the prompt. Only chat spans publish billable costs.
+        child._turn = _Turn(agent.span, usage=turn.usage)
         child._attempt = agent.attempts
         if turn.transcript:
             child._turn.transcript = Transcript(prompt)

@@ -1,6 +1,7 @@
 """Exercise nested and parallel delegation with real tools and a scripted model."""
 
 import asyncio
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import IsolatedAsyncioTestCase
@@ -9,6 +10,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.usage import RequestUsage
 
 from coding_agent.agent import AgentSession
 from coding_agent.context.limits import ModelLimits
@@ -44,7 +46,8 @@ class SubagentTracingTests(IsolatedAsyncioTestCase):
     async def request(self, messages, tools):
         prompt = next(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart))
         step = self.steps[prompt.splitlines()[0]].pop(0)
-        return ModelResponse([await step() if callable(step) else step])
+        usage = RequestUsage(input_tokens=11, output_tokens=3, cost=Decimal("0.001"))
+        return ModelResponse([await step() if callable(step) else step], usage=usage)
 
     async def run_prompt(self, **steps):
         self.steps = steps
@@ -101,6 +104,11 @@ class SubagentTracingTests(IsolatedAsyncioTestCase):
         self.assertNotIn("visible-file-content", "".join(s.to_json() for s in live))
         chats = [s for s in self.spans.values() if s.attributes.get("gen_ai.operation.name") == "chat"]
         self.assertCountEqual([self.owner(s).name for s in chats], [main.name, implementer.name, explorer.name] * 2)
+        self.assertEqual(main.attributes["gen_ai.aggregated_usage.input_tokens"], 6 * 11)
+        self.assertEqual(main.attributes["gen_ai.aggregated_usage.output_tokens"], 6 * 3)
+        charged = [s for s in self.spans.values() if "operation.cost" in s.attributes]
+        self.assertEqual(charged, chats)
+        self.assertAlmostEqual(sum(s.attributes["operation.cost"] for s in charged), 0.006)
         for text in ("note.txt", "visible-file-content", "complete-explorer-report",
                      "implementation-report", "final-answer"):
             self.assertIn(text, exported)
