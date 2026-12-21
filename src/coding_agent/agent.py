@@ -54,7 +54,7 @@ from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.spending import BudgetExceeded
 from coding_agent.supervisor import Supervisor
-from coding_agent.tools import CommandResult, WorkspaceTools
+from coding_agent.tools import CommandResult, ToolArgumentError, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
 from coding_agent.trace_payloads import contains_credentials
 
@@ -194,6 +194,7 @@ class AgentSession:
         self._approval_lock = asyncio.Lock()
         self._requester = self
         self._denials: list[str] = []
+        self._argument_errors: dict[str, str] = {}
         self._reviewing_patch = False
         self._history: list[ModelMessage] = [
             ModelRequest(parts=[SystemPromptPart(SYSTEM_PROMPTS["current"])])
@@ -783,6 +784,7 @@ class AgentSession:
             except Exception as error:
                 # Provider exception bodies can contain credentials or request data.
                 error_type = type(error).__name__
+                self._report_argument_errors()
                 if error_type == "InputLimitExceeded":
                     self._error("Model input limit reached. Kept the conversation. Try /compact or /clear.")
                 else:
@@ -953,6 +955,7 @@ class AgentSession:
         return bool(self.feedback and self.feedback.exhausted)
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
+        self._argument_errors.clear()
         self._history.append(ModelRequest(parts=[UserPromptPart(prompt)]))
 
         for index in range(self._max_model_calls):
@@ -1018,6 +1021,7 @@ class AgentSession:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
                     return "completed", None
+                self._report_argument_errors()
                 self._error("The model returned no text or tool calls.")
                 return "failed", "EmptyModelResponse"
 
@@ -1052,6 +1056,7 @@ class AgentSession:
                 self._message("assistant", f"Unverified after {attempts} repair attempts.\n{detail}")
                 return "failed", "VerificationIncomplete"
 
+        self._report_argument_errors()
         self._error(f"The run reached its limit of {self._max_model_calls} model calls.")
         return "failed", "ModelCallLimitReached"
 
@@ -1231,6 +1236,7 @@ class AgentSession:
                     self._sandbox_activity("Tool requested", "\n".join(details))
                     prepared = await self._tools.prepare_call(name, arguments, call_id)
                 approval = prepared.approval
+                self._argument_errors.pop(name, None)
             except (Exception, asyncio.CancelledError) as error:
                 self._record("tool_prepare_error", {
                     "type": type(error).__name__, "message": str(error),
@@ -1296,6 +1302,11 @@ class AgentSession:
                         "truncated": result.truncated, "timed_out": result.timed_out,
                     }
                 self._record("tool_executed", payload, tool_call_id=call_id)
+        except ToolArgumentError as error:
+            # Give the model immediate feedback and show only unresolved errors in chat.
+            self._argument_errors[name] = f"Tool error: {error}"
+            self._emit({"type": "tool", "name": name, "phase": "finished", "text": ""})
+            return self._result(call, self._argument_errors[name], "failed")
         except Exception as error:
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         if isinstance(result, CommandResult):
@@ -1428,7 +1439,14 @@ class AgentSession:
         self._emit({"type": "status", "phase": phase})
 
     def _message(self, role: str, text: str) -> None:
+        if role == "assistant" and self._in_turn:
+            self._report_argument_errors()
         self._emit({"type": "message", "role": role, "text": text})
+
+    def _report_argument_errors(self) -> None:
+        for detail in self._argument_errors.values():
+            self._error(detail)
+        self._argument_errors.clear()
 
     def _error(self, message: str) -> None:
         self._emit({"type": "error", "message": message})

@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 
 from coding_agent.agent import AgentSession
 from coding_agent.local_actions import LocalActions
@@ -69,6 +69,33 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("private", message)
                 if "network" not in arguments and "private-key" not in arguments:
                     self.assertNotIn("network", message)
+
+    async def test_corrected_arguments_stay_in_tool_history_without_a_chat_error(self):
+        await self.run_task(("bash", {"command": "echo invalid > unsafe", "network": "false"}),
+                            ("bash", {"command": "echo ok > checked", "network": False}))
+        review = await self.prompt()
+        self.assertEqual(review.get("name"), "bash")
+        await self.respond(review)
+        self.assertEqual((await self.prompt()).get("phase"), "idle")
+        self.assertFalse((self.root / "unsafe").exists())
+        self.assertEqual((self.root / "checked").read_text(), "ok\n")
+        results = [p for m in self.session._history for p in m.parts if isinstance(p, ToolReturnPart)]
+        self.assertEqual([r.outcome for r in results], ["failed", "success"])
+        self.assertIn("boolean", results[0].content)
+        self.assertFalse([e for e in self.trail if e["type"] == "error"])
+
+    async def test_only_last_uncorrected_argument_error_is_shown_at_completion(self):
+        (self.root / "file.txt").write_text("ok")
+        await self.run_task(("bash", {"command": "private", "network": 0}),
+                            ("bash", {"command": "private", "timeout_seconds": 300}),
+                            ("read", {"path": "file.txt"}))
+        self.assertEqual((await self.prompt()).get("phase"), "idle")
+        errors = [e for e in self.trail if e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("timeout_seconds", errors[0]["message"])
+        self.assertNotIn("private", errors[0]["message"])
+        answer = next(i for i, e in enumerate(self.trail) if e.get("role") == "assistant")
+        self.assertLess(self.trail.index(errors[0]), answer)
 
     async def test_task_runs_safe_tools_and_reviews_destructive_script_before_publication(self):
         (self.root / "old").write_text("preserve")

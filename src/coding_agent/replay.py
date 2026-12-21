@@ -20,7 +20,7 @@ from coding_agent.context.recovery import RecordedOverflow
 from coding_agent.feedback.verification import Verdict
 from coding_agent.recording import load_recording
 from coding_agent.supervisor import _DELEGATE, _REVIEW
-from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
+from coding_agent.tools import CommandResult, ToolArgumentError, _ProcessOutput, workspace_tool_definitions
 
 
 _REPLAY_INPUTS = frozenset({"input", "session_close"})
@@ -269,6 +269,8 @@ class _Cursor:
                     raise RecordedOverflow(event["data"]["retry"])
                 if error == "CancelledError":
                     raise asyncio.CancelledError
+                if error == "ToolArgumentError" and isinstance(message, str):
+                    raise ToolArgumentError(message)
                 if isinstance(error, str) and error.isidentifier() and isinstance(message, str):
                     raise type(error, (Exception,), {})(message)
                 self.fail(f"invalid {failure} data")
