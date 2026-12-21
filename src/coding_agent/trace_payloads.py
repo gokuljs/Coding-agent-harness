@@ -15,7 +15,7 @@ from pydantic_ai.models.instrumented import InstrumentationSettings
 PAYLOAD_PART_BYTES = 64 * 1024
 _NATIVE_ATTRIBUTE_BYTES = 64 * 1024
 _NATIVE_TEXT_BYTES = 4 * 1024
-_OVERFLOW = "[See the ordered Cipher payload parts for the complete content.]"
+_OVERFLOW = "[See the ordered Cipher transcript parts for the complete content.]"
 _MASKED = "[redacted]"
 _MESSAGE_PROJECTION = InstrumentationSettings(include_binary_content=False, version=6)
 _USAGE_ATTRIBUTES = {
@@ -45,12 +45,12 @@ _SECRET = re.compile(
 )
 
 
-def payload_chunks(event: dict[str, Any], *, max_bytes: int = PAYLOAD_PART_BYTES) -> tuple[str, ...]:
-    """Return ordered parts whose concatenation is the masked event data as JSON."""
+def payload_chunks(messages: list, *, max_bytes: int = PAYLOAD_PART_BYTES) -> tuple[str, ...]:
+    """Return ordered parts whose concatenation is the screened messages as JSON."""
     if max_bytes < 4:
         raise ValueError("A payload part must fit at least one UTF-8 character.")
 
-    encoded = _masked_json(event["data"])
+    encoded = _masked_json(messages)
     parts = []
     start = 0
     while start < len(encoded):
@@ -62,54 +62,15 @@ def payload_chunks(event: dict[str, Any], *, max_bytes: int = PAYLOAD_PART_BYTES
     return tuple(parts)
 
 
-def native_request_attributes(data: dict[str, Any], *, history_start: int = 0) -> dict[str, str | int]:
-    request = ModelMessagesTypeAdapter.validate_python(data["messages"])
-    # The native Tools view reads model input messages. Scope this projection to
-    # the active turn so it cannot pair a denied call with an earlier result.
-    # The ordered payload parts retain the exact model input, including history.
-    messages = _MESSAGE_PROJECTION.messages_to_otel_messages(request[history_start:])
-    prior_messages = _MESSAGE_PROJECTION.messages_to_otel_messages(request[:history_start])
-    attributes: dict[str, str | int] = {"gen_ai.input.messages": native_messages(messages)}
-    if prior_messages:
-        attributes["cipher.model.earlier_message_count"] = len(prior_messages)
-    instructions = [
-        part for message in (*prior_messages, *messages) if message["role"] == "system" for part in message["parts"]
+def tool_definitions(tools: list[dict]) -> list[dict]:
+    return [
+        {"type": "function", "name": tool["name"], "description": tool.get("description") or "",
+         "parameters": tool["parameters_json_schema"]}
+        for tool in tools
     ]
-    if instructions:
-        attributes["gen_ai.system_instructions"] = _bounded_json(instructions, [{"type": "text", "content": _OVERFLOW}])
-    tools = [
-        {
-            "type": "function",
-            "name": tool["name"],
-            "description": tool.get("description") or "",
-            "parameters": tool["parameters_json_schema"],
-        }
-        for tool in data.get("tools", [])
-    ]
-    if tools:
-        attributes["gen_ai.tool.definitions"] = _bounded_json(tools, [])
-    return attributes
 
 
-def trace_event(kind: str, original: dict[str, Any], recorded: dict[str, Any]) -> dict[str, Any]:
-    """Restore billing metadata for private traces without changing replay events."""
-    if kind != "model_response" or not recorded.get("private"):
-        return recorded
-    response = original["response"]
-    # Usage details, provider headers and response metadata can contain arbitrary data.
-    usage = {
-        key: value for key, value in response["usage"].items()
-        if key in {"input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens"}
-        and type(value) is int
-    }
-    fields = {key: _mask_text(response[key]) for key in ("model_name", "provider_name", "finish_reason")
-              if response.get(key)}
-    # Compute the price before dropping provider-specific pricing context.
-    return {**recorded, "response": {**recorded["response"], **fields, "usage": usage},
-            "price": _price(_response(original))}
-
-
-def _response(data: dict[str, Any]) -> ModelResponse:
+def model_response(data: dict[str, Any]) -> ModelResponse:
     response = ModelMessagesTypeAdapter.validate_python([data["response"]])[0]
     if not isinstance(response, ModelResponse):
         raise ValueError("Expected a model response for its native trace attributes.")
@@ -131,11 +92,9 @@ def _price(response: ModelResponse) -> tuple[float, str] | None:
     return (amount, source) if math.isfinite(amount) and amount >= 0 else None
 
 
-def native_response_attributes(data: dict[str, Any]) -> dict[str, AttributeValue]:
-    response = _response(data)
-    messages = _MESSAGE_PROJECTION.messages_to_otel_messages([response])
-    attributes: dict[str, AttributeValue] = {"gen_ai.output.messages": native_messages(messages)}
-    price = data.get("price") if data.get("private") else _price(response)
+def response_metrics(response: ModelResponse) -> dict[str, AttributeValue]:
+    attributes: dict[str, AttributeValue] = {}
+    price = _price(response)
     if price is not None:
         attributes["operation.cost"], attributes["cipher.cost.source"] = price
     if response.model_name:
@@ -176,13 +135,6 @@ def native_messages(messages: list[dict[str, Any]]) -> str:
         newest.append(part)
         available -= len(part) + 1
     return (b"[" + b",".join([marker, *reversed(newest)]) + b"]").decode("utf-8")
-
-
-def native_arguments(value: Any) -> str:
-    """Project tool arguments or results to bounded JSON."""
-    if isinstance(value, str):
-        value = _structured_text(value)
-    return _bounded_json(value, {"preview": _OVERFLOW} if isinstance(value, dict) else _OVERFLOW)
 
 
 def _bounded_json(value: Any, fallback: Any) -> str:

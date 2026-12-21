@@ -26,8 +26,8 @@ def messages(span, direction):
 class LogfireMessages(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
-        (self.root / "AGENTS.md").write_text("project-canary")
-        (self.root / "app.py").write_text("file-canary")
+        (self.root / "AGENTS.md").write_text("project-instructions")
+        (self.root / "app.py").write_text("visible-file")
         provider = TracerProvider()
         self.addCleanup(provider.shutdown)
         self.exporter = InMemorySpanExporter()
@@ -67,14 +67,21 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.steps = [ToolCallPart("read", {"path": "app.py"}), TextPart("Found it."), TextPart("Hello!")]
         await self.run_prompts("Read the example", "Hi")
         first, last, greeting = self.chats
-        self.assertEqual([messages(s, "input")[0]["parts"][0]["content"] for s in self.chats],
-                         ["Read the example", "Read the example", "Hi"])
+        details = {s.parent.span_id: s for s in self.spans if s.name == "Model messages"}
+        self.assertEqual(len(details), 3)
+        self.assertLessEqual(first.end_time, last.start_time)
+        first, last, greeting = [details[s.context.span_id] for s in self.chats]
+        self.assertIn("project-instructions", first.attributes["gen_ai.input.messages"])
+        self.assertIn("project-instructions", self.runs[0].attributes["gen_ai.system_instructions"])
+        self.assertEqual(messages(first, "input")[-1]["parts"][0]["content"], "Read the example")
+        self.assertEqual(messages(greeting, "input")[-1]["parts"][0]["content"], "Hi")
         self.assertEqual(messages(last, "output")[0]["parts"][0]["content"], "Found it.")
         self.assertEqual(messages(greeting, "output")[0]["parts"][0]["content"], "Hello!")
-        self.assertNotIn("Read the example", greeting.to_json())
-        self.assertLessEqual(first.end_time, last.start_time)
-        self.assertEqual(messages(first, "output")[0]["parts"][0]["arguments"], {})
-        self.assertEqual(messages(last, "input")[-1]["parts"][0]["result"], "[private context]")
+        # The request includes history, but the run summary stays within the turn.
+        self.assertIn("Read the example", greeting.to_json())
+        self.assertNotIn("Read the example", self.runs[1].to_json())
+        self.assertEqual(messages(first, "output")[0]["parts"][0]["arguments"], {"path": "app.py"})
+        self.assertIn("visible-file", messages(last, "input")[-1]["parts"][0]["result"])
         history = json.loads(self.runs[0].attributes["pydantic_ai.all_messages"])
         self.assertEqual([m["role"] for m in history], ["user", "assistant", "tool", "assistant"])
         self.assertEqual(history[0]["parts"][0]["content"], "Read the example")
@@ -82,8 +89,9 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.runs[0].attributes["final_result"], "Found it.")
         self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
         self.assertFalse(any(span.name == "Cipher payload" for span in self.spans))
+        self.assertNotIn("[private context]", "".join(s.to_json() for s in self.spans))
 
-    async def test_exhausted_repairs_keep_the_prompt_and_hide_verification_details(self):
+    async def test_exhausted_repairs_keep_the_actual_final_answer_and_error(self):
         file = self.root / "app.py"
         file.write_text("status: int = 401\n")
         feedback = FeedbackEngine(self.root, providers=[_StatusCheck("repeated-failure", file)])
@@ -92,22 +100,20 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(run.attributes["error.type"], "VerificationIncomplete")
         self.assertEqual(run.attributes["cipher.verification"], "blocked")
         self.assertEqual(len(self.chats), 4)
-        for span in [run, *self.chats]:
-            self.assertEqual(messages(span, "input")[0]["parts"][0]["content"], "Fix the status")
-        self.assertIn("VerificationIncomplete", run.attributes["gen_ai.output.messages"])
-        self.assertNotIn("final_result", run.attributes)
-        self.assertNotIn("Expected HTTP 401", "".join(s.to_json() for s in self.spans))
+        self.assertEqual(messages(run, "input")[0]["parts"][0]["content"], "Fix the status")
+        self.assertIn("Unverified", run.attributes["final_result"])
+        self.assertEqual(messages(run, "output")[0]["parts"][0]["content"], run.attributes["final_result"])
 
     async def test_provider_failure_and_cancellation_keep_only_safe_prompts(self):
         self.steps = [ValueError("provider-canary"), asyncio.CancelledError(), ValueError()]
         await self.run_prompts("Explain this", "Stop early", "password:\n  input-canary")
         self.assertEqual([s.attributes["cipher.outcome"] for s in self.runs], ["failed", "interrupted", "failed"])
-        for spans in (self.runs, self.chats):
-            self.assertEqual(messages(spans[0], "input")[0]["parts"][0]["content"], "Explain this")
-            self.assertEqual(messages(spans[1], "input")[0]["parts"][0]["content"], "Stop early")
+        self.assertEqual(messages(self.runs[0], "input")[0]["parts"][0]["content"], "Explain this")
+        self.assertEqual(messages(self.runs[1], "input")[0]["parts"][0]["content"], "Stop early")
+        self.assertEqual(len([s for s in self.spans if s.name == "Model messages"]), 3)
         self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
 
-    async def test_either_sensitive_message_withholds_the_pair_even_on_earlier_calls(self):
+    async def test_late_secrets_are_masked_even_on_earlier_calls(self):
         self.steps = [
             ToolCallPart("read", {"path": "app.py"}), TextPart("password: echoed-canary"), TextPart("split-canary"),
         ]
@@ -135,6 +141,22 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
             self.assertLessEqual(len(value.encode()), 65536)
             self.assertIn("Start", value)
             self.assertIn("End", value)
+
+        parts = [s for s in self.spans if s.name == "Cipher transcript part"
+                 and s.attributes["cipher.field"] == "pydantic_ai.all_messages"]
+        self.assertGreater(len(parts), 1)
+        raw = "".join(s.attributes["cipher.transcript"] for s in parts)
+        self.assertEqual(json.loads(raw)[-1]["parts"][0]["content"], "Start" + "界" * 30000 + "End")
+
+    async def test_screening_failure_keeps_progress_without_any_text(self):
+        from unittest.mock import patch
+
+        self.steps = [TextPart("answer-canary")]
+        with patch("coding_agent.trace_transcript.screen_transcript", side_effect=ValueError):
+            await self.run_prompts("prompt-canary")
+        self.assertEqual(len(self.chats), 1)
+        self.assertTrue(self.runs[0].attributes["cipher.screening_failed"])
+        self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
 
     async def test_cancel_during_cleanup_still_finishes_the_chat_and_run(self):
         entered = asyncio.Event()

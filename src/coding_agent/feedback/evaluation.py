@@ -160,8 +160,7 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
                                               "approved": event["name"] == "write"})
             finally:
                 await session.close()
-            # With no project instructions, the local tape can retain full text.
-            # Logfire still needs explicit opt-in and must screen both messages.
+            # Exercise both metadata-only fixtures and full conversation screening.
             plain = root / "plain"
             plain.mkdir()
             trace.share_messages = True
@@ -182,7 +181,7 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
     spans = [dict(span.attributes) for span in exporter.get_finished_spans()]
     calls = [s for s in spans if s.get("gen_ai.operation.name") == "chat" and s.get("gen_ai.provider.name") == "offline"]
     turn, shared, sensitive = (s for s in spans if s.get("gen_ai.operation.name") == "invoke_agent")
-    activity = turn.get("gen_ai.output.messages", "")
+    activity = turn.get("cipher.activity", "")
     return {
         "retained_usage": len(calls) == 3 and all(
             s.get("gen_ai.usage.input_tokens") == 90 and s.get("gen_ai.usage.output_tokens") == 12
@@ -196,7 +195,7 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
         "shared_safe_messages": all("public example" in shared.get(key, "")
                                     for key in ("gen_ai.input.messages", "gen_ai.output.messages")),
         "withheld_secret_pair": "split-canary" not in str(spans)
-        and "Private request" in sensitive.get("gen_ai.input.messages", ""),
+        and "[redacted]" in sensitive.get("gen_ai.input.messages", ""),
         "kept_content_private": all(value not in str(spans) for value in
                                     ("-canary", "Task finished.", "status: int", "Expected HTTP 401")),
     }

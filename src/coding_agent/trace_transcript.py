@@ -1,0 +1,122 @@
+"""Build Logfire messages from model input, separately from the replay tape."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass, field
+from typing import Any
+
+from opentelemetry import trace
+from pydantic_ai.messages import ModelMessage, ModelResponse
+
+from .trace_payloads import _MESSAGE_PROJECTION, _bounded_json, native_messages, payload_chunks
+from .trace_screen import screen_transcript
+
+
+def text_message(role: str, text: str) -> dict:
+    return {"role": role, "parts": [{"type": "text", "content": text}]}
+
+
+@dataclass
+class Transcript:
+    """One agent attempt. Only publish after screening the whole tree together."""
+
+    prompt: str
+    messages: list[dict] = field(default_factory=list)
+    answer: str | None = None
+    calls: list[dict] = field(default_factory=list)
+    parents: list[tuple[trace.Span, int]] = field(default_factory=list)
+    _previous: list[dict] = field(default_factory=list)
+
+    def request(self, span: trace.Span, timestamp: int, messages: list[ModelMessage], tools: list[dict]) -> None:
+        projected = _MESSAGE_PROJECTION.messages_to_otel_messages(messages)
+        # Store repeated history once. A retry can replace prior messages or
+        # change the prepared instructions, so compare the actual input.
+        common = 0
+        for old, new in zip(self._previous, projected):
+            if old != new:
+                break
+            common += 1
+        self._previous = projected
+        call: dict[str, Any] = {"input": projected[common:], "reused": common}
+        if not self.calls or tools != self.calls[0].get("tools"):
+            call["tools"] = tools
+        self.calls.append(call)
+        self.parents.append((span, timestamp))
+
+    def response(self, response: ModelResponse) -> None:
+        messages = _MESSAGE_PROJECTION.messages_to_otel_messages([response])
+        self.calls[-1]["output"] = messages
+        self.messages.extend(messages)
+
+    def tool_result(self, name: str, call_id: str, result: str) -> None:
+        self.messages.append({"role": "tool", "parts": [{
+            "type": "tool_call_response", "name": name, "id": call_id, "result": result,
+        }]})
+
+    def data(self) -> dict:
+        return {"prompt": self.prompt, "messages": self.messages, "answer": self.answer, "calls": self.calls}
+
+
+def _publish_messages(tracer: trace.Tracer, parent: trace.Span, key: str, messages: list, timestamp: int | None) -> None:
+    """Keep the native preview valid and split only oversized, screened messages."""
+    parent.set_attribute(key, native_messages(messages))
+    parts = payload_chunks(messages)
+    if len(parts) <= 1:
+        return
+    for index, part in enumerate(parts, 1):
+        span = tracer.start_span("Cipher transcript part", context=trace.set_span_in_context(parent),
+                                 start_time=timestamp)
+        try:
+            span.set_attributes({"cipher.field": key, "cipher.part": index, "cipher.parts": len(parts),
+                                 "cipher.transcript": part})
+        finally:
+            span.end(end_time=timestamp)
+
+
+def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trace.Span, Transcript]]) -> None:
+    """Completed live steps are immutable. Attach screened detail to each original call."""
+    try:
+        screened = screen_transcript([item.data() for _, item in transcripts])
+    except Exception:
+        root.set_attribute("cipher.screening_failed", True)
+        return
+    for (agent, transcript), data in zip(transcripts, screened, strict=True):
+        for (parent, timestamp), call in zip(transcript.parents, data["calls"], strict=True):
+            detail = tracer.start_span("Model messages", context=trace.set_span_in_context(parent),
+                                       start_time=timestamp)
+            try:
+                if call["reused"]:
+                    detail.set_attribute("cipher.reused_messages", call["reused"])
+                for direction in ("input", "output"):
+                    if call.get(direction):
+                        _publish_messages(tracer, detail, f"gen_ai.{direction}.messages", call[direction], timestamp)
+                if call.get("tools"):
+                    detail.set_attribute("gen_ai.tool.definitions", _bounded_json(call["tools"], []))
+            finally:
+                detail.end(end_time=timestamp)
+
+        # Specialist spans may already have ended when the last credential is identified.
+        timestamp = transcript.parents[0][1] if transcript.parents else None
+        target = agent if agent is root else tracer.start_span(
+            "Agent transcript", context=trace.set_span_in_context(agent), start_time=timestamp,
+        )
+        try:
+            prompt = text_message("user", data["prompt"])
+            target.set_attribute("gen_ai.input.messages", native_messages([prompt]))
+            history = [prompt, *data["messages"]]
+            if data["calls"]:
+                system = [p for m in data["calls"][0]["input"] if m["role"] == "system" for p in m["parts"]]
+                if system:
+                    target.set_attribute("gen_ai.system_instructions", _bounded_json(system, []))
+            if data["answer"] is not None:
+                answer = text_message("assistant", data["answer"])
+                output = native_messages([answer])
+                target.set_attribute("gen_ai.output.messages", output)
+                target.set_attribute("final_result", json.loads(output)[0]["parts"][0]["content"])
+                if history[-1]["role"] != "assistant" or history[-1]["parts"] != answer["parts"]:
+                    history.append(answer)
+            _publish_messages(tracer, target, "pydantic_ai.all_messages", history, timestamp)
+        finally:
+            if target is not root:
+                target.end(end_time=timestamp)

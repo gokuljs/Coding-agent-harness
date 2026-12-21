@@ -33,7 +33,7 @@ from coding_agent.context.compaction import (
 )
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.maintenance import ModelClient, generate, transcript
-from coding_agent.context.privacy import PRIVATE, private_event
+from coding_agent.context.privacy import private_event
 from coding_agent.context.project import PROJECT_TOOLS, ProjectContext
 from coding_agent.context.recovery import RecordedOverflow, overflow, shorten
 from coding_agent.context.usage import TokenMeter
@@ -48,7 +48,6 @@ from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
-from coding_agent.memory.extraction import redact
 from coding_agent.local_actions import LocalActions
 from coding_agent.local_services import LocalServices
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
@@ -57,7 +56,7 @@ from coding_agent.spending import BudgetExceeded
 from coding_agent.supervisor import Supervisor
 from coding_agent.tools import CommandResult, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
-from coding_agent.trace_payloads import contains_credentials, trace_event
+from coding_agent.trace_payloads import contains_credentials
 
 
 class InputLimitExceeded(ValueError):
@@ -170,7 +169,6 @@ class AgentSession:
         self._max_model_calls = max_model_calls
         self._observe = observe
         self._telemetry = telemetry
-        self._trace_messages: dict[str, str] = {}
         if feedback and telemetry:
             report = feedback.on_result
 
@@ -513,15 +511,15 @@ class AgentSession:
         if self._meter:
             self._meter.reset()
 
-    def _record_request(self, tools: list[ToolDefinition]) -> None:
+    def _record_request(self, request: PreparedRequest) -> None:
         # Workspace sections are reapplied at runtime and excluded from the tape.
         def payload() -> dict[str, Any]:
-            data = serialize_model_request(self._history, tools)
+            data = serialize_model_request(self._history, request.tools)
             if self._history_change:
                 data["history_change"] = self._history_change
             return data
 
-        self._record("model_request", payload)
+        self._record("model_request", payload, prepared=request)
         self._history_change = None
 
     async def _extract(self, *, clearing: bool) -> bool:
@@ -748,7 +746,7 @@ class AgentSession:
         if self._project:
             self._project.invoke(prompt)
             self._private |= self._project.private
-        self._trace(lambda telemetry: self._start_trace(telemetry, prompt))
+        self._trace(lambda telemetry: telemetry.start_turn(prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         self._in_turn = True
@@ -778,9 +776,6 @@ class AgentSession:
             try:
                 await self._finish_task(outcome)
             finally:
-                if self._trace_messages:
-                    self._trace(lambda t: t.observe("turn_text", self._trace_messages))
-                    self._trace_messages = {}
                 self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
     async def _finish_task(self, outcome: TurnOutcome) -> None:
@@ -839,7 +834,7 @@ class AgentSession:
             snapshot = self._meter.snapshot(request) if self._meter else None
             if snapshot:
                 self._send(snapshot)
-            self._record_request(request.tools)
+            self._record_request(request)
             try:
                 if snapshot and snapshot["input_limit"] is not None and snapshot["used"] > snapshot["input_limit"]:
                     self._send({"type": "warning", "message": "Input exceeds the model limit. "
@@ -956,7 +951,6 @@ class AgentSession:
             calls = [part for part in response.parts if isinstance(part, ToolCallPart)]
 
             text = "\n".join(part.content for part in response.parts if isinstance(part, TextPart))
-            self._screen_trace_text(text)
             if not self._steering and not calls:
                 if text.strip():
                     verdict = await self._verify_completion()
@@ -1000,8 +994,6 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(message)])
                             self._message("assistant", message)
                             return "failed", "PublicationFailed"
-                    if self._trace_messages:
-                        self._trace_messages["assistant"] = text
                     if verdict:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
@@ -1047,7 +1039,6 @@ class AgentSession:
         prompts: list[ModelRequestPart] = []
         while self._steering:
             text = self._steering.popleft()
-            self._screen_trace_text(text)
             if self._project:
                 self._project.invoke(text)
                 self._private |= self._project.private
@@ -1095,17 +1086,6 @@ class AgentSession:
                            resolved=len(diff.resolved), unknown=len(diff.unknown))
         return metrics
 
-    def _start_trace(self, telemetry: AgentTelemetry, prompt: str) -> None:
-        telemetry.start_turn(PRIVATE if self._project or self._private else prompt)
-        if telemetry.share_messages is True and redact(prompt) == prompt:
-            self._trace_messages = {"user": prompt}
-
-    def _screen_trace_text(self, text: str) -> None:
-        # Even a discarded draft or steering message can identify an unlabelled
-        # credential in the prompt or answer. Withhold the whole pair in that case.
-        if self._trace_messages and redact(text) != text:
-            self._trace_messages.clear()
-
     def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
         if self._telemetry is None:
             return
@@ -1118,6 +1098,7 @@ class AgentSession:
 
     def _record(
         self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]], *, tool_call_id: str | None = None,
+        prepared: PreparedRequest | None = None,
     ) -> None:
         # Project commands are local controls. Their previews, decisions and auxiliary
         # requests never become prompts or tape inputs that replay could act on.
@@ -1140,15 +1121,13 @@ class AgentSession:
             or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
         ):
             return
-        recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
         if self._observe is not None:
+            recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
             self._observe(kind, recorded)
-        # A workspace without project instructions can still contain sensitive
-        # files. Its local replay policy must not enable remote content capture.
-        if self._telemetry and self._project and not self._private and kind != "session_close":
-            recorded = private_event(kind, payload)
-        self._trace(lambda telemetry: telemetry.observe(
-            kind, trace_event(kind, payload, recorded), tool_call_id=tool_call_id,
+        # Replay deliberately omits project instructions. Logfire needs the actual
+        # prepared messages, and screens the full conversation before export.
+        self._trace(lambda t: t.observe(
+            kind, {**payload, "messages": prepared.messages} if prepared else payload, tool_call_id=tool_call_id,
         ))
 
     def _emit(self, event: dict[str, Any]) -> None:
