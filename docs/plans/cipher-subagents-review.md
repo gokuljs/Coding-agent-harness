@@ -92,7 +92,11 @@ All spending settings are optional USD amounts. Both budgets last for the sessio
 
 Actual billing depends on the provider. Unknown costs are displayed as unknown. A configured model cap blocks further calls if remaining funds cannot be established. The guest estimate is counted once across concurrent agents. Local work has no guest charge.
 
-When Logfire is configured, anonymous task numbers connect the parent and child spans. Wait reasons, retries, repairs, time and costs are visible. Assignment text, custom role names, raw tool results, paths and task IDs stay out of agent spans. Keep optional prompt and answer sharing off to limit traces to activity.
+A configured `LOGFIRE_TOKEN` now enables full tracing in every workspace, including existing installations. Set `LOGFIRE_SEND_TO_LOGFIRE=false` or remove the token to disable exports. The old `CIPHER_LOGFIRE_MESSAGES` setting no longer controls capture.
+
+In Logfire Live, filter by `service_name = 'cipher'`. Find the prompt’s `invoke_agent Cipher` trace and expand `execute_tool delegate` to follow nested agents, waits, model calls, retries, checks and tool results. Each follow-up starts a new trace with the same `gen_ai.conversation.id`.
+
+Activity appears during the run. When the prompt finishes, Cipher attaches the screened transcript, including project instructions, source code, tool arguments and command output. Each model call’s **Model messages** entry shows its new input and response. The `cipher.reused_messages` count tells you how many messages the call reused from the start of the previous input. Large transcripts have ordered parts. If screening fails, only activity is exported. Automatic filtering can miss secrets, so use a project that can receive the contents of your workspaces.
 
 Check [cost accounting](../../tests/test_spending.py) and [trace privacy](../../tests/test_agent_trace.py).
 

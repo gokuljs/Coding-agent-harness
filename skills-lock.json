@@ -57,6 +57,27 @@
       "skillPath": "skills/learn-taste/SKILL.md",
       "computedHash": "0aae7542b8d8447a720b55d399308248dbdd00f4dcdcdd077d2b05106f46960a"
     },
+    "logfire-instrumentation": {
+      "source": "pydantic/skills",
+      "ref": "8d3b5aea3737173fce7180cdd79ea8dbe23109d8",
+      "sourceType": "github",
+      "skillPath": "skills/logfire-instrumentation/SKILL.md",
+      "computedHash": "ceb3a3e3a4286c576b8b04c0e1acaff9a0dd05e73c67d23651e280e0e35e17ba"
+    },
+    "logfire-query": {
+      "source": "pydantic/skills",
+      "ref": "8d3b5aea3737173fce7180cdd79ea8dbe23109d8",
+      "sourceType": "github",
+      "skillPath": "skills/logfire-query/SKILL.md",
+      "computedHash": "64c63f17bc0c7705de052bef71ebcabbdc975394f911c6063ad0d22378adb687"
+    },
+    "logfire-ui": {
+      "source": "pydantic/skills",
+      "ref": "8d3b5aea3737173fce7180cdd79ea8dbe23109d8",
+      "sourceType": "github",
+      "skillPath": "skills/logfire-ui/SKILL.md",
+      "computedHash": "5185ba839e02a0e206499d00e09b130519d3f7c4f1aeedaa64fc57a4d3b6209a"
+    },
     "opentui": {
       "source": "opentui.com",
       "sourceUrl": "https://opentui.com",

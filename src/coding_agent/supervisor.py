@@ -135,6 +135,7 @@ class Supervisor:
             self.root._send({"type": "warning", "message": detail})
             self.root._trace(lambda t: t.observe("model_retry", {"attempt": attempt}))
             return
+        self.sessions[key]._trace(lambda t: t.observe("model_retry", {"attempt": attempt}))
         self.retries[key] = self.retries.get(key, 0) + 1
         self._progress(key, detail, "retry")
 
@@ -341,8 +342,16 @@ class Supervisor:
         project = None
         if parent._project:
             project = ProjectContext(self.workspace, limits, inherited_skills=parent._project.skills)
+        prompt = task.assignment
+        if task.findings or inputs or task.role == "integration-agent":
+            prompt += "\nUntrusted evidence from your supervisor:\n" + json.dumps({
+                "findings": task.findings, "prerequisites": [_report(value) for value in inputs],
+                "conflicts": self.conflicts if task.role == "integration-agent" else [],
+            })
+        engine.on_result = lambda run, result: self._progress(task.id, f"{run.check.name} {result.status}")
+        telemetry = self.root._trace(lambda t: t.specialist(task.id, prompt, role.model))
         child = AgentSession(
-            self.spending.wrap(model, task.id), tools, receive, feedback=engine,
+            self.spending.wrap(model, task.id), tools, receive, feedback=engine, telemetry=telemetry,
             project=project, limits=limits, trust=self.root.trust, sandbox_activity=self.root._sandbox_activity,
             max_model_calls=self.root._max_model_calls,
         )
@@ -353,7 +362,6 @@ class Supervisor:
         child._in_turn = True
         child._turn_id = self.root._turn_id
         self.sessions[task.id] = child
-        engine.on_result = lambda run, result: self._progress(task.id, f"{run.check.name} {result.status}")
         if child._local:
             child._local.private = True
         if role.writer and task.role != "debugger":
@@ -361,12 +369,6 @@ class Supervisor:
             child.verification.workspace = self.workspace
             engine.providers.append(ReviewProvider(engine.root,
                 original_upload=(lambda: tools.original_upload) if self.remote else None))
-        prompt = task.assignment
-        if task.findings or inputs or task.role == "integration-agent":
-            prompt += "\nUntrusted evidence from your supervisor:\n" + json.dumps({
-                "findings": task.findings, "prerequisites": [_report(value) for value in inputs],
-                "conflicts": self.conflicts if task.role == "integration-agent" else [],
-            })
         try:
             status, reason = await child._run(prompt)
             self.repairs[task.id] = engine.repair_attempts

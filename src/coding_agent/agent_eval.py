@@ -22,7 +22,6 @@ from .feedback.state import Check, CheckResult, Finding
 from .roles import BUILTINS
 from .telemetry import SessionTrace
 from .tools import WorkspaceTools
-from .trace_payloads import payload_chunks
 
 _SIMPLE = {"server.toml": "status = 401\n"}
 _PARALLEL = {**_SIMPLE, "client.toml": "supported = [200, 401]\n"}
@@ -185,7 +184,7 @@ async def _trial(root: Path, case: str, index: int, mode: str, live: ModelClient
     provider = TracerProvider(shutdown_on_exit=False)
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     try:
-        with SessionTrace("fixture", tracer=provider.get_tracer("cipher"), payload_chunks=payload_chunks) as trace:
+        with SessionTrace("fixture", tracer=provider.get_tracer("cipher")) as trace:
             session = AgentSession(model, WorkspaceTools(root), receive, feedback=engine, telemetry=trace)
             try:
                 session.configure_verification()

@@ -28,7 +28,7 @@ from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
-from coding_agent.trace_payloads import _mask_text, payload_chunks
+from coding_agent.trace_payloads import _mask_text
 
 
 MAX_REQUEST_BYTES = 1_000_000
@@ -89,8 +89,8 @@ def _error(message: str) -> None:
 def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[SessionTrace | None]:
     try:
         context = SessionTrace(
-            session_id, payload_chunks=payload_chunks, requested_model=settings.get("CODING_AGENT_MODEL"),
-            share_messages=settings.get("CIPHER_LOGFIRE_MESSAGES") == "1",
+            session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
+            share_messages=True,
         )
         trace = context.__enter__()
     except Exception:

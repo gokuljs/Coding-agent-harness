@@ -23,7 +23,6 @@ from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
-from coding_agent.trace_payloads import payload_chunks
 
 
 _DATASET_NAME = "Cipher behavior"
@@ -163,8 +162,8 @@ def _case_trace(requested_model: str | None) -> Iterator[SessionTrace | None]:
     try:
         trace = stack.enter_context(SessionTrace(
             uuid4().hex,
-            payload_chunks=payload_chunks,
             session_envelope=False,
+            share_messages=True,
             requested_model=requested_model,
         ))
     except Exception:

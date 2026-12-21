@@ -1,5 +1,6 @@
 """Bound private extracts independently of the agent's tool-enabled request."""
 
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 from pydantic_ai.messages import (
@@ -8,7 +9,7 @@ from pydantic_ai.messages import (
 from pydantic_ai.tools import ToolDefinition
 
 from ..memory.corrections import temporary
-from . import prepare_request
+from . import PreparedRequest, prepare_request
 from .usage import TokenMeter
 
 
@@ -50,12 +51,14 @@ def transcript(history: list[ModelMessage], meter: TokenMeter, *, memory: bool =
     return excerpt("\n".join(lines), min(96000, max(128, (budget - 512) * 3)))
 
 
-async def generate(model: ModelClient, meter: TokenMeter, prompt: str) -> str:
+async def generate(
+    request_model: Callable[[PreparedRequest], Awaitable[ModelResponse]], meter: TokenMeter, prompt: str,
+) -> str:
     request = prepare_request([ModelRequest.user_text_prompt(prompt)], [])
     limit = meter.limits.input_limit
     if limit is not None and TokenMeter(meter.limits).snapshot(request)["used"] > limit:
         raise ValueError("The context operation exceeds the model input limit.")
-    response = await model.request(request.messages, request.tools)
+    response = await request_model(request)
     if response.finish_reason in ("length", "error", "content_filter") or any(
         isinstance(part, ToolCallPart) for part in response.parts
     ):

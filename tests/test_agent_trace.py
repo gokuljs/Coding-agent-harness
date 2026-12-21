@@ -7,7 +7,6 @@ from opentelemetry.trace import StatusCode
 
 from coding_agent.context.privacy import PRIVATE
 from coding_agent.telemetry import SessionTrace
-from coding_agent.trace_payloads import payload_chunks
 
 
 class AgentTraceTests(unittest.TestCase):
@@ -17,7 +16,7 @@ class AgentTraceTests(unittest.TestCase):
         self.exporter = InMemorySpanExporter()
         provider.add_span_processor(SimpleSpanProcessor(self.exporter))
         self.trace = self.enterContext(SessionTrace(
-            "session", tracer=provider.get_tracer("test"), payload_chunks=payload_chunks,
+            "session", tracer=provider.get_tracer("test"),
         ))
         self.trace.start_turn(PRIVATE)
 
@@ -37,6 +36,7 @@ class AgentTraceTests(unittest.TestCase):
         self.report("hidden-write", "queued", reason="slots")
         self.report("hidden-audit", "queued", reason="dependencies", role="hidden-role")
         self.report("hidden-write", "running")
+        self.report("hidden-write", "running", tokens=20)
         self.report("hidden-write", "waiting", reason="children")
         self.report("hidden-read", "queued", parent="hidden-write", role="explorer", reason="slots")
         self.report("hidden-read", "running", parent="hidden-write", role="explorer")
@@ -88,6 +88,22 @@ class AgentTraceTests(unittest.TestCase):
         cancelled, = self.spans("Cipher agent 1 · explorer")
         self.assertEqual(cancelled.attributes["cipher.outcome"], "cancelled")
 
+    def test_command_execution_spans_report_exit_status_and_timeouts(self):
+        for code, timed_out, failed in [(0, False, False), (1, False, True), (-9, False, True),
+                                        (0, True, True), (None, True, True)]:
+            with self.subTest(exit_code=code, timed_out=timed_out):
+                self.trace.observe("tool_execute", {"name": "bash"})
+                self.trace.observe("tool_executed", {"result": "hidden-output", "command": {
+                    "exit_code": code, "timed_out": timed_out, "duration_ms": 15, "truncated": False,
+                }})
+                span = self.spans("execute_tool bash")[-1]
+                self.assertEqual(span.status.status_code == StatusCode.ERROR, failed)
+                self.assertEqual(span.attributes["cipher.outcome"], "failed" if failed else "completed")
+                self.assertEqual(span.attributes.get("cipher.command.exit_code"), code)
+                self.assertEqual(span.attributes["cipher.command.timed_out"], timed_out)
+                self.assertEqual(span.attributes["cipher.command.duration_ms"], 15)
+                self.assertNotIn("hidden-output", span.to_json())
+
     def test_verdict_and_session_usage_distinguish_unknown_costs_from_zero(self):
         self.trace.observe("usage", {"tokens": 301, "elapsed_ms": 30, "model_cost": 0.12,
                                      "infrastructure_cost": None, "prompt_id": "hidden"})
@@ -127,9 +143,11 @@ class AgentTraceTests(unittest.TestCase):
         self.report("hidden-id", "completed")
         self.report("hidden-id", "failed", reason="conflict")
         self.trace.finish_turn("failed")
-        failed, = self.spans("Cipher agent failed · conflicting changes")
-        assignment = next(s for s in self.exporter.get_finished_spans() if s.context.span_id == failed.parent.span_id)
-        self.assertEqual(assignment.attributes["cipher.agent.index"], 1)
-        self.assertEqual(assignment.status.status_code, StatusCode.ERROR)
+        assignment, = self.spans("Cipher agent 1 · implementer")
+        failed, = self.spans("Cipher integration result")
+        self.assertEqual(failed.attributes["cipher.agent.index"], assignment.attributes["cipher.agent.index"])
+        self.assertEqual(failed.attributes["cipher.agent.reason"], "conflict")
+        self.assertNotIn("gen_ai.operation.name", failed.attributes)
+        self.assertEqual(failed.status.status_code, StatusCode.ERROR)
         turn, = self.spans("invoke_agent Cipher")
         self.assertEqual(turn.attributes["cipher.agent.count"], 1)
