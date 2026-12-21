@@ -90,6 +90,10 @@ class ReviewedPatch(Protocol):
 class AgentTelemetry(Protocol):
     share_messages: bool
 
+    def queue_prompt(self) -> None: ...
+
+    def cancel_queued(self) -> None: ...
+
     def start_turn(self, prompt: str) -> None: ...
 
     def finish_turn(self, outcome: str, error_type: str | None = None) -> None: ...
@@ -297,6 +301,7 @@ class AgentSession:
                     self._active_prompt.cancel()
             elif self._prompts and not self._command and not self._reviewing_patch:
                 self._prompts.popleft()
+                self._trace(lambda t: t.cancel_queued())
                 self._message("assistant", "Prompt cancelled.")
             else:
                 self._error("There is no active prompt.")
@@ -346,6 +351,7 @@ class AgentSession:
             return
 
         self._prompts.append(text)
+        self._trace(lambda t: t.queue_prompt())
         if self._task is None:
             self._task = asyncio.create_task(self._drain())
         else:
@@ -568,7 +574,9 @@ class AgentSession:
             self._pending_patch.close()
             self._pending_patch = None
         self._set_approval_state(False)
-        self._prompts.clear()
+        while self._prompts:
+            self._prompts.popleft()
+            self._trace(lambda t: t.cancel_queued())
         self._steering.clear()
         if self._task is not None:
             self._task.cancel()
@@ -687,10 +695,14 @@ class AgentSession:
             while self._prompts:
                 prompt = self._prompts.popleft()
                 history = list(self._history)
+                previous_turn = self._turn_id
                 self._active_prompt = asyncio.create_task(self._run_turn(prompt))
                 try:
                     await self._active_prompt
                 except asyncio.CancelledError:
+                    # A task cancelled before its first step never entered _run_turn.
+                    if self._turn_id == previous_turn:
+                        self._trace(lambda t: t.cancel_queued())
                     if self._closed or asyncio.current_task().cancelling():
                         raise
                     # Never send a half-finished tool exchange on the next turn.

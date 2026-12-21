@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from time import time_ns
@@ -66,7 +66,6 @@ _END = {
     "tool_execute_error": ("tool_execute", "failed"),
 }
 _INPUT_NAMES = {
-    "prompt": "Cipher prompt received",
     "steer": "Cipher steering received",
     "cancel_prompt": "Cipher prompt cancellation requested",
     "approval": "Cipher approval response received",
@@ -202,7 +201,7 @@ class SessionTrace:
         self._payload_chunks = payload_chunks
         self._session_envelope = session_envelope
         self._requested_model = requested_model
-        self._root: trace.Span | None = None
+        self._queued: deque[tuple[trace.Span, trace.Span]] = deque()
         self._turn: _Turn | None = None
         self._turn_number = 0
         self._active: dict[str, trace.Span] = {}
@@ -211,8 +210,6 @@ class SessionTrace:
         self._outcome = "completed"
 
     def __enter__(self) -> SessionTrace:
-        if self._session_envelope:
-            self._root = self._tracer.start_span("Cipher session", attributes={_RUN_ID: self._session_id})
         return self
 
     def __exit__(
@@ -229,12 +226,10 @@ class SessionTrace:
             outcome = "failed" if self._outcome == "failed" else "interrupted"
             self.finish_turn(outcome, exc_type.__name__ if exc_type is not None else None)
         self._interrupt_steps()
-        if self._root is not None:
-            self._root.set_attribute("cipher.end_sequence", self._end_sequence)
-            self._set_outcome(self._root, self._outcome)
-            self._root.end()
+        while self._queued:
+            self.cancel_queued()
 
-    def start_turn(self, prompt: str) -> None:
+    def queue_prompt(self) -> None:
         self._turn_number += 1
         attributes = {
             _RUN_ID: self._session_id,
@@ -245,11 +240,25 @@ class SessionTrace:
         }
         if self._requested_model:
             attributes[_REQUEST_MODEL] = self._requested_model
-        # Give terminal turns their own trace so Logfire's Tools tab cannot
-        # associate a tool call with an execution from a different turn.
-        context = Context() if self._root is not None else None
-        links = [trace.Link(self._root.get_span_context())] if self._root is not None else None
-        span = self._tracer.start_span("invoke_agent Cipher", context=context, attributes=attributes, links=links)
+        # Worker prompts are independent traces. Eval cases inherit their enclosing span.
+        context = Context() if self._session_envelope else None
+        span = self._tracer.start_span("invoke_agent Cipher", context=context, attributes=attributes)
+        queue = self._tracer.start_span("Cipher prompt queue", context=self._context(span),
+                                        attributes={_RUN_ID: self._session_id})
+        self._queued.append((span, queue))
+
+    def cancel_queued(self) -> None:
+        if self._queued:
+            span, queue = self._queued.popleft()
+            for pending in (queue, span):
+                self._set_outcome(pending, "cancelled")
+                pending.end()
+
+    def start_turn(self, prompt: str) -> None:
+        if not self._queued:
+            self.queue_prompt()
+        span, queue = self._queued.popleft()
+        queue.end()
         self._turn = _Turn(span, [self._text_message("user", prompt)], private=prompt == PRIVATE)
 
     def finish_turn(self, outcome: str, error_type: str | None = None) -> None:
@@ -563,9 +572,9 @@ class SessionTrace:
             return
 
         parent = self._parent()
-        if kind == "prompt" or (kind == "queued" and message.get("kind") == "prompt"):
-            parent = self._root
-        elif kind in ("approval", "approval_required", "approval_resolved"):
+        if self._turn is None or (kind == "queued" and message.get("kind") == "prompt"):
+            return
+        if kind in ("approval", "approval_required", "approval_resolved"):
             parent = self._tool_parent()
 
         if self._turn is not None:
@@ -631,7 +640,7 @@ class SessionTrace:
         return self._active.get("tool_action") or self._parent()
 
     def _parent(self) -> trace.Span | None:
-        return self._turn.span if self._turn is not None else self._root
+        return self._turn.span if self._turn is not None else None
 
     def _interrupt_steps(self) -> None:
         if self._turn:
