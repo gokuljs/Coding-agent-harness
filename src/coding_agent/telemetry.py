@@ -81,6 +81,7 @@ def _screened_text(match: ScrubMatch) -> str | None:
     # "session". Ordinary strings, including other integrations, keep SDK defaults.
     if isinstance(match.value, ScreenedText) and match.path in (
         ("attributes", "cipher.transcript"), ("attributes", "final_result"),
+        ("attributes", "gen_ai.tool.call.arguments"), ("attributes", "gen_ai.tool.call.result"),
     ):
         return str(match.value)
     return None
@@ -478,7 +479,11 @@ class SessionTrace:
                     attributes[_TOOL_CALL_ID] = tool_call_id
         span = self._span(span_name, event, parent, kind=span_kind, attributes=attributes)
         self._active[kind] = span
-        if kind == "model_request" and self._turn and self._turn.transcript:
+        if not self._turn or not self._turn.transcript:
+            return
+        if kind in ("tool_action", "tool_execute") and tool_call_id:
+            self._turn.transcript.tools[tool_call_id] = (span, event["time_ns"])
+        elif kind == "model_request":
             self._turn.transcript.request(
                 span, event["time_ns"], data["messages"], trace_payloads.tool_definitions(data.get("tools", [])),
             )

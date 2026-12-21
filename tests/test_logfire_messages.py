@@ -82,6 +82,11 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("Read the example", self.runs[1].to_json())
         self.assertEqual(messages(first, "output")[0]["parts"][0]["arguments"], {"path": "app.py"})
         self.assertIn("visible-file", messages(last, "input")[-1]["parts"][0]["result"])
+        read, = [s for s in self.spans if s.name == "execute_tool read"]
+        detail, = [s for s in self.spans if s.name == "Tool input and result"]
+        self.assertEqual(detail.parent.span_id, read.context.span_id)
+        self.assertEqual(json.loads(detail.attributes["gen_ai.tool.call.arguments"]), {"path": "app.py"})
+        self.assertIn("visible-file", detail.attributes["gen_ai.tool.call.result"])
         history = json.loads(self.runs[0].attributes["pydantic_ai.all_messages"])
         self.assertEqual([m["role"] for m in history], ["user", "assistant", "tool", "assistant"])
         self.assertEqual(history[0]["parts"][0]["content"], "Read the example")

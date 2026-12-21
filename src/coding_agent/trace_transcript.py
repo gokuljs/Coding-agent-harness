@@ -31,8 +31,8 @@ class Transcript:
     answer: str | None = None
     calls: list[dict] = field(default_factory=list)
     parents: list[tuple[trace.Span, int]] = field(default_factory=list)
+    tools: dict[str, tuple[trace.Span, int]] = field(default_factory=dict)
     _previous: list[dict] = field(default_factory=list)
-
     _ids: dict[str, str] = field(default_factory=dict)
 
     def tool_id(self, raw: str) -> str:
@@ -96,6 +96,29 @@ def _publish_messages(tracer: trace.Tracer, parent: trace.Span, key: str, messag
             span.end(end_time=timestamp)
 
 
+def _publish_tools(tracer: trace.Tracer, transcript: Transcript, messages: list[dict]) -> None:
+    # Resolve the argument/result pair from the already screened messages.
+    # A denied tool has an action span but no execution span.
+    arguments = {}
+    for message in messages:
+        for part in message["parts"]:
+            call_id = part.get("id")
+            if part["type"] == "tool_call":
+                arguments[call_id] = part.get("arguments", {})
+            if part["type"] != "tool_call_response" or call_id not in transcript.tools:
+                continue
+            parent, timestamp = transcript.tools[call_id]
+            detail = tracer.start_span("Tool input and result", context=trace.set_span_in_context(parent),
+                                       start_time=timestamp)
+            try:
+                detail.set_attribute("gen_ai.tool.call.id", call_id)
+                for key, value in (("arguments", arguments.get(call_id)), ("result", part.get("result"))):
+                    encoded = _bounded_json(value, "[See the complete agent transcript.]")
+                    detail.set_attribute(f"gen_ai.tool.call.{key}", ScreenedText(encoded))
+            finally:
+                detail.end(end_time=timestamp)
+
+
 def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trace.Span, Transcript]]) -> None:
     """Completed live steps are immutable. Attach screened detail to each original call."""
     try:
@@ -117,6 +140,8 @@ def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trac
                     detail.set_attribute("gen_ai.tool.definitions", _bounded_json(call["tools"], []))
             finally:
                 detail.end(end_time=timestamp)
+
+        _publish_tools(tracer, transcript, data["messages"])
 
         # Specialist spans may already have ended when the last credential is identified.
         timestamp = transcript.parents[0][1] if transcript.parents else None
