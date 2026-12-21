@@ -6,15 +6,21 @@ import json
 import re
 from typing import Any
 
-from .trace_payloads import _CREDENTIAL_KEY, _CREDENTIAL_NAME, _MASKED, _SECRET, _structured_text
+from .trace_payloads import _CREDENTIAL_NAME, _MASKED, _SECRET, _structured_text
 
 
 # Include values on the following line, quoted shell assignments, and CLI flags.
-_LABEL = rf"(?:{_CREDENTIAL_NAME}|(?:api|private|signing|hmac) key)"
-_FLAG = re.compile(rf"--{_CREDENTIAL_NAME}", re.IGNORECASE)
+_LABEL = (
+    rf"(?:{_CREDENTIAL_NAME}|(?:api|private|signing|hmac) key|"
+    r"(?:client|consumer|app|webhook)[._ -]?secret|(?:db|database|user|admin)password)"
+)
+_FIELD = re.compile(rf"(?:^|[._-]){_LABEL}(?:$|[._-])", re.IGNORECASE)
+_FLAG = re.compile(rf"--{_LABEL}", re.IGNORECASE)
 _ASSIGNMENT = re.compile(
-    rf"""(?P<label>(?<![a-z0-9]){_LABEL}["']?[ \t]*(?:[:=]|\bis\b)\s*|--{_CREDENTIAL_NAME}\s+)"""
-    r"""(?P<value>\[redacted\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|(?:Bearer |Basic )?[^\s"',;}\]&]+)""",
+    rf"""(?P<label>(?<![a-z0-9]){_LABEL}["']?[ \t]*(?:[:=]|\bis\b)\s*|--{_LABEL}\s+)"""
+    r"""(?P<value>\[redacted\]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|"""
+    # A failed command can return a line that ends inside a quoted value.
+    r"""["'][^\r\n]*|(?:Bearer |Basic )?[^\s"',;}\]&]+)""",
     re.IGNORECASE,
 )
 _PRIVATE_KEY = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)", re.S)
@@ -38,10 +44,14 @@ def screen_transcript(data: Any) -> Any:
         return _MASKED
 
     def assignment(match: re.Match[str]) -> str:
+        value = match["value"]
         if match.re is _COOKIE:
-            for pair in match["value"].split(";"):
+            for pair in value.split(";"):
                 hide(pair.partition("=")[2].strip())
-        return match["label"] + hide(match["value"].strip("\"'"))
+        elif match.re is _ASSIGNMENT and value.endswith((".", "!", "?", ")")):
+            # An earlier copy can omit the punctuation that ends this sentence.
+            hide(value.rstrip(".!?)"))
+        return match["label"] + hide(value.strip("\"'"))
 
     def screen(text: str) -> str:
         # Tool calls can encode their arguments in JSON inside a string.
@@ -58,7 +68,7 @@ def screen_transcript(data: Any) -> Any:
 
     def visit(value: Any, sensitive: bool = False) -> Any:
         if isinstance(value, dict):
-            return {screen(key): visit(item, sensitive or bool(_CREDENTIAL_KEY.search(key)))
+            return {screen(key): visit(item, sensitive or bool(_FIELD.search(key)))
                     for key, item in value.items()}
         if isinstance(value, list):
             result = []
@@ -86,7 +96,9 @@ def screen_transcript(data: Any) -> Any:
 
     def remove_echoes(value: Any) -> Any:
         if isinstance(value, dict):
-            return {remove_echoes(key): remove_echoes(item) for key, item in value.items()}
+            # Keys were screened for credentials above. Literal replacement here
+            # could rename fields like "calls" and invalidate the transcript.
+            return {key: remove_echoes(item) for key, item in value.items()}
         if isinstance(value, list):
             return [remove_echoes(item) for item in value]
         if isinstance(value, str):

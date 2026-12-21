@@ -52,6 +52,25 @@ class TranscriptScreen(unittest.TestCase):
         self.assertIn("OK", result["result"])
         self.assertEqual(result["arguments"]["argv"][-1], "--version")
 
+    def test_echoes_do_not_rename_transcript_fields(self):
+        data = {"calls": [{"content": "calls content"}], "answer": "password: calls\npassword: content"}
+        result = screen_transcript(data)
+        self.assertEqual(result["calls"][0]["content"], "[redacted] [redacted]")
+        self.assertNotIn("calls", result["answer"])
+        self.assertNotIn("content", result["answer"])
+        self.assertNotIn("key-canary", json.dumps(screen_transcript({"password=key-canary": "value"})))
+
+    def test_camel_case_unclosed_quotes_and_sentence_punctuation(self):
+        data = {
+            "prompt": "xyz-canary other-canary example-only abc-canary",
+            "arguments": {"clientSecret": "other-canary"},
+            "result": 'clientSecret=xyz-canary\nPASSWORD="example-only',
+            "answer": "Here is the password: abc-canary.",
+        }
+        result = json.dumps(screen_transcript(data))
+        self.assertNotIn("-canary", result)
+        self.assertNotIn("example-only", result)
+
     def test_keys_and_tokens_in_output_are_screened_before_chunking(self):
         data = {"result": "界" * 21840 + " sk-proj-first-canary-0000\n"
                           "-----BEGIN RSA PRIVATE KEY-----\nkey-canary\n-----END RSA PRIVATE KEY-----\n"
