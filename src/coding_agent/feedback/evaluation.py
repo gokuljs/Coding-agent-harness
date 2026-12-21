@@ -121,7 +121,6 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
     from ..context.limits import ModelLimits
     from ..context.project import ProjectContext
     from ..telemetry import SessionTrace
-    from ..trace_payloads import payload_chunks
 
     class MeteredModel(_Model):
         async def request(self, messages, tools):
@@ -147,7 +146,7 @@ async def _private_telemetry(root: Path) -> dict[str, bool]:
     provider = TracerProvider()
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     try:
-        with SessionTrace("fixture", tracer=provider.get_tracer("cipher"), payload_chunks=payload_chunks) as trace:
+        with SessionTrace("fixture", tracer=provider.get_tracer("cipher")) as trace:
             session = AgentSession(
                 MeteredModel("broken-test", None), _FixtureTools(root), events.put_nowait,
                 feedback=FeedbackEngine(root, providers=[fixture]), telemetry=trace,

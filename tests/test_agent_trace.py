@@ -7,7 +7,6 @@ from opentelemetry.trace import StatusCode
 
 from coding_agent.context.privacy import PRIVATE
 from coding_agent.telemetry import SessionTrace
-from coding_agent.trace_payloads import payload_chunks
 
 
 class AgentTraceTests(unittest.TestCase):
@@ -17,7 +16,7 @@ class AgentTraceTests(unittest.TestCase):
         self.exporter = InMemorySpanExporter()
         provider.add_span_processor(SimpleSpanProcessor(self.exporter))
         self.trace = self.enterContext(SessionTrace(
-            "session", tracer=provider.get_tracer("test"), payload_chunks=payload_chunks,
+            "session", tracer=provider.get_tracer("test"),
         ))
         self.trace.start_turn(PRIVATE)
 

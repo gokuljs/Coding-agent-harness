@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import sys
 from collections import Counter, deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from time import time_ns
 from typing import TYPE_CHECKING, Any
@@ -20,11 +20,10 @@ from coding_agent.roles import BUILTINS
 if TYPE_CHECKING:
     from types import TracebackType
 
-    from logfire import Logfire, ScrubMatch
+    from logfire import Logfire
 
 
 _RUN_ID = "cipher.run_id"
-_PAYLOAD_TEXT = "cipher.payload.text"
 _CONVERSATION_ID = "gen_ai.conversation.id"
 _REQUEST_MODEL = "gen_ai.request.model"
 _INPUT_MESSAGES = "gen_ai.input.messages"
@@ -94,20 +93,7 @@ def configure_logfire(settings: Mapping[str, str]) -> Logfire | None:
         service_name="cipher",
         console=False,
         sampling=logfire.SamplingOptions(head=1.0),
-        scrubbing=logfire.ScrubbingOptions(callback=_preserve_payload),
     )
-
-
-class _MaskedPayloadText(str):
-    """Mark payload text as already scrubbed without changing its value."""
-
-
-def _preserve_payload(match: ScrubMatch) -> str | None:
-    # Cipher masks credentials in payloads before splitting them. The SDK's word-based
-    # scrubbing would otherwise drop text that merely mentions sessions or passwords.
-    if match.path[:2] == ("attributes", _PAYLOAD_TEXT) and isinstance(match.value, str):
-        return _MaskedPayloadText(match.value)
-    return None
 
 
 def _metrics(
@@ -189,7 +175,6 @@ class SessionTrace:
         self,
         session_id: str,
         *,
-        payload_chunks: Callable[[dict[str, Any]], Sequence[str]] | None = None,
         session_envelope: bool = True,
         requested_model: str | None = None,
         tracer: trace.Tracer | None = None,
@@ -198,7 +183,6 @@ class SessionTrace:
         self.share_messages = share_messages
         self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
         self._session_id = session_id
-        self._payload_chunks = payload_chunks
         self._session_envelope = session_envelope
         self._requested_model = requested_model
         self._queued: deque[tuple[trace.Span, trace.Span]] = deque()
@@ -400,7 +384,6 @@ class SessionTrace:
                 span.set_attribute("cipher.outcome", decision)
             if tool_call_id:
                 span.set_attribute("cipher.tool.call_id", tool_call_id)
-            self._record_payload(span, event)
             span.end(end_time=event["time_ns"])
         elif kind == "session_close":
             self._outcome = self._outcome_from(data, self._outcome)
@@ -499,7 +482,6 @@ class SessionTrace:
 
         span = self._span(span_name, event, parent, kind=span_kind, attributes=attributes)
         self._active[kind] = span
-        self._record_payload(span, event)
 
     def _end_step(self, event: dict[str, Any], tool_call_id: str | None) -> None:
         kind = event["kind"]
@@ -542,7 +524,6 @@ class SessionTrace:
                         }],
                     })
 
-        self._record_payload(span, event)
         span.set_attribute("cipher.end_sequence", event["sequence"])
         outcome = self._outcome_from(data, default)
         if data.get("type") == "CancelledError":
@@ -593,26 +574,7 @@ class SessionTrace:
             task_id = message["task_id"]
             if self._turn and isinstance(task_id, str) and task_id in self._turn.agent_numbers:
                 span.set_attribute("cipher.agent.index", self._turn.agent_numbers[task_id])
-        elif kind != "cancel_prompt":
-            self._record_payload(span, event)
         span.end(end_time=event["time_ns"])
-
-    def _record_payload(self, parent: trace.Span, event: dict[str, Any]) -> None:
-        if self._payload_chunks is None:
-            return
-        try:
-            chunks = self._payload_chunks(event)
-        except (TypeError, ValueError, RecursionError):
-            parent.set_attribute("cipher.payload.unavailable", True)
-            return
-        for part, chunk in enumerate(chunks, start=1):
-            span = self._span("Cipher payload", event, parent)
-            span.set_attributes({
-                "cipher.payload.part": part,
-                "cipher.payload.parts": len(chunks),
-                _PAYLOAD_TEXT: chunk,
-            })
-            span.end(end_time=event["time_ns"])
 
     def _span(
         self,

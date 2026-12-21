@@ -17,7 +17,6 @@ from coding_agent.context.project import ProjectContext
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.evaluation import _FixtureTools, _Model, _StatusCheck
 from coding_agent.telemetry import SessionTrace
-from coding_agent.trace_payloads import payload_chunks
 
 
 def messages(span, direction):
@@ -34,7 +33,7 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.exporter = InMemorySpanExporter()
         provider.add_span_processor(SimpleSpanProcessor(self.exporter))
         self.trace = self.enterContext(SessionTrace(
-            "test", tracer=provider.get_tracer("test"), payload_chunks=payload_chunks, share_messages=True,
+            "test", tracer=provider.get_tracer("test"), share_messages=True,
         ))
         self.steps = []
 
@@ -82,8 +81,7 @@ class LogfireMessages(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(history[-1]["parts"][0]["content"], "Found it.")
         self.assertEqual(self.runs[0].attributes["final_result"], "Found it.")
         self.assertNotIn("-canary", "".join(s.to_json() for s in self.spans))
-        for span in self.spans:
-            self.assertNotIn("Read the example", span.attributes.get("cipher.payload.text", ""))
+        self.assertFalse(any(span.name == "Cipher payload" for span in self.spans))
 
     async def test_exhausted_repairs_keep_the_prompt_and_hide_verification_details(self):
         file = self.root / "app.py"
