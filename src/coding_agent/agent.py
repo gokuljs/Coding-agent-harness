@@ -175,8 +175,7 @@ class AgentSession:
             def report_check(run: Run, result: CheckResult) -> None:
                 if report:
                     report(run, result)
-                if result.status != "running":
-                    self._trace(lambda t: t.observe("check_result", self._check_metrics(feedback, run, result)))
+                self._trace(lambda t: t.observe("check_result", self._check_metrics(feedback, run, result)))
 
             feedback.on_result = report_check
         self._approval_timeout = approval_timeout
@@ -1076,11 +1075,13 @@ class AgentSession:
         # Check identifiers include paths. Export only the category and counts.
         name = run.check.name.removeprefix("baseline:").partition(":")[0]
         metrics = {
+            # A retry can use an equal Run at the same revision. Match callbacks by identity.
+            "run_key": id(run),
             "name": name if name in {"lint", "tests", "build", "review", "lsp"} else "other",
             "baseline": run.check.name.startswith("baseline:"), "status": result.status,
             "revision": run.revision, "duration_ms": result.duration_ms, "repairs": engine.repair_attempts,
         }
-        if run.check in engine.state.results:
+        if result.status != "running" and run.check in engine.state.results:
             diff = engine.comparison(run.check)
             metrics.update(new=len(diff.new), existing=len(diff.existing),
                            resolved=len(diff.resolved), unknown=len(diff.unknown))

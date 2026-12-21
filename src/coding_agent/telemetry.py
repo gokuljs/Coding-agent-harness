@@ -164,6 +164,7 @@ class SessionTrace:
         self._turn: _Turn | None = None
         self._turn_number = 0
         self._active: dict[str, trace.Span] = {}
+        self._checks: dict[int, trace.Span] = {}
         self._end_sequence = 0
         self._outcome = "completed"
 
@@ -290,18 +291,8 @@ class SessionTrace:
             if status in ("blocked", "unverified"):
                 span.set_status(trace.StatusCode.ERROR)
             span.end(end_time=event["time_ns"])
-        elif kind == "check_result":
-            # The scheduler reports completed checks, including time spent
-            # waiting for approval. Backdate the span to the measured start.
-            start = event["time_ns"] - data["duration_ms"] * 1_000_000
-            span = self._span("Cipher verification check", {**event, "time_ns": start}, self._parent())
-            span.set_attributes({f"cipher.check.{key}": value for key, value in data.items()})
-            if data["status"] == "failed":
-                span.set_status(trace.StatusCode.ERROR)
-            span.end(end_time=event["time_ns"])
-            if self._turn and not data["baseline"]:
-                self._turn.checks[f"{data['name']} {data['status']}"] += 1
-                self._turn.repairs = data["repairs"]
+        elif kind == "check_result" and self._turn:
+            self._record_check(self._turn, event)
         elif self._turn and kind in ("verification", "verification_stop"):
             self._turn.verification = "blocked" if kind == "verification_stop" else data["action"]
         elif kind == "approval_decision":
@@ -316,6 +307,30 @@ class SessionTrace:
             self._outcome = self._outcome_from(data, self._outcome)
         elif kind in ("input", "output"):
             self._record_protocol_event(event)
+
+    def _record_check(self, turn: _Turn, event: dict[str, Any]) -> None:
+        data = event["data"]
+        key = data["run_key"]
+        status = data["status"]
+        attributes = {f"cipher.check.{k}": v for k, v in data.items() if k != "run_key"}
+        span = self._checks.pop(key, None)
+        if status == "running":
+            # Stale checks can lose their final callback before a run ID is reused.
+            if span is not None:
+                self._interrupt_check(span)
+            self._checks[key] = self._span("Cipher verification check", event, turn.span, attributes=attributes)
+            return
+
+        if span is None:
+            # The scheduler can deny a check without starting its provider.
+            start = event["time_ns"] - data["duration_ms"] * 1_000_000
+            span = self._span("Cipher verification check", {**event, "time_ns": start}, turn.span)
+        span.set_attributes(attributes)
+        self._set_outcome(span, status)
+        span.end(end_time=event["time_ns"])
+        if not data["baseline"]:
+            turn.checks[f"{data['name']} {status}"] += 1
+            turn.repairs = data["repairs"]
 
     def _record_agent(self, turn: _Turn, event: dict[str, Any]) -> None:
         data = event["data"]
@@ -504,7 +519,15 @@ class SessionTrace:
     def _parent(self) -> trace.Span | None:
         return self._turn.span if self._turn is not None else None
 
+    def _interrupt_check(self, span: trace.Span) -> None:
+        span.set_attribute("cipher.check.status", "interrupted")
+        self._set_outcome(span, "interrupted")
+        span.end()
+
     def _interrupt_steps(self) -> None:
+        for span in self._checks.values():
+            self._interrupt_check(span)
+        self._checks.clear()
         if self._turn:
             for agent in reversed(self._turn.agents.values()):
                 if agent.interval:
