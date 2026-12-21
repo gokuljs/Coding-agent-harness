@@ -13,13 +13,13 @@ from opentelemetry import trace
 from opentelemetry.context import Context
 
 from coding_agent import trace_payloads
-from coding_agent.trace_transcript import Transcript, publish, text_message
 from coding_agent.roles import BUILTINS
+from coding_agent.trace_transcript import ScreenedText, Transcript, publish, text_message
 
 if TYPE_CHECKING:
     from types import TracebackType
 
-    from logfire import Logfire
+    from logfire import Logfire, ScrubMatch
 
 
 _RUN_ID = "cipher.run_id"
@@ -76,6 +76,16 @@ _OUTPUT_NAMES = {
 }
 
 
+def _screened_text(match: ScrubMatch) -> str | None:
+    # Logfire otherwise drops whole answers and JSON chunks for words like
+    # "session". Ordinary strings, including other integrations, keep SDK defaults.
+    if isinstance(match.value, ScreenedText) and match.path in (
+        ("attributes", "cipher.transcript"), ("attributes", "final_result"),
+    ):
+        return str(match.value)
+    return None
+
+
 def configure_logfire(settings: Mapping[str, str]) -> Logfire | None:
     """Configure the shared tracer when the user supplies a Logfire write token."""
     token = settings.get("LOGFIRE_TOKEN", "").strip()
@@ -90,6 +100,7 @@ def configure_logfire(settings: Mapping[str, str]) -> Logfire | None:
         service_name="cipher",
         console=False,
         sampling=logfire.SamplingOptions(head=1.0),
+        scrubbing=logfire.ScrubbingOptions(callback=_screened_text),
     )
 
 

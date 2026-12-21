@@ -13,6 +13,10 @@ from .trace_payloads import _MESSAGE_PROJECTION, _bounded_json, native_messages,
 from .trace_screen import screen_transcript
 
 
+class ScreenedText(str):
+    """Mark text that has passed whole-turn screening, including before splitting."""
+
+
 def text_message(role: str, text: str) -> dict:
     return {"role": role, "parts": [{"type": "text", "content": text}]}
 
@@ -69,7 +73,7 @@ def _publish_messages(tracer: trace.Tracer, parent: trace.Span, key: str, messag
                                  start_time=timestamp)
         try:
             span.set_attributes({"cipher.field": key, "cipher.part": index, "cipher.parts": len(parts),
-                                 "cipher.transcript": part})
+                                 "cipher.transcript": ScreenedText(part)})
         finally:
             span.end(end_time=timestamp)
 
@@ -113,7 +117,7 @@ def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trac
                 answer = text_message("assistant", data["answer"])
                 output = native_messages([answer])
                 target.set_attribute("gen_ai.output.messages", output)
-                target.set_attribute("final_result", json.loads(output)[0]["parts"][0]["content"])
+                target.set_attribute("final_result", ScreenedText(json.loads(output)[0]["parts"][0]["content"]))
                 if history[-1]["role"] != "assistant" or history[-1]["parts"] != answer["parts"]:
                     history.append(answer)
             _publish_messages(tracer, target, "pydantic_ai.all_messages", history, timestamp)
