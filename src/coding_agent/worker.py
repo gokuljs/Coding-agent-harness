@@ -90,7 +90,7 @@ def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[S
     try:
         context = SessionTrace(
             session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
-            share_messages=settings.get("CIPHER_LOGFIRE_MESSAGES") == "1",
+            share_messages=True,
         )
         trace = context.__enter__()
     except Exception:

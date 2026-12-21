@@ -163,6 +163,7 @@ def _case_trace(requested_model: str | None) -> Iterator[SessionTrace | None]:
         trace = stack.enter_context(SessionTrace(
             uuid4().hex,
             session_envelope=False,
+            share_messages=True,
             requested_model=requested_model,
         ))
     except Exception:
