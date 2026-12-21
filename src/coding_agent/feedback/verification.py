@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from ..memory.extraction import redact
 from .engine import FeedbackEngine
 from .state import Check
 
@@ -28,13 +29,18 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
     if not required and not limits:
         return Verdict("pass")
     existing = []
+    reasons = set()
     for check in sorted(required, key=lambda c: c.name):
         result = engine.state.results.get(check)
         if result is None:
             problems.append(f"{check.name} missing")
             continue
         if result.status in {"denied", "unavailable", "cancelled", "skipped"}:
-            limits.append(f"{check.name} {result.status}")
+            detail = f"{check.name} {result.status}"
+            if result.status == "unavailable" and result.summary and result.summary not in reasons:
+                reasons.add(result.summary)
+                detail += " · " + " ".join(redact(result.summary).split())[:160]
+            limits.append(detail)
             continue
         diff = engine.comparison(check)
         existing.extend(f"{check.name} {finding.path} {finding.symbol or finding.code}".strip()

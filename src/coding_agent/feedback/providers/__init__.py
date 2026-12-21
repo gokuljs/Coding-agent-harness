@@ -13,7 +13,7 @@ from typing import Protocol
 from ...microvm_workspace import exportable, open_parent, path_parts, read_entry
 from ..configuration import Settings, load_settings
 from ..discovery import Package, discover
-from ..permissions import project_inputs
+from ..permissions import project_inputs, python_module
 from ..state import Check, CheckResult, Finding, Run
 from . import build, lint, testing
 from .lsp import LanguageServerError, LanguageServers, SymbolQuery
@@ -254,11 +254,20 @@ class ProviderSet:
             return CheckResult("unknown", summary="No safe test selection. Configure the test command.")
         if kind == "lint" and lint.writes_files(argv):
             return CheckResult("denied", summary="Run fixes through the ordinary edit approval flow.")
-        if not await self.authorize(argv, package.root, self._definitions(package)):
-            return CheckResult("denied")
-        output = await self.execute(argv, package.root)
+        try:
+            if not await self.authorize(argv, package.root, self._definitions(package)):
+                return CheckResult("denied")
+            output = await self.execute(argv, package.root)
+        except FileNotFoundError:
+            return CheckResult("unavailable", summary=f"{Path(argv[0]).name} is unavailable in the sandbox.")
         if output.timed_out or output.exit_code is None:
             return CheckResult("unknown", summary="Command did not complete.")
+        # A missing runner exits before collecting tests. An ImportError raised
+        # by a test, on the other hand, must still be reported as a failure.
+        if output.exit_code == 1 and not output.stdout and (module := python_module(argv)):
+            error = output.stderr.strip()
+            if "\n" not in error and error.endswith(f": No module named {module}"):
+                return CheckResult("unavailable", summary=f"Python module {module} is unavailable in the sandbox.")
         if kind == "tests":
             return testing.report(package.language, output, package.root.relative_to(self.root))
         if kind == "lint":

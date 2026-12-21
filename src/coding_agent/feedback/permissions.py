@@ -40,14 +40,14 @@ def _script_words(manifest: Path) -> Iterable[str]:
                     yield f"node_modules/.bin/{token}"
 
 
-def _python_module_inputs(cwd: Path, argv: Sequence[str]) -> Iterable[Path]:
-    """Track local -m entry points without importing the package or running Python."""
+def python_module(argv: Sequence[str]) -> str | None:
+    """Identify the module launched by Python, without importing it."""
     if not argv or not re.fullmatch(r"(?:pythonw?|pypy)[0-9.]*[dt]*", Path(argv[0]).name):
-        return
+        return None
     options = iter(argv[1:])
     for option in options:
         if not option.startswith("-") or option in ("-", "--") or option.startswith("-c"):
-            return
+            return None
         if option in ("-W", "-X", "--check-hash-based-pycs"):
             next(options, None)
             continue
@@ -59,18 +59,25 @@ def _python_module_inputs(cwd: Path, argv: Sequence[str]) -> Iterable[Path]:
         # Bound the number of candidate paths derived from a single argument.
         if len(parts) > 128 or "/" in module or "\\" in module or not all(parts):
             raise ValueError("Expected a dotted Python module name.")
-        # Include absent candidates so a new module shadowing an installed
-        # checker also invalidates an in-flight run and its approval.
-        path = cwd
-        suffixes = all_suffixes()
-        for part in parts:
-            path /= part
-            for suffix in suffixes:
-                yield path.with_suffix(suffix)
-                yield path / ("__init__" + suffix)
-        for suffix in suffixes:
-            yield path / ("__main__" + suffix)
+        return module
+    return None
+
+
+def _python_module_inputs(cwd: Path, argv: Sequence[str]) -> Iterable[Path]:
+    # Include absent candidates so a new module shadowing an installed
+    # checker also invalidates an in-flight run and its approval.
+    module = python_module(argv)
+    if not module:
         return
+    path = cwd
+    suffixes = all_suffixes()
+    for part in module.split("."):
+        path /= part
+        for suffix in suffixes:
+            yield path.with_suffix(suffix)
+            yield path / ("__init__" + suffix)
+    for suffix in suffixes:
+        yield path / ("__main__" + suffix)
 
 
 def project_inputs(root: Path, cwd: Path, argv: Sequence[str], definitions: Iterable[Path]) -> set[Path]:
@@ -166,7 +173,6 @@ class VerificationCommand:
         cwd = (root / cwd).resolve(strict=True)
         if not cwd.is_relative_to(root) or not cwd.is_dir() or not argv:
             raise ValueError("Select a verification command inside this workspace.")
-        search = search_path or os.pathsep.join(path for path in os.get_exec_path() if os.path.isabs(path))
 
         def logical(path: Path) -> Path:
             # Map names only. All definition and executable reads below still
@@ -183,6 +189,11 @@ class VerificationCommand:
         if "/" in argv[0]:
             executable = cwd / argv[0]
         else:
+            # The guest supplies its own PATH and ships without the native launcher.
+            search = search_path
+            if search is None:
+                from ..native_sandbox import sandbox_path
+                search = sandbox_path()
             found = shutil.which(argv[0], path=search)
             if not found:
                 raise FileNotFoundError("Verification executable unavailable.")

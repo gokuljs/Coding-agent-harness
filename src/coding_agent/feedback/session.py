@@ -84,6 +84,8 @@ class VerificationSession:
                 str(self.remote.root), tuple(argv), str(self.manager.root / directory), "microvm",
                 f"{self.remote.image}@{self.remote.version}", digest,
             )
+        if self.manager:
+            argv = self.manager.resolve(argv)
         packages = self.dependencies.installed_paths() if self.dependencies else {}
         return await asyncio.to_thread(VerificationCommand.local, self.root, argv, cwd, definitions,
                                        packages=packages, workspace=self.workspace)
@@ -100,6 +102,8 @@ class VerificationSession:
                 await _blocking(self.manager.sandbox.verify)
             self.provider.effective_root = self.manager.root
             self.isolated = True
+            packages = self.dependencies.installed_paths() if self.dependencies else {}
+            await _blocking(self.manager.locate, argv[0], cwd, packages)
         approved = None
 
         async def resolve():
@@ -165,6 +169,16 @@ class VerificationSession:
             timed_out = True
         finally:
             await self.stop(key)
+        # The OS launcher itself can start even when the checker cannot,
+        # for example if a copied script's interpreter is outside the sandbox.
+        if not self.remote and child.returncode and not timed_out and not stdout:
+            executable = self.manager.resolve(argv)[0]
+            message = stderr.decode("utf-8", "replace").strip()
+            if "\n" not in message and message.startswith((
+                f"sandbox-exec: execvp() of '{executable}' failed:",
+                f"bwrap: execvp {executable}:",
+            )):
+                raise FileNotFoundError("Verification executable unavailable.")
         return _ProcessOutput(
             stdout.decode("utf-8", "replace"), child.returncode, truncated, timed_out,
             stderr.decode("utf-8", "replace"), (monotonic_ns() - started) // 1_000_000,
