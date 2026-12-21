@@ -43,7 +43,7 @@ def private_event(kind: str, data: dict[str, Any]) -> dict[str, Any]:
     elif kind in ("input", "output"):
         key = "message" if kind == "input" else "event"
         event = dict(data[key])
-        # A delegated task ID is free text supplied by the model.
+        # Task IDs can contain private project role names.
         for field in ("details", "message", "text", "task_id"):
             if event.get(field):
                 event[field] = PRIVATE

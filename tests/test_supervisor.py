@@ -40,7 +40,7 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         self.addAsyncCleanup(self.session.close)
 
     async def request(self, messages, tools):
-        prompt = next(p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart))
+        prompt = next(p.content for m in reversed(messages) for p in m.parts if isinstance(p, UserPromptPart))
         key = prompt.partition("\n")[0]
         self.requests.setdefault(key, []).append((messages, {t.name for t in tools}))
         step = self.steps[key].pop(0)
@@ -62,6 +62,66 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
     def results(self, key="main"):
         return self.requests[key][-1][0][-1].parts[0].content
 
+    async def test_delegate_assigns_ids_across_batches_and_restarts_numbering_per_prompt(self):
+        from coding_agent.supervisor import _DELEGATE
+
+        schema = _DELEGATE.parameters_json_schema["$defs"]["_Task"]
+        self.assertNotIn("id", schema["properties"])
+        self.assertEqual(schema["properties"]["depends_on"]["items"]["type"], "integer")
+        review = tool("delegate", tasks=[dict(role="reviewer", assignment="inspect")])
+        self.steps = {"main": [review, review, answer("done")], "inspect": [answer("one"), answer("two")]}
+        self.assertEqual(await self.run_prompt(), ["done"])
+        ids = [e["id"] for e in self.events if e["type"] == "agent" and e["status"] == "completed"]
+        self.assertEqual(ids, ["reviewer-1", "reviewer-2"])
+        self.assertEqual(json.loads(self.results())[0]["id"], "reviewer-2")
+        self.events.clear()
+        self.steps = {"another": [review, answer("done")], "inspect": [answer("again")]}
+        await self.run_prompt("another")
+        self.assertEqual(json.loads(self.results("another"))[0]["id"], "reviewer-1")
+
+    async def test_reused_legacy_ids_never_identify_a_different_batch(self):
+        self.steps = {
+            "main": [tool("delegate", tasks=[dict(id="review", role="reviewer", assignment="first")]),
+                     tool("delegate", tasks=[dict(id="review", role="reviewer", assignment="second"),
+                                             dict(role="explorer", assignment="read", depends_on=["review"])]),
+                     answer("done")],
+            "first": [answer("old result")], "second": [answer("fresh result")], "read": [answer("ok")],
+        }
+        self.assertEqual(await self.run_prompt(), ["done"])
+        self.assertEqual([r["id"] for r in json.loads(self.results())], ["reviewer-2", "explorer-1"])
+        evidence = repr(self.requests["read"])
+        self.assertIn("fresh result", evidence)
+        self.assertNotIn("old result", evidence)
+
+    async def test_parallel_parents_share_one_sequence_for_nested_assignments(self):
+        both = asyncio.Barrier(2)
+        async def delegate_child():
+            await asyncio.wait_for(both.wait(), 2)
+            return tool("delegate", tasks=[dict(role="explorer", assignment="look")])
+
+        self.steps = {
+            "main": [tool("delegate", tasks=[dict(role="planner", assignment="a"),
+                                             dict(role="planner", assignment="b")]), answer("done")],
+            "a": [delegate_child, answer("first")], "b": [delegate_child, answer("second")],
+            "look": [answer("left"), answer("right")],
+        }
+        await self.run_prompt()
+        children = [e for e in self.events if e["type"] == "agent" and e["status"] == "completed" and e["parent_id"]]
+        self.assertCountEqual([e["id"] for e in children], ["explorer-1", "explorer-2"])
+        self.assertCountEqual([e["parent_id"] for e in children], ["planner-1", "planner-2"])
+
+    async def test_invalid_dependencies_never_start_a_partial_batch(self):
+        self.steps = {"main": [
+            tool("delegate", tasks=[dict(role="explorer", assignment="one"),
+                                    dict(role="reviewer", assignment="two", depends_on=[ref])])
+            for ref in (-1, 2, True, "unrelated", 1)
+        ] + [answer("stopped")]}
+        await self.run_prompt()
+        self.assertNotIn("one", self.requests)
+        self.assertFalse(any(e["type"] == "agent" for e in self.events))
+        for messages, _ in self.requests["main"][1:]:
+            self.assertEqual(messages[-1].parts[0].outcome, "failed")
+
     async def test_parallel_writers_visible_to_dependents_and_one_final_answer(self):
         both = asyncio.Event()
         started = set()
@@ -75,8 +135,9 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
             return step
 
         self.steps = {
-            "main": [tool("delegate", tasks=[assign("a"), assign("b"),
-                       assign("check", "explorer", depends_on=["a", "b"])]), answer("combined")],
+            "main": [tool("delegate", tasks=[dict(role="implementer", assignment="a"),
+                       dict(role="implementer", assignment="b"),
+                       dict(role="explorer", assignment="check", depends_on=[0, 1])]), answer("combined")],
             "a": [write("one.md"), answer("first")], "b": [write("two.md"), answer("second")],
             "check": [tool("read", path="one.md"), answer("checked")],
         }
@@ -232,7 +293,7 @@ class SupervisorTests(unittest.IsolatedAsyncioTestCase):
         }
         job = asyncio.create_task(self.run_prompt())
         await asyncio.wait_for(started.wait(), 4)
-        await self.session.handle({"type": "steer", "task_id": "first", "text": "new direction"})
+        await self.session.handle({"type": "steer", "task_id": "explorer-1", "text": "new direction"})
         self.assertEqual(await job, ["done"])
         self.assertIn("new direction", repr(self.requests["first"][-1]))
         self.assertEqual(len(self.requests["other"]), 1)

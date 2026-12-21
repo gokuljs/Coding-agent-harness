@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from dataclasses import replace
 from graphlib import TopologicalSorter
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic.json_schema import SkipJsonSchema
 from pydantic_ai.tools import ToolDefinition
 
 from .agent_workspace import LocalBranch, LocalResult
@@ -26,7 +28,7 @@ from .research import FETCH_SOURCE, fetch_source
 from .roles import BUILTINS, load_roles
 from .scheduler import Assignment, Scheduler, TaskResult
 from .spending import Spending
-from .tools import PreparedTool, WorkspaceTools
+from .tools import PreparedTool, ToolArgumentError, WorkspaceTools
 
 if TYPE_CHECKING:
     from .agent import AgentSession
@@ -34,10 +36,11 @@ if TYPE_CHECKING:
 
 class _Task(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    id: str
     role: str
     assignment: str
-    depends_on: list[str] = []
+    # Accept older calls with batch-local labels without asking the model for IDs.
+    id: SkipJsonSchema[str | None] = None
+    depends_on: list[int | SkipJsonSchema[str]] = []
     findings: list[str] = []
 
 
@@ -45,11 +48,28 @@ class _Batch(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     tasks: list[_Task]
 
+    def dependencies(self) -> list[tuple[int, ...]]:
+        labels = {}
+        for index, task in enumerate(self.tasks):
+            if task.id is not None:
+                labels[task.id] = index if task.id not in labels else None
+        resolved = []
+        for task in self.tasks:
+            indices = []
+            for ref in task.depends_on:
+                index = ref if isinstance(ref, int) else labels.get(ref)
+                if index is None or not 0 <= index < len(self.tasks):
+                    raise ToolArgumentError("Use zero-based task positions from this batch in depends_on.")
+                indices.append(index)
+            resolved.append(tuple(dict.fromkeys(indices)))
+        return resolved
+
 
 _DELEGATE = ToolDefinition(
     name="delegate", strict=False,
-    description="Assign one batch of specialists. Use unique short IDs and put independent work together. "
-                "Use depends_on for prerequisites in the same batch. Share selected findings. "
+    description="Assign one batch of specialists. Cipher generates task IDs. Put independent work together. "
+                "Use zero-based positions in this batch for depends_on, e.g. [0] to wait for the first task. "
+                "Share selected findings. "
                 "Wait for all outcomes before deciding how to proceed.",
     parameters_json_schema=_Batch.model_json_schema(),
 )
@@ -107,6 +127,7 @@ class Supervisor:
         self.spending.begin_prompt()
         self.solo = bool(_SOLO.search(prompt))
         self.scheduler = Scheduler(self.roles, self._run, self._event)
+        self._counts: Counter[str] = Counter()
         self.sessions = {None: self.root}
         self.models = {None: self.model}
         self.guests = {}
@@ -191,6 +212,27 @@ class Supervisor:
         return any(self.roles[task.role].writer for task in _Batch.model_validate(args).tasks
                    if task.role in self.roles)
 
+    def _assignments(self, args: dict) -> list[Assignment]:
+        try:
+            batch = _Batch.model_validate(args)
+        except ValidationError:
+            raise ToolArgumentError(
+                "Each delegate task needs a role and assignment. Use integer positions in depends_on "
+                "and strings in findings."
+            ) from None
+        dependencies = batch.dependencies()
+        # Allocate the whole batch before yielding to any sibling or nested call.
+        # Count by prefix so long custom role names cannot collide after shortening.
+        ids = []
+        for task in batch.tasks:
+            prefix = task.role[:48]
+            self._counts[prefix] += 1
+            ids.append(f"{prefix}-{self._counts[prefix]}")
+        return [
+            Assignment(key, task.role, task.assignment, tuple(ids[i] for i in refs), tuple(task.findings))
+            for key, task, refs in zip(ids, batch.tasks, dependencies, strict=True)
+        ]
+
     def prepare(self, session, name: str, args: dict):
         task = session._assignment
         if task:
@@ -210,8 +252,7 @@ class Supervisor:
             return None
         if self.solo:
             raise PermissionError("The user asked to work alone.")
-        tasks = [Assignment(item.id, item.role, item.assignment, tuple(item.depends_on), tuple(item.findings))
-                 for item in _Batch.model_validate(args).tasks]
+        tasks = self._assignments(args)
         if any(t.role == "integration-agent" for t in tasks) and (len(tasks) != 1 or self.proposal):
             raise ValueError("Review one conflict resolution at a time.")
         return PreparedTool(None, lambda: self._batch(session, tasks))

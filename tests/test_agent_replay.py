@@ -18,7 +18,7 @@ from coding_agent.tools import WorkspaceTools
 
 
 _TASK = "private-client-42"
-_STEER = {"type": "steer", "task_id": _TASK, "text": "private correction"}
+_STEER = {"type": "steer", "task_id": "implementer-1", "text": "private correction"}
 
 
 def delegate():

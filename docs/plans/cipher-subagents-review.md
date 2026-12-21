@@ -62,7 +62,9 @@ Check [roles](../../tests/test_roles.py) and [research policy](../../tests/test_
 
 ### Task 3: Schedule and combine assignments
 
-The supervisor sends independent assignments together using `delegate`. Each assignment has an ID, role, instructions and optional `depends_on` and `findings` arrays. The scheduler validates the whole batch, including cycles and permitted child roles. It allows three levels below the root and eight active specialists across the tree. Waiting parents release their slots and queue to resume.
+The supervisor sends independent assignments together using `delegate`. Supply a role and assignment for each task. Cipher generates IDs such as `reviewer-1` and `reviewer-2` across all batches and nested calls in the prompt. Use the ID shown in `/agents` to steer a running task. Retries and steering keep the task's ID. Numbering starts over with each prompt.
+
+The optional `depends_on` array uses zero-based positions in the same batch. For example, a third task with `depends_on: [0, 1]` waits for the first two tasks. Use `findings` to share selected evidence. The scheduler validates the whole batch, including cycles and permitted child roles. It allows three levels below the root and eight active specialists across the tree. Waiting parents release their slots and queue to resume.
 
 Failed prerequisites block dependents. Other work continues to the batch boundary. The parent receives one result per task with status, files, checks and unresolved issues. Disjoint text edits can merge. Conflicts require a supervisor decision. Only then can the Integration Agent propose a resolution. Its diff needs supervisor review before merging.
 

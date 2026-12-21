@@ -144,7 +144,7 @@ class _Model:
             reply = [TextPart("DONE " + ", ".join(paths))]
         elif len(paths) > 1 and any(t.name == "delegate" for t in allowed):
             reply = [ToolCallPart("delegate", {"tasks": [
-                {"id": Path(name).stem, "role": "implementer",
+                {"role": "implementer",
                  "assignment": f"Create {name} with {self.targets[name]!r}. Assignment-private-canary."}
                 for name in paths
             ]})]
