@@ -114,12 +114,15 @@ def _metrics(
 class _AgentSpan:
     span: trace.Span
     interval: trace.Span | None = None
+    child: SessionTrace | None = None
+    attempts: int = 0
 
 
 @dataclass
 class _Turn:
     span: trace.Span
     transcript: Transcript | None = None
+    specialists: list[tuple[trace.Span, Transcript]] = field(default_factory=list)
     usage: Counter[str] = field(default_factory=Counter)
     model_calls: int = 0
     tools: Counter[str] = field(default_factory=Counter)
@@ -163,6 +166,7 @@ class SessionTrace:
         self._queued: deque[tuple[trace.Span, trace.Span]] = deque()
         self._turn: _Turn | None = None
         self._turn_number = 0
+        self._attempt = 0
         self._active: dict[str, trace.Span] = {}
         self._checks: dict[int, trace.Span] = {}
         self._end_sequence = 0
@@ -220,6 +224,26 @@ class SessionTrace:
         queue.end()
         self._turn = _Turn(span, Transcript(prompt) if self.share_messages else None)
 
+    def specialist(self, task: str, prompt: str, model: str | None) -> SessionTrace | None:
+        # The scheduler owns the assignment span. Each attempt gets isolated
+        # in-flight steps so simultaneous agents cannot close each other's calls.
+        turn = self._turn
+        if not turn or task not in turn.agents:
+            return None
+        agent = turn.agents[task]
+        if agent.child:
+            agent.child._interrupt_steps()
+        agent.attempts += 1
+        child = SessionTrace(self._session_id, tracer=self._tracer, share_messages=self.share_messages,
+                             requested_model=model or self._requested_model)
+        child._turn = _Turn(agent.span)
+        child._attempt = agent.attempts
+        if turn.transcript:
+            child._turn.transcript = Transcript(prompt)
+            turn.specialists.append((agent.span, child._turn.transcript))
+        agent.child = child
+        return child
+
     def finish_turn(self, outcome: str, error_type: str | None = None) -> None:
         turn = self._turn
         if turn is None:
@@ -242,7 +266,7 @@ class SessionTrace:
             turn.span.set_attribute("cipher.verification", turn.verification)
         turn.span.set_attribute("cipher.activity", turn.summary(outcome, error_type))
         if turn.transcript:
-            publish(self._tracer, turn.span, [(turn.span, turn.transcript)])
+            publish(self._tracer, turn.span, [(turn.span, turn.transcript), *turn.specialists])
         turn.span.set_attribute("cipher.end_sequence", self._end_sequence)
         self._set_outcome(turn.span, outcome)
         if outcome == "failed":
@@ -267,7 +291,8 @@ class SessionTrace:
         elif kind in _END:
             self._end_step(event, tool_call_id)
         elif kind == "model_retry" and self._turn:
-            span = self._span("Cipher retrying model request", event, self._turn.span)
+            parent = self._active.get("model_request") or self._turn.span
+            span = self._span("Cipher retrying model request", event, parent)
             span.set_attributes(_metrics(data, "cipher.retry", counts=("attempt",)))
             span.end(end_time=event["time_ns"])
         elif kind == "agent" and self._turn:
@@ -339,8 +364,7 @@ class SessionTrace:
             return
         if status not in ("queued", "running", "waiting", *_AGENT_END):
             return
-        # Task IDs and custom role names are free text. Resolve the hierarchy
-        # locally, keeping each specialist's intervals outside the root's steps.
+        # Task IDs and custom role names are free text. Resolve the hierarchy locally.
         number = turn.agent_numbers.setdefault(task, len(turn.agent_numbers) + 1)
         agent = turn.agents.get(task)
         if agent is None:
@@ -348,9 +372,14 @@ class SessionTrace:
             if not isinstance(role, str) or role not in _AGENT_ROLES:
                 role = "custom"
             supervisor = turn.agents.get(parent)
-            span = self._span(f"Cipher agent {number} · {role}", event, supervisor.span if supervisor else turn.span,
-                              attributes={"cipher.agent.index": number, "cipher.agent.role": role,
-                                          "cipher.agent.parent": turn.agent_numbers.get(parent, 0)})
+            caller = supervisor.child if supervisor else self
+            delegate = caller._active.get("tool_execute") if caller else None
+            owner = delegate or (supervisor.span if supervisor else turn.span)
+            span = self._span(f"Cipher agent {number} · {role}", event, owner, attributes={
+                "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": role,
+                _CONVERSATION_ID: self._session_id, "cipher.agent.index": number, "cipher.agent.role": role,
+                "cipher.agent.parent": turn.agent_numbers.get(parent, 0),
+            })
             agent = turn.agents[task] = _AgentSpan(span)
         if agent.interval:
             agent.interval.end(end_time=event["time_ns"])
@@ -366,6 +395,9 @@ class SessionTrace:
                            costs=("cost",))
         agent.interval.set_attributes(metrics)
         if status in _AGENT_END:
+            if agent.child:
+                agent.child._interrupt_steps()
+                agent.span.set_attribute("cipher.agent.attempts", agent.attempts)
             agent.span.set_attributes(metrics)
             agent.span.set_attribute("cipher.end_sequence", event["sequence"])
             self._set_outcome(agent.span, status)
@@ -507,6 +539,7 @@ class SessionTrace:
             start_time=event["time_ns"],
             attributes={
                 **(attributes or {}),
+                **({"cipher.agent.attempt": self._attempt} if self._attempt else {}),
                 _RUN_ID: self._session_id,
                 "cipher.sequence": event["sequence"],
                 "cipher.kind": event["kind"],
@@ -530,6 +563,8 @@ class SessionTrace:
         self._checks.clear()
         if self._turn:
             for agent in reversed(self._turn.agents.values()):
+                if agent.child:
+                    agent.child._interrupt_steps()
                 if agent.interval:
                     agent.interval.end()
                 self._set_outcome(agent.span, "interrupted")

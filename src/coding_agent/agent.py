@@ -89,6 +89,8 @@ class ReviewedPatch(Protocol):
 class AgentTelemetry(Protocol):
     share_messages: bool
 
+    def specialist(self, task: str, prompt: str, model: str | None) -> "AgentTelemetry | None": ...
+
     def queue_prompt(self) -> None: ...
 
     def cancel_queued(self) -> None: ...
@@ -1087,11 +1089,11 @@ class AgentSession:
                            resolved=len(diff.resolved), unknown=len(diff.unknown))
         return metrics
 
-    def _trace(self, apply: Callable[[AgentTelemetry], None]) -> None:
+    def _trace[T](self, apply: Callable[[AgentTelemetry], T]) -> T | None:
         if self._telemetry is None:
             return
         try:
-            apply(self._telemetry)
+            return apply(self._telemetry)
         except Exception:
             self._telemetry = None
             with suppress(Exception):
@@ -1127,7 +1129,15 @@ class AgentSession:
             self._observe(kind, recorded)
         # Replay deliberately omits project instructions. Logfire needs the actual
         # prepared messages, and screens the full conversation before export.
-        self._trace(lambda t: t.observe(
+        target = self
+        if kind == "approval_decision" or (
+            kind in ("input", "output")
+            and payload.get("event", payload.get("message", {})).get("type") in (
+                "approval", "approval_required", "approval_resolved",
+            )
+        ):
+            target = self._requester
+        target._trace(lambda t: t.observe(
             kind, {**payload, "messages": prepared.messages} if prepared else payload, tool_call_id=tool_call_id,
         ))
 
