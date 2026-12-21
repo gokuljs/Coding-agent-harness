@@ -31,6 +31,10 @@ class WorkspaceToolError(ValueError):
     """A tool request failed and can be revised by the model."""
 
 
+class ToolArgumentError(WorkspaceToolError):
+    """Invalid tool arguments prevented the request from running."""
+
+
 class _Arguments(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 

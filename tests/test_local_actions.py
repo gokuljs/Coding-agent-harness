@@ -6,7 +6,8 @@ from tempfile import TemporaryDirectory
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from coding_agent.agent import AgentSession
-from coding_agent.tools import WorkspaceTools
+from coding_agent.local_actions import LocalActions
+from coding_agent.tools import ToolArgumentError, WorkspaceTools
 
 
 class Model:
@@ -46,6 +47,28 @@ class LocalTest(unittest.IsolatedAsyncioTestCase):
     async def respond(self, request, yes=True, **kw):
         await self.session.handle({"type": "approval", "approval_id": request["approval_id"],
                                    "approved": yes, **kw})
+
+    async def test_invalid_bash_arguments_explain_the_offending_fields_without_echoing_input(self):
+        actions = LocalActions(WorkspaceTools(self.root), self.fail)
+        self.addAsyncCleanup(actions.end_task)
+        for arguments, hints in (
+            ({}, ("command", "required")),
+            ({"command": "private" * 1200}, ("command", "8192")),
+            ({"command": "private", "timeout_seconds": 600}, ("timeout_seconds", "1", "120")),
+            ({"command": "private", "cwd": None}, ("cwd", "relative")),
+            ({"command": "private", "network": "true"}, ("network", "boolean")),
+            ({"command": "private", "cwd": "", "network": 1}, ("cwd", "network", "boolean")),
+            ({"command": "private", "private-key": "private"}, ("unsupported", "command", "timeout_seconds")),
+        ):
+            with self.subTest(hints=hints):
+                with self.assertRaises(ToolArgumentError) as caught:
+                    await actions.prepare("bash", arguments)
+                message = str(caught.exception).lower()
+                for hint in hints:
+                    self.assertIn(hint, message)
+                self.assertNotIn("private", message)
+                if "network" not in arguments and "private-key" not in arguments:
+                    self.assertNotIn("network", message)
 
     async def test_task_runs_safe_tools_and_reviews_destructive_script_before_publication(self):
         (self.root / "old").write_text("preserve")
