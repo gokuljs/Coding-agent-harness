@@ -501,6 +501,13 @@ class SessionTrace:
                 for key in ("gen_ai.provider.name", "gen_ai.response.model"):
                     if key in attributes:
                         self._turn.span.set_attribute(key, attributes[key])
+            elif kind == "tool_executed" and (command := data.get("command")):
+                # The tool can return normally even when the command failed.
+                for key in ("exit_code", "duration_ms", "timed_out", "truncated"):
+                    if type(value := command.get(key)) in (int, bool):
+                        span.set_attribute(f"cipher.command.{key}", value)
+                if command.get("timed_out") or command.get("exit_code") != 0:
+                    default = "failed"
             elif kind == "tool_outcome":
                 name = data["name"] if data["name"] in _TOOL_NAMES else "other"
                 self._turn.tools[f"{name} {self._outcome_from(data, default)}"] += 1

@@ -88,6 +88,22 @@ class AgentTraceTests(unittest.TestCase):
         cancelled, = self.spans("Cipher agent 1 · explorer")
         self.assertEqual(cancelled.attributes["cipher.outcome"], "cancelled")
 
+    def test_command_execution_spans_report_exit_status_and_timeouts(self):
+        for code, timed_out, failed in [(0, False, False), (1, False, True), (-9, False, True),
+                                        (0, True, True), (None, True, True)]:
+            with self.subTest(exit_code=code, timed_out=timed_out):
+                self.trace.observe("tool_execute", {"name": "bash"})
+                self.trace.observe("tool_executed", {"result": "hidden-output", "command": {
+                    "exit_code": code, "timed_out": timed_out, "duration_ms": 15, "truncated": False,
+                }})
+                span = self.spans("execute_tool bash")[-1]
+                self.assertEqual(span.status.status_code == StatusCode.ERROR, failed)
+                self.assertEqual(span.attributes["cipher.outcome"], "failed" if failed else "completed")
+                self.assertEqual(span.attributes.get("cipher.command.exit_code"), code)
+                self.assertEqual(span.attributes["cipher.command.timed_out"], timed_out)
+                self.assertEqual(span.attributes["cipher.command.duration_ms"], 15)
+                self.assertNotIn("hidden-output", span.to_json())
+
     def test_verdict_and_session_usage_distinguish_unknown_costs_from_zero(self):
         self.trace.observe("usage", {"tokens": 301, "elapsed_ms": 30, "model_cost": 0.12,
                                      "infrastructure_cost": None, "prompt_id": "hidden"})
