@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import uuid4
 
 from opentelemetry import trace
 from pydantic_ai.messages import ModelMessage, ModelResponse
@@ -32,8 +33,25 @@ class Transcript:
     parents: list[tuple[trace.Span, int]] = field(default_factory=list)
     _previous: list[dict] = field(default_factory=list)
 
-    def request(self, span: trace.Span, timestamp: int, messages: list[ModelMessage], tools: list[dict]) -> None:
+    _ids: dict[str, str] = field(default_factory=dict)
+
+    def tool_id(self, raw: str) -> str:
+        # Provider IDs are arbitrary text. Use the same local ID in live
+        # metadata and in the screened transcript, without changing model input.
+        if raw not in self._ids:
+            self._ids[raw] = uuid4().hex
+        return self._ids[raw]
+
+    def _project(self, messages: list[ModelMessage]) -> list[dict]:
         projected = _MESSAGE_PROJECTION.messages_to_otel_messages(messages)
+        for message in projected:
+            for part in message["parts"]:
+                if part["type"] in ("tool_call", "tool_call_response") and part.get("id"):
+                    part["id"] = self.tool_id(part["id"])
+        return projected
+
+    def request(self, span: trace.Span, timestamp: int, messages: list[ModelMessage], tools: list[dict]) -> None:
+        projected = self._project(messages)
         # Store repeated history once. A retry can replace prior messages or
         # change the prepared instructions, so compare the actual input.
         common = 0
@@ -49,7 +67,7 @@ class Transcript:
         self.parents.append((span, timestamp))
 
     def response(self, response: ModelResponse) -> None:
-        messages = _MESSAGE_PROJECTION.messages_to_otel_messages([response])
+        messages = self._project([response])
         self.calls[-1]["output"] = messages
         self.messages.extend(messages)
 

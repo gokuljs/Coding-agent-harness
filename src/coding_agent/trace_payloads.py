@@ -92,15 +92,22 @@ def _price(response: ModelResponse) -> tuple[float, str] | None:
     return (amount, source) if math.isfinite(amount) and amount >= 0 else None
 
 
+def model_label(value: str | None) -> str | None:
+    # These fields bypass the SDK's text scrubber and appear on pending spans.
+    if value and re.fullmatch(r"[a-zA-Z0-9_./:@+-]{1,160}", value) and _mask_text(value) == value:
+        return value
+    return None
+
+
 def response_metrics(response: ModelResponse) -> dict[str, AttributeValue]:
     attributes: dict[str, AttributeValue] = {}
     price = _price(response)
     if price is not None:
         attributes["operation.cost"], attributes["cipher.cost.source"] = price
-    if response.model_name:
-        attributes["gen_ai.response.model"] = _mask_text(response.model_name)
-    if response.provider_name:
-        attributes["gen_ai.provider.name"] = _mask_text(response.provider_name)
+    if model := model_label(response.model_name):
+        attributes["gen_ai.response.model"] = model
+    if provider := model_label(response.provider_name):
+        attributes["gen_ai.provider.name"] = provider
     if response.finish_reason:
         attributes["gen_ai.response.finish_reasons"] = (response.finish_reason,)
     attributes.update({

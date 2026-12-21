@@ -175,7 +175,7 @@ class SessionTrace:
         self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
         self._session_id = session_id
         self._session_envelope = session_envelope
-        self._requested_model = requested_model
+        self._requested_model = trace_payloads.model_label(requested_model)
         self._queued: deque[tuple[trace.Span, trace.Span]] = deque()
         self._turn: _Turn | None = None
         self._turn_number = 0
@@ -300,6 +300,9 @@ class SessionTrace:
         kind = event["kind"]
         data = event["data"]
         self._end_sequence = event["sequence"]
+        if tool_call_id:
+            transcript = self._turn.transcript if self._turn else None
+            tool_call_id = transcript.tool_id(tool_call_id) if transcript else None
         if kind in _START:
             self._start_step(event, tool_call_id)
         elif kind in _END:
