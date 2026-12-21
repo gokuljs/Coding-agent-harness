@@ -478,7 +478,8 @@ class AgentSession:
             try:
                 response = await self._model.request(prepared.messages, prepared.tools)
             except (Exception, asyncio.CancelledError) as error:
-                self._trace(lambda t: t.observe("model_error", {"type": type(error).__name__}))
+                error_type = type(error).__name__
+                self._trace(lambda t: t.observe("model_error", {"type": error_type}))
                 raise
             self._trace(lambda t: t.observe("model_response", {
                 "response": serialize_model_response(response), "purpose": purpose,
