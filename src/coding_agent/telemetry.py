@@ -116,6 +116,8 @@ class _AgentSpan:
     interval: trace.Span | None = None
     child: SessionTrace | None = None
     attempts: int = 0
+    requested_model: str | None = None
+    state: tuple[str, str | None] | None = None
 
 
 @dataclass
@@ -235,7 +237,7 @@ class SessionTrace:
             agent.child._interrupt_steps()
         agent.attempts += 1
         child = SessionTrace(self._session_id, tracer=self._tracer, share_messages=self.share_messages,
-                             requested_model=model or self._requested_model)
+                             requested_model=model or agent.requested_model)
         child._turn = _Turn(agent.span)
         child._attempt = agent.attempts
         if turn.transcript:
@@ -365,8 +367,15 @@ class SessionTrace:
         if status not in ("queued", "running", "waiting", *_AGENT_END):
             return
         # Task IDs and custom role names are free text. Resolve the hierarchy locally.
+        known = task in turn.agent_numbers
         number = turn.agent_numbers.setdefault(task, len(turn.agent_numbers) + 1)
         agent = turn.agents.get(task)
+        reason = data.get("reason")
+        label = _AGENT_REASONS.get(reason) if isinstance(reason, str) else None
+        if agent is not None and agent.state == (status, label):
+            # Tool and check progress also produce scheduler updates. Do not
+            # restart the running interval for every one of those updates.
+            return
         if agent is None:
             role = data.get("role")
             if not isinstance(role, str) or role not in _AGENT_ROLES:
@@ -375,17 +384,28 @@ class SessionTrace:
             caller = supervisor.child if supervisor else self
             delegate = caller._active.get("tool_execute") if caller else None
             owner = delegate or (supervisor.span if supervisor else turn.span)
+            if known and status in _AGENT_END:
+                # A completed assignment can still fail to merge or be discarded.
+                # Preserve its identity without counting another agent invocation.
+                span = self._span("Cipher integration result", event, owner,
+                                  attributes={"cipher.agent.index": number})
+                if label:
+                    span.set_attribute("cipher.agent.reason", reason)
+                self._set_outcome(span, status)
+                if status == "blocked":
+                    span.set_status(trace.StatusCode.ERROR)
+                span.end(end_time=event["time_ns"])
+                return
             span = self._span(f"Cipher agent {number} · {role}", event, owner, attributes={
                 "gen_ai.operation.name": "invoke_agent", "gen_ai.agent.name": role,
                 _CONVERSATION_ID: self._session_id, "cipher.agent.index": number, "cipher.agent.role": role,
                 "cipher.agent.parent": turn.agent_numbers.get(parent, 0),
             })
-            agent = turn.agents[task] = _AgentSpan(span)
+            agent = turn.agents[task] = _AgentSpan(span, requested_model=caller._requested_model if caller else None)
         if agent.interval:
             agent.interval.end(end_time=event["time_ns"])
 
-        reason = data.get("reason")
-        label = _AGENT_REASONS.get(reason) if isinstance(reason, str) else None
+        agent.state = (status, label)
         name = f"Cipher agent {status}" + (f" · {label}" if label else "")
         agent.interval = self._span(name, event, agent.span)
         agent.interval.set_attribute("cipher.agent.status", status)
