@@ -48,7 +48,7 @@ from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
-from coding_agent.local_actions import LocalActions
+from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
@@ -125,6 +125,15 @@ StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
 TurnOutcome = Literal["completed", "failed", "interrupted"]
 
+_BLOCKED = ToolDefinition(
+    name="report_blocker",
+    description="Stop the task when essential information or access is missing. Explain what is needed.",
+    parameters_json_schema={
+        "type": "object", "properties": {"reason": {"type": "string"}},
+        "required": ["reason"], "additionalProperties": False,
+    },
+)
+
 
 @dataclass
 class TurnResult:
@@ -156,7 +165,10 @@ class AgentSession:
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
         sandbox_activity: Callable[[str, str], None] | None = None,
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
+        unattended: bool = False,
     ) -> None:
+        self.unattended = unattended
+        self._blocker = ""
         self._project = project
         self.trust = trust or TrustStore()
         self.feedback = feedback
@@ -248,6 +260,13 @@ class AgentSession:
         sections = self._project.sections() if self._project else ()
         if self._supervisor:
             tools, guide = self._supervisor.context(self, tools)
+            sections = (*sections, ("instructions", guide))
+        if self._owner.unattended:
+            guide = ("Run unattended. Make reasonable assumptions and never ask for input. "
+                     "Work inside the selected sandbox. The host Git repository is unavailable. ")
+            if not self._specialist:
+                tools = [*tools, _BLOCKED]
+                guide += "If you cannot finish, call report_blocker with a concrete reason."
             sections = (*sections, ("instructions", guide))
         request = prepare_request(history, tools, sections=sections)
         if self.feedback:
@@ -651,6 +670,9 @@ class AgentSession:
         protected = destructive_git("verification", {"argv": request.argv})
         local = (not protected and self._in_turn and self.verification is not None
                  and self.verification.isolated)
+        if self._owner.unattended:
+            return local or (not protected and self._in_turn and self._sandbox_activity is not None
+                             and getattr(self._tools, "automatic_ready", False) is True)
         if local and self._owner._approve_all:
             self.verification.guard_launch = self._grant_guard()
             return True
@@ -778,6 +800,7 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self.result = TurnResult()
+        self._blocker = ""
         self._turn_id += 1
         self._denials.clear()
         if self._supervisor:
@@ -1059,8 +1082,11 @@ class AgentSession:
                 break
 
             revision = self.feedback.state.revision if self.feedback else None
-            results = [await self._run_tool(call) for call in calls]
+            results = [await self._run_tool(call, skip_reason=self._blocker or None) for call in calls]
             self._record_tool_results(results)
+            if self._blocker:
+                self._message("assistant", self._blocker)
+                return "failed", "TaskBlocked"
             if self.feedback:
                 await self.feedback.finish_batch()
                 if self.feedback.repairs:
@@ -1222,6 +1248,11 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
+                if self.unattended and name == _BLOCKED.name:
+                    reason = arguments.get("reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ToolArgumentError("Give a reason for stopping.")
+                    raise ActionBlocked(reason.strip())
                 special = self._supervisor.prepare(self, name, arguments) if self._supervisor else None
                 if self._local and self.verification and not self._specialist:
                     staged = name in {"write", "edit", "bash"} or (
@@ -1247,7 +1278,8 @@ class AgentSession:
                 elif self._services and name in {"terminal", "service"}:
                     prepared = await self._services.prepare(name, arguments)
                 elif self._local and name in {"read", "grep", "glob", "write", "edit", "bash", "command_output"}:
-                    prepared = await self._local.prepare(name, arguments, guard=check_grant)
+                    prepared = await self._local.prepare(name, arguments, guard=check_grant,
+                                                         unattended=self._owner.unattended)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
@@ -1268,6 +1300,14 @@ class AgentSession:
                         and not destructive_git(name, arguments))
             remote = self._sandbox_activity is not None
             automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._owner._approve_all)
+            if self._owner.unattended and approval is not None:
+                if destructive_git(name, arguments):
+                    raise ActionBlocked("Destructive Git operations are blocked.")
+                if remote and not getattr(self._tools, "automatic_ready", False):
+                    raise ActionBlocked("The MicroVM is not trusted and isolated for unattended work.")
+                if name not in {"write", "edit", "delete", "bash", "terminal", "service", "browser", "verify_http"}:
+                    raise ActionBlocked(f"{name} requires interactive review.")
+                automatic = True
             self._record("tool_prepared", {
                 "approval": approval, **({"auto_eligible": True} if eligible else {}),
                 **({"automatic": True} if automatic else {}),
@@ -1324,6 +1364,11 @@ class AgentSession:
                         "truncated": result.truncated, "timed_out": result.timed_out,
                     }
                 self._record("tool_executed", payload, tool_call_id=call_id)
+        except ActionBlocked as error:
+            self._blocker = str(error)
+            return self._finish_tool(call, self._blocker, "denied")
+        except BudgetExceeded:
+            raise
         except ToolArgumentError as error:
             # Give the model immediate feedback and show only unresolved errors in chat.
             self._argument_errors[name] = f"Tool error: {error}"
@@ -1342,6 +1387,8 @@ class AgentSession:
         self, name: str, details: str, *, tool_call_id: str, allow_all: bool = False,
     ) -> ApprovalDecision:
         owner = self._owner
+        if owner.unattended:
+            return "approved" if name == "apply_changes" else "denied"
         async with owner._approval_lock:
             if owner._closed or owner._steering:
                 return "steered"

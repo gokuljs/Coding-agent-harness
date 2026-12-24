@@ -127,7 +127,7 @@ async def _serve(
         return await _run_session(model, tools, recording, trace, settings)
 
 
-def create_session(model, tools, emit, *, recording=None, trace=None, activity=None) -> AgentSession:
+def create_session(model, tools, emit, *, recording=None, trace=None, activity=None, unattended=False) -> AgentSession:
     """Build the same agent and verification providers for either interface."""
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
@@ -157,7 +157,7 @@ def create_session(model, tools, emit, *, recording=None, trace=None, activity=N
 
     feedback.on_result = report_check
     session = AgentSession(
-        model, tools, emit, observe=recording.observe if recording is not None else None,
+        model, tools, emit, unattended=unattended, observe=recording.observe if recording is not None else None,
         telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
