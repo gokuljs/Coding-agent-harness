@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -10,11 +11,14 @@ from unittest.mock import AsyncMock, patch
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from coding_agent import cli
+from coding_agent.sessions import open_session, read_snapshot
 
 
 class RunCommand(unittest.TestCase):
     def setUp(self):
         self.workspace = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.state = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.enterContext(patch.dict(os.environ, {"XDG_STATE_HOME": str(self.state)}))
         self.settings = {"CODING_AGENT_PROVIDER": "openai", "CODING_AGENT_MODEL": "default"}
         self.enterContext(patch.object(cli, "load_settings", side_effect=self.settings.copy))
         self.request = AsyncMock(return_value=ModelResponse([TextPart("Task complete")]))
@@ -94,3 +98,61 @@ class RunCommand(unittest.TestCase):
         code, output = self.invoke("inspect", "--output", "stream-json")
         row = json.loads(output.splitlines()[-1])
         self.assertEqual((code, row["type"], row["status"]), (4, "failed", "budget_exhausted"))
+
+    def test_resume_restores_provider_history_and_model_for_one_session(self):
+        self.settings["OPENAI_API_KEY"] = "private-key-value"
+        code, text = self.invoke("remember this", "--model", "special", "--output", "json")
+        first = json.loads(text)
+        self.assertEqual(code, 0, text)
+        key = first["session_id"]
+        snapshot = self.state / "cipher" / "sessions" / f"{key}.json"
+        self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn("private-key-value", snapshot.read_text())
+        self.settings["CODING_AGENT_PROVIDER"] = "anthropic"
+        code, text = self.invoke("--resume", key, "continue", "--output", "json")
+        self.assertEqual(code, 0, text)
+        resumed = json.loads(text)
+        self.assertEqual((resumed["session_id"], resumed["provider"], resumed["model"]), (key, "openai", "special"))
+        self.assertNotEqual(first["run_id"], resumed["run_id"])
+        self.assertIn("remember this", str(self.request.call_args.args[0]))
+        self.assertEqual(self.invoke("--resume", key, "switch", "--model", "other")[0], 0)
+        self.assertIn("openai/other", self.invoke("--resume", key, "again")[1])
+        self.assertIn("anthropic/default", self.invoke("new")[1])
+
+    def test_resume_rejects_wrong_workspace_and_bad_id(self):
+        _, text = self.invoke("hello", "--output", "json")
+        key = json.loads(text)["session_id"]
+        self.assertEqual(self.invoke("go", "--resume", key, "-w", str(self.state))[0], 2)
+        self.assertEqual(self.invoke("go", "--resume", "../escape")[0], 2)
+        self.request.assert_awaited_once()
+
+    def test_resume_without_workspace_keeps_tools_and_screens_credentials(self):
+        (self.workspace / "note.md").write_text("remembered tool value")
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("read", {"path": "note.md"})]),
+            ModelResponse([TextPart("Done")]),
+            ModelResponse([TextPart("Continuing")]),
+        ]
+        _, output = self.invoke("read note. api_key=private-value", "--output", "json")
+        key = json.loads(output)["session_id"]
+        snapshot = read_snapshot(key)
+        self.assertNotIn("private-value", str(snapshot.messages))
+        self.assertIn("remembered tool value", str(snapshot.messages))
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["run", "--resume", key, "go"]), 0)
+        self.assertIn("remembered tool value", str(self.request.call_args.args[0]))
+
+    def test_session_cannot_run_concurrently_or_move_to_a_replaced_workspace(self):
+        _, output = self.invoke("start", "--output", "json")
+        key = json.loads(output)["session_id"]
+        with open_session(self.settings.copy(), resume=key):
+            self.assertEqual(self.invoke("second", "--resume", key)[0], 2)
+        self.workspace.rename(self.state / "first")
+        self.workspace.mkdir()
+        self.assertEqual(self.invoke("third", "--resume", key)[0], 2)
+        self.request.assert_awaited_once()
+
+    def test_session_directory_stays_outside_project(self):
+        with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.workspace)}):
+            self.assertEqual(self.invoke("go")[0], 2)
+        self.assertFalse((self.workspace / "cipher").exists())

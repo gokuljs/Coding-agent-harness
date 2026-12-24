@@ -10,13 +10,14 @@ from uuid import uuid4
 from .microvm import MicroVMTools
 from .providers import ProviderConfigurationError, configured_model
 from .sandbox_status import monitor_sandboxes
+from .sessions import SessionError, open_session
 from .trace_payloads import _mask_text
 from .worker import configured_tools, create_session, session_trace
 
 
 @dataclass
 class RunResult:
-    session_id: str = field(default_factory=lambda: uuid4().hex)
+    session_id: str | None = None
     run_id: str = field(default_factory=lambda: uuid4().hex)
     execution: str = ""
     provider: str = ""
@@ -99,31 +100,38 @@ class Output:
         return result.exit_code
 
 
-async def _execute(prompt, model, tools, settings, result, trace, emit):
+async def _execute(prompt, model, tools, settings, result, trace, emit, saved):
     remote = tools if isinstance(tools, MicroVMTools) else None
     with monitor_sandboxes(emit):
         session = create_session(model, tools, emit, trace=trace, unattended=True,
                                  activity=lambda label, detail: None)
+        ready = False
         try:
             try:
                 session.enable_supervision(settings)
             except ValueError as error:
                 raise ProviderConfigurationError(str(error)) from error
+            saved.data.restore(session)
+            ready = True
             result.finish(await session.run_prompt(prompt))
         finally:
             try:
                 await session.close()
             finally:
-                if remote:
-                    await remote.close()
-                if session._supervisor:
+                try:
+                    if remote:
+                        await remote.close()
+                finally:
+                    if ready:
+                        saved.save(session)
+                if ready:
                     usage = session._supervisor.spending.prompt_totals()
                     result.tokens = usage["tokens"]
                     result.cost_usd = usage["model_cost"]
                     result.infrastructure_cost_usd = usage["infrastructure_cost"]
 
 
-def run_task(args, workspace, load_settings):
+def run_task(args, load_settings):
     start = monotonic()
     result = RunResult()
     output = Output(args.output, result)
@@ -131,27 +139,23 @@ def run_task(args, workspace, load_settings):
         settings = load_settings()
         if not args.prompt.strip():
             raise ProviderConfigurationError("Enter a nonempty prompt.")
-        if args.provider is not None:
-            settings["CODING_AGENT_PROVIDER"] = args.provider
-        if args.model is not None:
-            settings["CODING_AGENT_MODEL"] = args.model
-        result.provider = _mask_text(settings.get("CODING_AGENT_PROVIDER", "").strip().lower())
-        result.model = _mask_text(settings.get("CODING_AGENT_MODEL", "").strip())
-        result.execution = args.execution or settings.get("CIPHER_EXECUTION", "local")
-        if result.execution not in ("local", "microvm"):
-            raise ProviderConfigurationError("Choose local or microvm for execution.")
-        if not workspace.is_dir():
-            raise ProviderConfigurationError("Choose an existing workspace directory.")
-        model = configured_model(settings)
-        try:
-            tools = configured_tools(workspace, result.execution, settings, activity=None)
-        except ValueError as error:
-            raise ProviderConfigurationError(str(error)) from error
-        output.emit({"type": "started", "provider": result.provider, "model": result.model,
-                     "execution": result.execution})
-        with session_trace(result.session_id, settings, output.emit) as trace:
-            asyncio.run(_execute(args.prompt, model, tools, settings, result, trace, output.emit))
-    except ProviderConfigurationError as error:
+        with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution,
+                          provider=args.provider, model=args.model) as saved:
+            result.session_id = saved.id
+            result.provider = _mask_text(saved.data.provider)
+            result.model = _mask_text(saved.data.model)
+            result.execution = saved.data.execution
+            workspace = saved.data.workspace
+            model = configured_model(settings)
+            try:
+                tools = configured_tools(workspace, result.execution, settings, activity=None)
+            except ValueError as error:
+                raise ProviderConfigurationError(str(error)) from error
+            output.emit({"type": "started", "provider": result.provider, "model": result.model,
+                         "execution": result.execution})
+            with session_trace(result.session_id, settings, output.emit) as trace:
+                asyncio.run(_execute(args.prompt, model, tools, settings, result, trace, output.emit, saved))
+    except (ProviderConfigurationError, SessionError) as error:
         result.status, result.result = "invalid", _mask_text(str(error))
     except KeyboardInterrupt:
         result.status, result.result = "interrupted", "Run interrupted."
