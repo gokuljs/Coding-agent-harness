@@ -1,0 +1,47 @@
+"""Cipher's command line entry point."""
+
+import argparse
+import asyncio
+import os
+import sys
+from collections.abc import Sequence
+
+from .providers import ProviderConfigurationError, available_models
+from .settings import CHECKOUT, load_settings
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="cipher", description="Open Cipher in the current workspace.")
+    parser.add_argument("-w", "--workspace")
+    parser.add_argument("--execution", choices=("local", "microvm"))
+    parser.add_argument("--dev", action="store_true")
+    commands = parser.add_subparsers(dest="command")
+    models = commands.add_parser("models", help="List models from the configured provider.")
+    models.add_argument("--provider", help="Override CODING_AGENT_PROVIDER for this lookup.")
+    args = parser.parse_args(argv)
+    if args.command is None:
+        launcher = CHECKOUT / "start.sh"
+        if not launcher.is_file():
+            parser.error("Start the interactive terminal from a Cipher checkout.")
+        os.execv(launcher, [str(launcher), *(sys.argv[1:] if argv is None else argv)])
+
+    try:
+        settings = load_settings()
+        if args.provider:
+            settings["CODING_AGENT_PROVIDER"] = args.provider
+        for model in asyncio.run(available_models(settings)):
+            print(model)
+    except ProviderConfigurationError as error:
+        print(f"cipher: {error}", file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        return 130
+    except Exception as error:
+        # Provider errors may include request bodies or credentials.
+        print(f"cipher: Could not list models ({type(error).__name__}).", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

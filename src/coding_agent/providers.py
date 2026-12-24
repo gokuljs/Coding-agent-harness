@@ -91,6 +91,21 @@ def _self_hosted_url(environment: Mapping[str, str]) -> str:
     )
 
 
+def _openai(environment: Mapping[str, str]) -> OpenAIProvider:
+    return OpenAIProvider(
+        base_url="https://api.openai.com/v1",
+        api_key=_required(environment, "OPENAI_API_KEY"),
+    )
+
+
+async def available_models(environment: Mapping[str, str]) -> list[str]:
+    provider = _required(environment, "CODING_AGENT_PROVIDER").lower()
+    if provider != "openai":
+        raise ProviderConfigurationError("Model discovery currently supports OpenAI only.")
+    async with _openai(environment).client as client:
+        return [model.id async for model in client.models.list()]
+
+
 def configured_model(environment: Mapping[str, str] | None = None) -> PydanticModelClient:
     if environment is None:
         environment = load_settings()
@@ -103,13 +118,7 @@ def configured_model(environment: Mapping[str, str] | None = None) -> PydanticMo
     name = _required(environment, "CODING_AGENT_MODEL")
 
     if provider == "openai":
-        model = OpenAIResponsesModel(
-            name,
-            provider=OpenAIProvider(
-                base_url="https://api.openai.com/v1",
-                api_key=_required(environment, "OPENAI_API_KEY"),
-            ),
-        )
+        model = OpenAIResponsesModel(name, provider=_openai(environment))
     elif provider == "anthropic":
         model = AnthropicModel(
             name,
