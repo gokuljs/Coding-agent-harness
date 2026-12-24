@@ -142,5 +142,13 @@ class GuestPublication(GuestCase):
         self.assertFalse(any(e["type"] == "approval_required" for e in events))
         self.assertIsNone(await self.main.review_patch())
 
+    async def test_unconfirmed_cleanup_fails_after_publication(self):
+        session, _ = await self.prepare_guest()
+        with patch.object(self.main, "end_task", side_effect=RuntimeError("secret")):
+            result = await session.run_prompt("write note")
+        self.assertEqual((result.outcome, result.files_modified), ("failed", 1))
+        self.assertIn("cleanup", result.message)
+        self.assertNotIn("secret", result.message)
+
     async def request(self, messages, tools):
         return next(self.responses)

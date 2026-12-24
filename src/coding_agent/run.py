@@ -19,6 +19,7 @@ from .worker import configured_tools, create_session, session_trace
 @dataclass
 class RunResult:
     session_id: str | None = None
+    session_saved: bool = False
     run_id: str = field(default_factory=lambda: uuid4().hex)
     execution: str = ""
     provider: str = ""
@@ -31,6 +32,10 @@ class RunResult:
     cost_usd: float | None = None
     infrastructure_cost_usd: float | None = None
     duration_ms: int = 0
+
+    def fail(self, message):
+        self.status = "failed"
+        self.result = f"{self.result}\n{message}".strip()
 
     def finish(self, turn):
         self.files_modified = turn.files_modified
@@ -91,7 +96,7 @@ class Output:
         if self.mode == "text":
             print(result.result)
             print(f"{result.status} · {result.files_modified} files changed · verification {result.verification}")
-            if result.status != "invalid":
+            if result.session_saved:
                 print(f"Session ID: {result.session_id}")
         else:
             data = asdict(result)
@@ -116,20 +121,23 @@ async def _execute(prompt, model, tools, settings, result, trace, emit, saved):
             ready = True
             result.finish(await session.run_prompt(prompt))
         finally:
-            try:
-                await session.close()
-            finally:
+            for resource, label in ((session, "session cleanup"), (remote, "MicroVM shutdown")):
+                if resource is None:
+                    continue
                 try:
-                    if remote:
-                        await remote.close()
-                finally:
-                    if ready:
-                        saved.save(session)
-                if ready:
-                    usage = session._supervisor.spending.prompt_totals()
-                    result.tokens = usage["tokens"]
-                    result.cost_usd = usage["model_cost"]
-                    result.infrastructure_cost_usd = usage["infrastructure_cost"]
+                    await resource.close()
+                except Exception:
+                    result.fail(f"Could not confirm {label}.")
+            if ready:
+                usage = session._supervisor.spending.prompt_totals()
+                result.tokens = usage["tokens"]
+                result.cost_usd = usage["model_cost"]
+                result.infrastructure_cost_usd = usage["infrastructure_cost"]
+                try:
+                    saved.save(session)
+                    result.session_saved = True
+                except Exception:
+                    result.fail("Could not save this run to the session.")
 
 
 def run_task(args, load_settings):

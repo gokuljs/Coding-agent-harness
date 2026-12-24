@@ -847,6 +847,11 @@ class AgentSession:
             self._in_turn = False
             try:
                 await self._finish_task(outcome)
+            except Exception:
+                if not self.unattended:
+                    raise
+                outcome, error_type = "failed", "CleanupFailed"
+                self.result.message = f"{self.result.message}\nCould not confirm sandbox cleanup.".strip()
             finally:
                 self.result.outcome = outcome
                 self.result.error_type = error_type
@@ -885,6 +890,8 @@ class AgentSession:
                 try:
                     await finish(keep)
                 except Exception:
+                    if self.unattended:
+                        raise
                     self._error("Could not confirm MicroVM cleanup. Restart the sandbox before continuing.")
 
     def _service_result(self, arguments, result):

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+from pydantic_ai.usage import RequestUsage
 
 from coding_agent import cli, worker
 from coding_agent.sessions import open_session, read_snapshot
@@ -47,6 +48,29 @@ class RunCommand(unittest.TestCase):
         code, text = self.invoke("inspect")
         self.assertEqual(code, 1)
         self.assertNotIn("secret", text)
+
+    def test_save_error_preserves_applied_changes_and_usage(self):
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("write", {"path": "note.md", "content": "saved"})]),
+            ModelResponse([TextPart("Created note")], usage=RequestUsage(input_tokens=15, output_tokens=3)),
+        ]
+        with patch("coding_agent.sessions.SessionFile.save", side_effect=OSError("secret")):
+            code, text = self.invoke("write note", "--output", "json")
+        result = json.loads(text)
+        self.assertEqual((code, result["files_modified"], result["tokens"]), (1, 1, 18))
+        self.assertFalse(result["session_saved"])
+        self.assertIn("Created note", result["result"])
+        self.assertIn("Could not save", result["result"])
+        self.assertNotIn("secret", text)
+
+    def test_cleanup_failure_still_saves_the_conversation(self):
+        with patch("coding_agent.agent.AgentSession.close", side_effect=RuntimeError("secret")):
+            code, text = self.invoke("inspect", "--output", "json")
+        result = json.loads(text)
+        self.assertEqual((code, result["session_saved"]), (1, True))
+        self.assertIn("cleanup", result["result"])
+        self.assertNotIn("secret", text)
+        self.assertIn("Task complete", str(read_snapshot(result["session_id"]).messages))
 
     def test_invalid_workspace(self):
         code, _ = self.invoke("inspect", "-w", str(self.workspace / "missing"))
