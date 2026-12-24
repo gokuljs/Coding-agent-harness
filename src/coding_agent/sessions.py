@@ -58,7 +58,7 @@ class Snapshot(BaseModel):
 
     def capture(self, session):
         history = session._history
-        # A budget stop during tool execution can leave an unmatched tool call.
+        # A shutdown during tool execution can leave an unmatched tool call.
         if isinstance(history[-1], ModelResponse) and any(isinstance(p, ToolCallPart) for p in history[-1].parts):
             history = history[:-1]
         self.messages = list(history)

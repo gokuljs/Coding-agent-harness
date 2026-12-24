@@ -8,6 +8,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from coding_agent.feedback.verification import Verdict
 from coding_agent.native_sandbox import IsolationError
+from coding_agent.spending import BudgetExceeded
 from coding_agent.tools import WorkspaceTools
 from coding_agent.worker import create_session
 
@@ -57,6 +58,18 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
                                     ToolCallPart("write", {"path": "note.md", "content": "later"}))
         self.assertEqual((result.error_type, result.message), ("TaskBlocked", "Missing spec"))
         self.assertFalse((self.root / "note.md").exists())
+
+    async def test_budget_stop_preserves_the_tool_exchange_for_resume(self):
+        with patch.object(self.session._local, "prepare", side_effect=BudgetExceeded("No budget")) as prepare:
+            result = await self.perform(
+                ToolCallPart("read", {"path": "first"}, tool_call_id="one"),
+                ToolCallPart("read", {"path": "second"}, tool_call_id="two"),
+            )
+        self.assertEqual(result.error_type, "BudgetExceeded")
+        prepare.assert_awaited_once()
+        returns = self.session._history[-1].parts
+        self.assertEqual([(part.tool_call_id, part.outcome) for part in returns],
+                         [("one", "interrupted"), ("two", "interrupted")])
 
     async def test_external_file_is_untouched(self):
         target = self.base / "outside"

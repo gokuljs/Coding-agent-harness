@@ -175,7 +175,7 @@ class AgentSession:
         unattended: bool = False,
     ) -> None:
         self.unattended = unattended
-        self._blocker = ""
+        self._blocker: ActionBlocked | BudgetExceeded | None = None
         self._project = project
         self.trust = trust or TrustStore()
         self.feedback = feedback
@@ -807,7 +807,7 @@ class AgentSession:
 
     async def _run_turn(self, prompt: str) -> None:
         self.result = TurnResult()
-        self._blocker = ""
+        self._blocker = None
         self._turn_id += 1
         self._denials.clear()
         if self._supervisor:
@@ -1140,10 +1140,15 @@ class AgentSession:
                 break
 
             revision = self.feedback.state.revision if self.feedback else None
-            results = [await self._run_tool(call, skip_reason=self._blocker or None) for call in calls]
+            results = []
+            for call in calls:
+                reason = str(self._blocker) if self._blocker else None
+                results.append(await self._run_tool(call, skip_reason=reason))
             self._record_tool_results(results)
+            if isinstance(self._blocker, BudgetExceeded):
+                raise self._blocker
             if self._blocker:
-                self._message("assistant", self._blocker)
+                self._message("assistant", str(self._blocker))
                 return "failed", "TaskBlocked"
             if self.feedback:
                 await self.feedback.finish_batch()
@@ -1426,11 +1431,9 @@ class AgentSession:
                         "truncated": result.truncated, "timed_out": result.timed_out,
                     }
                 self._record("tool_executed", payload, tool_call_id=call_id)
-        except ActionBlocked as error:
-            self._blocker = str(error)
-            return self._finish_tool(call, self._blocker, "denied")
-        except BudgetExceeded:
-            raise
+        except (ActionBlocked, BudgetExceeded) as error:
+            self._blocker = error
+            return self._finish_tool(call, str(error), "denied" if isinstance(error, ActionBlocked) else "interrupted")
         except ToolArgumentError as error:
             # Give the model immediate feedback and show only unresolved errors in chat.
             self._argument_errors[name] = f"Tool error: {error}"
