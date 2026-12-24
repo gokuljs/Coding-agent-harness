@@ -2,6 +2,9 @@
 set -euo pipefail
 
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ "${1:-}" == run || "${1:-}" == models ]]; then
+  exec uv run --project "$project_root" --locked cipher "$@"
+fi
 minimum_bun=1.3.14
 
 fail() {

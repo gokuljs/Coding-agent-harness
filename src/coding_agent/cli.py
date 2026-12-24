@@ -5,6 +5,7 @@ import asyncio
 import os
 import sys
 from collections.abc import Sequence
+from pathlib import Path
 
 from .providers import ProviderConfigurationError, available_models
 from .settings import CHECKOUT, load_settings
@@ -18,6 +19,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command")
     models = commands.add_parser("models", help="List models from the configured provider.")
     models.add_argument("--provider", help="Override CODING_AGENT_PROVIDER for this lookup.")
+    run = commands.add_parser("run", help="Run one coding task without interactive prompts.")
+    run.add_argument("prompt")
+    run.add_argument("-w", "--workspace", default=argparse.SUPPRESS)
+    run.add_argument("--execution", choices=("local", "microvm"), default=argparse.SUPPRESS)
+    run.add_argument("--provider", help="Use this provider for the task.")
+    run.add_argument("--model", help="Use this model ID on the selected provider.")
     args = parser.parse_args(argv)
     if args.command is None:
         launcher = CHECKOUT / "start.sh"
@@ -25,6 +32,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("Start the interactive terminal from a Cipher checkout.")
         os.execv(launcher, [str(launcher), *(sys.argv[1:] if argv is None else argv)])
 
+    if args.command == "run":
+        from .run import run_task
+
+        return run_task(args, Path(args.workspace or "."), load_settings)
     try:
         settings = load_settings()
         if args.provider:

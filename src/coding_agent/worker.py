@@ -86,7 +86,7 @@ def _error(message: str) -> None:
 
 
 @contextmanager
-def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[SessionTrace | None]:
+def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None) -> Iterator[SessionTrace | None]:
     try:
         context = SessionTrace(
             session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
@@ -94,7 +94,7 @@ def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[S
         )
         trace = context.__enter__()
     except Exception:
-        _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
+        (emit or _emit)({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
         trace = None
     if trace is None:
         yield None
@@ -114,6 +114,46 @@ def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[S
                 context.__exit__(type(error), error, error.__traceback__)
         except Exception:
             _log("Logfire could not finish tracing the session.", level="WARN")
+
+
+@contextmanager
+def session_trace(session_id, settings, emit):
+    try:
+        logfire = configure_logfire(settings)
+    except Exception:
+        logfire = None
+        emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
+    try:
+        trace_context = (
+            _open_session_trace(session_id, settings, emit=emit)
+            if logfire else nullcontext()
+        )
+        with trace_context as trace:
+            yield trace
+    finally:
+        if logfire is not None:
+            try:
+                if not logfire.force_flush(timeout_millis=1500):
+                    _log("Logfire did not finish exporting the session.", level="WARN")
+            except Exception:
+                _log("Logfire could not finish exporting the session.", level="WARN")
+
+
+def configured_tools(workspace, execution, settings, activity) -> ToolRegistry:
+    # A project .env cannot approve extra models or public destinations.
+    for key in ("CIPHER_RESEARCH_HOSTS", "CIPHER_AGENT_MODELS"):
+        settings[key] = os.environ.get(key, "")
+    tools: ToolRegistry
+    if execution == "microvm":
+        tools = MicroVMTools.configured(workspace, settings, activity=activity)
+    else:
+        tools = WorkspaceTools(workspace)
+        if os.environ.get("CIPHER_SOCRATICODE_ROOT"):
+            # A checkout's .env must never choose an executable.
+            from coding_agent.socraticode import configure
+
+            tools = configure(tools, os.environ)
+    return tools
 
 
 async def _serve(
@@ -259,16 +299,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
         _emit({"type": "execution_mode", "mode": execution})
         try:
-            tools: ToolRegistry
-            if execution == "microvm":
-                tools = MicroVMTools.configured(args.workspace, settings, activity=_sandbox_activity)
-            else:
-                tools = WorkspaceTools(args.workspace)
-                if os.environ.get("CIPHER_SOCRATICODE_ROOT"):
-                    # A checkout's .env must never choose an executable.
-                    from coding_agent.socraticode import configure
-
-                    tools = configure(tools, os.environ)
+            tools = configured_tools(args.workspace, execution, settings, _sandbox_activity)
         except OSError:
             _error("Choose an existing workspace directory.")
             return 1
@@ -285,33 +316,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             _error(f"The model could not be configured ({type(error).__name__}).")
             return 1
 
-        # A project .env cannot approve extra models or public destinations.
-        for key in ("CIPHER_RESEARCH_HOSTS", "CIPHER_AGENT_MODELS"):
-            settings[key] = os.environ.get(key, "")
         try:
             recording = None if execution == "microvm" else Recording(
                 recording_directory(settings),
                 lambda message: _emit({"type": "warning", "message": message}),
             )
-            try:
-                logfire = configure_logfire(settings)
-            except Exception:
-                logfire = None
-                _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
-            try:
-                trace_context = (
-                    _open_session_trace(recording.session_id if recording else uuid4().hex, settings)
-                    if logfire else nullcontext()
-                )
-                with trace_context as trace:
-                    return asyncio.run(_serve(model, tools, recording, trace, settings))
-            finally:
-                if logfire is not None:
-                    try:
-                        if not logfire.force_flush(timeout_millis=1500):
-                            _log("Logfire did not finish exporting the session.", level="WARN")
-                    except Exception:
-                        _log("Logfire could not finish exporting the session.", level="WARN")
+            with session_trace(recording.session_id if recording else uuid4().hex, settings, _emit) as trace:
+                return asyncio.run(_serve(model, tools, recording, trace, settings))
         except KeyboardInterrupt:
             return 130
     except BrokenPipeError:
