@@ -1,5 +1,8 @@
 # Task approvals in Cipher
 
+This guide covers the interactive terminal. See [the CLI guide](CLI.md) for
+unattended runs, which apply safe edits even when verification cannot run.
+
 Read [the supervisor guide](docs/plans/cipher-subagents-review.md) for agent controls, role permissions, budgets and verification.
 
 ## Local
