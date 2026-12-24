@@ -63,6 +63,7 @@ class Spending:
         self._guest_start = self._guest_stop = None
         self._start = monotonic()
         self._total = _Usage()
+        self._prior_infra = Decimal(0)
         self._reserved = Decimal(0)
         self._released = asyncio.Event()
         self.begin_prompt()
@@ -85,20 +86,46 @@ class Spending:
         return {"tokens": entry.tokens, "cost": _dollars(entry.cost)}
 
     def totals(self) -> dict:
-        return self._totals(self._total, self._start, Decimal(0))
+        return self._totals(self._total, self._start, self._prior_infra)
 
     def prompt_totals(self) -> dict:
-        return self._totals(self._prompt, self._prompt_start, self._previous_infra)
+        return self._totals(self._prompt, self._prompt_start, -self._previous_infra
+                            if self._previous_infra is not None else None)
 
-    def _totals(self, usage, start, previous):
+    def _totals(self, usage, start, offset):
         now = monotonic()
         infra = self._infrastructure(now)
         return {
             "elapsed_ms": int((now - start) * 1000),
             "tokens": usage.tokens,
             "model_cost": _dollars(usage.cost),
-            "infrastructure_cost": None if infra is None or previous is None else float(infra - previous),
+            "infrastructure_cost": None if infra is None or offset is None else float(infra + offset),
         }
+
+    def checkpoint(self) -> dict:
+        """Keep exact billed amounts across runs without carrying active reservations."""
+        infra = self._infrastructure(monotonic())
+        total = None if infra is None or self._prior_infra is None else infra + self._prior_infra
+        return {
+            "tokens": self._total.tokens,
+            "model": str(self._total.cost) if self._total.cost is not None else None,
+            "infrastructure": str(total) if total is not None else None,
+        }
+
+    def restore(self, checkpoint: dict) -> None:
+        def amount(key):
+            if checkpoint[key] is None:
+                return None
+            value = _setting(checkpoint, key)
+            if value is None:
+                raise ValueError("Missing saved session cost.")
+            return value
+
+        tokens = checkpoint["tokens"]
+        if type(tokens) is not int or tokens < 0:
+            raise ValueError("Invalid saved token count.")
+        self._total = _Usage(tokens, amount("model"))
+        self._prior_infra = amount("infrastructure")
 
     def _infrastructure(self, now):
         if self._guest_start is None:
@@ -114,7 +141,9 @@ class Spending:
             return maximum
         if not self._hourly:
             raise BudgetExceeded("Set CIPHER_MICROVM_HOURLY_USD to bound guest spending before launch.")
-        seconds = int((self._infra_limit - self._launch) * 3600 / self._hourly)
+        if self._prior_infra is None:
+            raise BudgetExceeded("Cannot confirm previous MicroVM charges.")
+        seconds = int((self._infra_limit - self._prior_infra - self._launch) * 3600 / self._hourly)
         if seconds < 1:
             raise BudgetExceeded("The infrastructure budget cannot cover a MicroVM launch.")
         return min(seconds, maximum)
