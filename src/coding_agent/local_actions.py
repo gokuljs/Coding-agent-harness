@@ -22,6 +22,10 @@ from .tools import (
 _FILE_ACTIONS = {"read": _Read, "write": _Write, "edit": _Edit}
 
 
+class ActionBlocked(RuntimeError):
+    """A request cannot proceed inside the selected isolation boundary."""
+
+
 def _bash_request(arguments: dict) -> _LocalBash:
     try:
         return _LocalBash.model_validate(arguments)
@@ -149,6 +153,7 @@ class LocalActions:
 
     async def prepare(
         self, name: str, arguments: dict, *, guard: Callable[[], None] | None = None,
+        unattended: bool = False,
     ) -> PreparedTool:
         if name == "command_output" and self.copy:
             return await self.copy.prepare(name, arguments)
@@ -160,6 +165,8 @@ class LocalActions:
             path = _checked_path(request.path)
             if path.is_absolute():
                 if not path.is_relative_to(self.tools.root):
+                    if unattended:
+                        raise ActionBlocked("Access outside the selected workspace is blocked.")
                     external = WorkspaceTools(Path("/"), runtime=self.tools.runtime, single_link=True)
                     return _external_file(external, name, request)
                 arguments = {**arguments, "path": str(path.relative_to(self.tools.root))}
@@ -174,6 +181,8 @@ class LocalActions:
                     await _blocking(self._start)
         except OSError as exc:
             reason = str(exc) if isinstance(exc, IsolationError) else "Could not verify native isolation."
+            if unattended:
+                raise ActionBlocked("Could not verify native isolation.") from exc
             if name in {"bash", "grep", "glob"}:
                 raise WorkspaceToolError(f"Command blocked. {reason}") from exc
             # Preserve normal diff review without advertising automatic execution.

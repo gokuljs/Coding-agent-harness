@@ -101,4 +101,5 @@ class PromptWorkspace:
         # The patch owns the exact bytes that were checked. Do not re-read
         # the private tree after approval or silently rebase onto user edits.
         patch.apply()
+        session.result.files_modified = patch.file_count
         return ""

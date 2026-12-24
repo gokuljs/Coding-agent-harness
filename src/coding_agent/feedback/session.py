@@ -28,6 +28,7 @@ class VerificationSession:
         self.engine = engine
         self.approve = approve
         self.remote = remote
+        self.observed_files: list[dict] | None = None
         self.dependencies = dependencies
         self.mirror = None
         if remote is not None:
@@ -64,9 +65,10 @@ class VerificationSession:
         return observed
 
     async def refresh(self) -> Snapshot:
-        await self.remote.ensure_started()
-        snapshot = await self.remote._send("/workspace")
-        return await asyncio.to_thread(self._materialize, snapshot["files"])
+        files = await self.remote.snapshot_files()
+        observed = await asyncio.to_thread(self._materialize, files)
+        self.observed_files = files
+        return observed
 
     async def query(self, arguments):
         if self.remote:

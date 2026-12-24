@@ -11,11 +11,12 @@ async function main() {
     options: {
       workspace: { type: "string", short: "w" },
       execution: { type: "string" },
+      resume: { type: "string" },
       help: { type: "boolean", short: "h" },
     },
   })
   if (values.help) {
-    console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--dev]")
+    console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--resume <id>] [--dev]")
     console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
     console.log("In Cipher, /workspace <directory> starts a fresh session in that folder.")
     return
@@ -28,11 +29,17 @@ async function main() {
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
+  let resume = values.resume
   renderer.once("destroy", () => root.unmount())
   root.render(
     <App
       workspace={workspace}
-      workerFor={(folder) => workerLauncher(projectRoot, folder, devLogPath, values.execution)}
+      workerFor={(folder) => (receive, disconnected) => {
+        // A workspace switch always starts a new session.
+        const launch = workerLauncher(projectRoot, folder, devLogPath, values.execution, resume)
+        resume = undefined
+        return launch(receive, disconnected)
+      }}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}
     />,

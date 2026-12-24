@@ -33,7 +33,7 @@ export async function readWorkerEvents(
 }
 
 export function workerLauncher(
-  projectRoot: string, workspace: string, devLogPath?: string, execution?: string,
+  projectRoot: string, workspace: string, devLogPath?: string, execution?: string, resume?: string,
 ): StartWorker {
   return (receive, disconnected) => {
     const cmd = [
@@ -42,6 +42,7 @@ export function workerLauncher(
       "coding-agent-worker", "--workspace", workspace,
     ]
     if (execution !== undefined) cmd.push("--execution", execution)
+    if (resume !== undefined) cmd.push("--resume", resume)
     const child = Bun.spawn({
       cmd,
       cwd: projectRoot,

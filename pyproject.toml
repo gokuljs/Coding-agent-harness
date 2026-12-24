@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+cipher = "coding_agent.cli:main"
 coding-agent-eval = "coding_agent.evals:main"
 coding-agent-replay = "coding_agent.replay:main"
 coding-agent-worker = "coding_agent.worker:main"

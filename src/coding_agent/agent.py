@@ -48,7 +48,7 @@ from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
 from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
-from coding_agent.local_actions import LocalActions
+from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
@@ -80,6 +80,11 @@ class ToolRegistry(Protocol):
 
 
 class ReviewedPatch(Protocol):
+    snapshot: list[dict]
+
+    @property
+    def file_count(self) -> int: ...
+
     @property
     def preview(self) -> str: ...
 
@@ -125,6 +130,24 @@ StageKind = Literal["model", "tool", "approval"]
 StageOutcome = Literal["completed", "failed", "approved", "denied", "interrupted"]
 TurnOutcome = Literal["completed", "failed", "interrupted"]
 
+_BLOCKED = ToolDefinition(
+    name="report_blocker",
+    description="Stop the task when essential information or access is missing. Explain what is needed.",
+    parameters_json_schema={
+        "type": "object", "properties": {"reason": {"type": "string"}},
+        "required": ["reason"], "additionalProperties": False,
+    },
+)
+
+
+@dataclass
+class TurnResult:
+    outcome: TurnOutcome = "failed"
+    error_type: str | None = None
+    message: str = ""
+    verification: str = "not_required"
+    files_modified: int = 0
+
 
 @dataclass
 class _Stage:
@@ -149,7 +172,10 @@ class AgentSession:
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
         sandbox_activity: Callable[[str, str], None] | None = None,
         review_patch: Callable[[], Awaitable[ReviewedPatch | None]] | None = None,
+        unattended: bool = False,
     ) -> None:
+        self.unattended = unattended
+        self._blocker: ActionBlocked | BudgetExceeded | None = None
         self._project = project
         self.trust = trust or TrustStore()
         self.feedback = feedback
@@ -214,6 +240,17 @@ class AgentSession:
         self._pending_count = 0
         self._history_change: str | None = None
         self._fresh_results = False
+        self.result = TurnResult()
+
+    async def run_prompt(self, text: str) -> TurnResult:
+        """Run a single prompt through the normal queue and wait for cleanup."""
+        if self._closed or self._task is not None or self._command:
+            raise RuntimeError("A single prompt requires an idle session.")
+        if not text.strip():
+            raise ValueError("Enter a nonempty prompt.")
+        await self.handle({"type": "prompt", "text": text})
+        await self._task
+        return self.result
 
     def enable_supervision(self, settings: dict[str, str], *, roles=None):
         if self._supervisor or not self.verification:
@@ -230,6 +267,13 @@ class AgentSession:
         sections = self._project.sections() if self._project else ()
         if self._supervisor:
             tools, guide = self._supervisor.context(self, tools)
+            sections = (*sections, ("instructions", guide))
+        if self._owner.unattended:
+            guide = ("Run unattended. Make reasonable assumptions and never ask for input. "
+                     "Work inside the selected sandbox. The host Git repository is unavailable. ")
+            if not self._specialist:
+                tools = [*tools, _BLOCKED]
+                guide += "If you cannot finish, call report_blocker with a concrete reason."
             sections = (*sections, ("instructions", guide))
         request = prepare_request(history, tools, sections=sections)
         if self.feedback:
@@ -633,6 +677,9 @@ class AgentSession:
         protected = destructive_git("verification", {"argv": request.argv})
         local = (not protected and self._in_turn and self.verification is not None
                  and self.verification.isolated)
+        if self._owner.unattended:
+            return local or (not protected and self._in_turn and self._sandbox_activity is not None
+                             and getattr(self._tools, "automatic_ready", False) is True)
         if local and self._owner._approve_all:
             self.verification.guard_launch = self._grant_guard()
             return True
@@ -759,6 +806,8 @@ class AgentSession:
             self._message("assistant", "Sandbox patch applied locally.")
 
     async def _run_turn(self, prompt: str) -> None:
+        self.result = TurnResult()
+        self._blocker = None
         self._turn_id += 1
         self._denials.clear()
         if self._supervisor:
@@ -798,7 +847,14 @@ class AgentSession:
             self._in_turn = False
             try:
                 await self._finish_task(outcome)
+            except Exception:
+                if not self.unattended:
+                    raise
+                outcome, error_type = "failed", "CleanupFailed"
+                self.result.message = f"{self.result.message}\nCould not confirm sandbox cleanup.".strip()
             finally:
+                self.result.outcome = outcome
+                self.result.error_type = error_type
                 self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
     async def _finish_task(self, outcome: TurnOutcome) -> None:
@@ -834,6 +890,8 @@ class AgentSession:
                 try:
                     await finish(keep)
                 except Exception:
+                    if self.unattended:
+                        raise
                     self._error("Could not confirm MicroVM cleanup. Restart the sandbox before continuing.")
 
     def _service_result(self, arguments, result):
@@ -934,11 +992,13 @@ class AgentSession:
             engine.max_repair_attempts = settings.max_repair_attempts
             checks = await engine.dispatch("completion_requested")
             if checks and await engine.refresh_changes():
-                return Verdict("unverified", "The workspace changed during verification.")
+                return Verdict("unverified", "The workspace changed during verification.", unsafe_workspace=True)
+        except BudgetExceeded:
+            raise
         except (ValueError, OSError):
-            return Verdict("unverified", "Check the workspace and its verification settings.")
+            return Verdict("unverified", "Check the workspace and its verification settings.", unsafe_workspace=True)
         except (RuntimeError, KeyError, TypeError):
-            return Verdict("unverified", "Could not confirm the current workspace contents.")
+            return Verdict("unverified", "Could not confirm the current workspace contents.", unsafe_workspace=True)
         verdict = assess(engine, checks)
         if verdict.action == "blocked":
             if engine.repair_attempts >= engine.max_repair_attempts:
@@ -954,6 +1014,43 @@ class AgentSession:
 
     def _repair_stop(self) -> bool:
         return bool(self.feedback and self.feedback.exhausted)
+
+    async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
+        """Finish both successful and unverified patches before sandbox teardown."""
+        failed = verdict is not None and verdict.action != "pass"
+        if verdict:
+            self.result.verification = {"pass": "passed", "blocked": "failed",
+                                        "unverified": "unverified"}[verdict.action]
+        try:
+            if self._supervisor and self._supervisor.conflicts:
+                raise ActionBlocked("Unresolved specialist conflict.")
+            if verdict and verdict.unsafe_workspace:
+                raise ActionBlocked(verdict.detail)
+            if self._workspace:
+                await self._workspace.publish(self)
+            elif self._review_patch and getattr(self._tools, "vm_id", None):
+                if not self._tools.automatic_ready:
+                    raise ActionBlocked("MicroVM isolation could not be confirmed.")
+                patch = await self._review_patch()
+                if patch:
+                    if not self.verification or patch.snapshot != self.verification.observed_files:
+                        raise ActionBlocked("The MicroVM workspace changed after verification.")
+                    await patch.apply()
+                    self.result.files_modified = patch.file_count
+        except BudgetExceeded:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            message = f"Could not apply changes. {error}"
+            self._message("assistant", message)
+            if isinstance(self._history[-1], ModelResponse):
+                self._history[-1] = ModelResponse(parts=[TextPart(message)])
+            return "failed", "PublicationFailed"
+        if failed:
+            answer = f"Verification {self.result.verification}. {verdict.detail}"
+            if isinstance(self._history[-1], ModelResponse):
+                self._history[-1] = ModelResponse(parts=[TextPart(answer)])
+        self._message("assistant", answer)
+        return ("failed", "VerificationIncomplete") if failed else ("completed", None)
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._argument_errors.clear()
@@ -992,11 +1089,16 @@ class AgentSession:
                         self._private = True
                         self._record("verification", {"action": verdict.action})
                         if verdict.action == "retry":
+                            if self.unattended:
+                                self._send({"type": "repair", "attempt": self.feedback.repair_attempts + 1})
                             # Keep the last genuine tool results as the next request.
                             self._history.pop()
                             if self._meter:
                                 self._meter.reset()
                             continue
+                    if self.unattended:
+                        return await self._publish_unattended(verdict, text)
+                    if verdict:
                         if verdict.action != "pass":
                             text = f"Unverified · {verdict.detail}"
                             if self._workspace:
@@ -1038,8 +1140,16 @@ class AgentSession:
                 break
 
             revision = self.feedback.state.revision if self.feedback else None
-            results = [await self._run_tool(call) for call in calls]
+            results = []
+            for call in calls:
+                reason = str(self._blocker) if self._blocker else None
+                results.append(await self._run_tool(call, skip_reason=reason))
             self._record_tool_results(results)
+            if isinstance(self._blocker, BudgetExceeded):
+                raise self._blocker
+            if self._blocker:
+                self._message("assistant", str(self._blocker))
+                return "failed", "TaskBlocked"
             if self.feedback:
                 await self.feedback.finish_batch()
                 if self.feedback.repairs:
@@ -1052,6 +1162,10 @@ class AgentSession:
                 self._record("verification_stop", {})
                 attempts = self.feedback.repair_attempts if self.feedback else 0
                 detail = feedback_summary(self.feedback) if self.feedback else ""
+                if self.unattended:
+                    return await self._publish_unattended(
+                        Verdict("blocked", f"Stopped after {attempts} repair attempts. {detail}")
+                    )
                 if self._workspace:
                     detail += await self._workspace.publish(self, "Repair attempts exhausted.")
                 self._message("assistant", f"Unverified after {attempts} repair attempts.\n{detail}")
@@ -1201,6 +1315,11 @@ class AgentSession:
             arguments = self._arguments(call)
             self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
             try:
+                if self.unattended and name == _BLOCKED.name:
+                    reason = arguments.get("reason")
+                    if not isinstance(reason, str) or not reason.strip():
+                        raise ToolArgumentError("Give a reason for stopping.")
+                    raise ActionBlocked(reason.strip())
                 special = self._supervisor.prepare(self, name, arguments) if self._supervisor else None
                 if self._local and self.verification and not self._specialist:
                     staged = name in {"write", "edit", "bash"} or (
@@ -1226,7 +1345,8 @@ class AgentSession:
                 elif self._services and name in {"terminal", "service"}:
                     prepared = await self._services.prepare(name, arguments)
                 elif self._local and name in {"read", "grep", "glob", "write", "edit", "bash", "command_output"}:
-                    prepared = await self._local.prepare(name, arguments, guard=check_grant)
+                    prepared = await self._local.prepare(name, arguments, guard=check_grant,
+                                                         unattended=self._owner.unattended)
                 elif self._sandbox_activity is None:
                     prepared = await self._tools.prepare(name, arguments)
                 else:
@@ -1247,6 +1367,14 @@ class AgentSession:
                         and not destructive_git(name, arguments))
             remote = self._sandbox_activity is not None
             automatic = eligible and (getattr(self._tools, "automatic_ready", False) if remote else self._owner._approve_all)
+            if self._owner.unattended and approval is not None:
+                if destructive_git(name, arguments):
+                    raise ActionBlocked("Destructive Git operations are blocked.")
+                if remote and not getattr(self._tools, "automatic_ready", False):
+                    raise ActionBlocked("The MicroVM is not trusted and isolated for unattended work.")
+                if name not in {"write", "edit", "delete", "bash", "terminal", "service", "browser", "verify_http"}:
+                    raise ActionBlocked(f"{name} requires interactive review.")
+                automatic = True
             self._record("tool_prepared", {
                 "approval": approval, **({"auto_eligible": True} if eligible else {}),
                 **({"automatic": True} if automatic else {}),
@@ -1303,6 +1431,9 @@ class AgentSession:
                         "truncated": result.truncated, "timed_out": result.timed_out,
                     }
                 self._record("tool_executed", payload, tool_call_id=call_id)
+        except (ActionBlocked, BudgetExceeded) as error:
+            self._blocker = error
+            return self._finish_tool(call, str(error), "denied" if isinstance(error, ActionBlocked) else "interrupted")
         except ToolArgumentError as error:
             # Give the model immediate feedback and show only unresolved errors in chat.
             self._argument_errors[name] = f"Tool error: {error}"
@@ -1321,6 +1452,8 @@ class AgentSession:
         self, name: str, details: str, *, tool_call_id: str, allow_all: bool = False,
     ) -> ApprovalDecision:
         owner = self._owner
+        if owner.unattended:
+            return "approved" if name == "apply_changes" else "denied"
         async with owner._approval_lock:
             if owner._closed or owner._steering:
                 return "steered"
@@ -1442,6 +1575,7 @@ class AgentSession:
     def _message(self, role: str, text: str) -> None:
         if role == "assistant" and self._in_turn:
             self._report_argument_errors()
+            self.result.message = text
         self._emit({"type": "message", "role": role, "text": text})
 
     def _report_argument_errors(self) -> None:
@@ -1450,4 +1584,6 @@ class AgentSession:
         self._argument_errors.clear()
 
     def _error(self, message: str) -> None:
+        if self._in_turn:
+            self.result.message = message
         self._emit({"type": "error", "message": message})

@@ -15,6 +15,7 @@ _DOCUMENTS = {".md", ".rst", ".txt"}
 class Verdict:
     action: Literal["pass", "blocked", "unverified", "retry"]
     detail: str = ""
+    unsafe_workspace: bool = False
 
 
 def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:

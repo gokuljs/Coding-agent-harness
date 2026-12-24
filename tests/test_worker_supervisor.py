@@ -63,3 +63,25 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         events = await self.serve({"CIPHER_MODEL_BUDGET_USD": "0"})
         self.assertFalse(hasattr(self, "tools"))
         self.assertIn("budget is exhausted", str(events))
+
+    async def test_one_prompt_waits_for_the_supervisor_without_reading_stdin(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        events = []
+        session = worker.create_session(self, WorkspaceTools(root), events.append)
+        self.addAsyncCleanup(session.close)
+        session.enable_supervision({})
+        result = await session.run_prompt("inspect")
+        self.assertEqual((result.outcome, result.message, result.error_type), ("completed", "ready", None))
+        self.assertIn("delegate", self.tools)
+        self.assertTrue(any(e["type"] == "usage" for e in events))
+        self.assertEqual(events[-1]["phase"], "idle")
+
+    async def test_one_prompt_returns_structured_failure(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        session = worker.create_session(self, WorkspaceTools(root), lambda event: None)
+        self.addAsyncCleanup(session.close)
+        session.enable_supervision({"CIPHER_MODEL_BUDGET_USD": "0"})
+        result = await session.run_prompt("inspect")
+        self.assertEqual((result.outcome, result.error_type), ("failed", "BudgetExceeded"))
+        self.assertIn("budget is exhausted", result.message)
+        self.assertFalse(hasattr(self, "tools"))

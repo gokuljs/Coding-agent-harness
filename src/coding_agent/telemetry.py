@@ -162,6 +162,31 @@ class _Turn:
         return " · ".join(parts)
 
 
+@dataclass(frozen=True)
+class Invocation:
+    run_id: str
+    source: str
+    execution: str
+    resumed: bool
+
+
+class _RunTracer:
+    """Tag every span, including deferred transcript details and specialist calls."""
+
+    def __init__(self, tracer, session_id: str, invocation: Invocation):
+        self.tracer = tracer
+        self.attributes = {
+            _RUN_ID: invocation.run_id,
+            _CONVERSATION_ID: session_id,
+            "cipher.source": invocation.source,
+            "cipher.execution": invocation.execution,
+            "cipher.resumed": invocation.resumed,
+        }
+
+    def start_span(self, name, *, attributes=None, **kwargs):
+        return self.tracer.start_span(name, attributes={**(attributes or {}), **self.attributes}, **kwargs)
+
+
 class SessionTrace:
     def __init__(
         self,
@@ -171,9 +196,13 @@ class SessionTrace:
         requested_model: str | None = None,
         tracer: trace.Tracer | None = None,
         share_messages: bool = False,
+        invocation: Invocation | None = None,
     ) -> None:
         self.share_messages = share_messages
         self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
+        if invocation:
+            self._tracer = _RunTracer(self._tracer, session_id, invocation)
+        self._run_id = invocation.run_id if invocation else session_id
         self._session_id = session_id
         self._session_envelope = session_envelope
         self._requested_model = trace_payloads.model_label(requested_model)
@@ -209,11 +238,11 @@ class SessionTrace:
     def queue_prompt(self) -> None:
         self._turn_number += 1
         attributes = {
-            _RUN_ID: self._session_id,
+            _RUN_ID: self._run_id,
             _CONVERSATION_ID: self._session_id,
             "gen_ai.operation.name": "invoke_agent",
             "gen_ai.agent.name": "Cipher",
-            "gen_ai.agent.call.id": f"{self._session_id}:{self._turn_number}",
+            "gen_ai.agent.call.id": f"{self._run_id}:{self._turn_number}",
         }
         if self._requested_model:
             attributes[_REQUEST_MODEL] = self._requested_model
@@ -221,7 +250,7 @@ class SessionTrace:
         context = Context() if self._session_envelope else None
         span = self._tracer.start_span("invoke_agent Cipher", context=context, attributes=attributes)
         queue = self._tracer.start_span("Cipher prompt queue", context=self._context(span),
-                                        attributes={_RUN_ID: self._session_id})
+                                        attributes={_RUN_ID: self._run_id})
         self._queued.append((span, queue))
 
     def cancel_queued(self) -> None:
@@ -250,6 +279,7 @@ class SessionTrace:
         agent.attempts += 1
         child = SessionTrace(self._session_id, tracer=self._tracer, share_messages=self.share_messages,
                              requested_model=model or agent.requested_model)
+        child._run_id = self._run_id
         # Sum all attempts in the prompt. Only chat spans publish billable costs.
         child._turn = _Turn(agent.span, usage=turn.usage)
         child._attempt = agent.attempts
@@ -589,7 +619,7 @@ class SessionTrace:
             attributes={
                 **(attributes or {}),
                 **({"cipher.agent.attempt": self._attempt} if self._attempt else {}),
-                _RUN_ID: self._session_id,
+                _RUN_ID: self._run_id,
                 "cipher.sequence": event["sequence"],
                 "cipher.kind": event["kind"],
             },

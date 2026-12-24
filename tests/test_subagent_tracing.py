@@ -17,7 +17,7 @@ from coding_agent.context.limits import ModelLimits
 from coding_agent.context.project import ProjectContext
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.roles import BUILTINS
-from coding_agent.telemetry import SessionTrace
+from coding_agent.telemetry import Invocation, SessionTrace
 from coding_agent.tools import WorkspaceTools
 
 
@@ -33,7 +33,10 @@ class SubagentTracingTests(IsolatedAsyncioTestCase):
         provider = TracerProvider()
         self.addCleanup(provider.shutdown)
         provider.add_span_processor(SimpleSpanProcessor(self.exporter))
-        trace = self.enterContext(SessionTrace("test", tracer=provider.get_tracer("test"), share_messages=True))
+        trace = self.enterContext(SessionTrace(
+            "test", tracer=provider.get_tracer("test"), share_messages=True,
+            invocation=Invocation("run-2", "cli", "local", True),
+        ))
         self.events = asyncio.Queue()
         self.session = AgentSession(
             self, WorkspaceTools(self.root), self.events.put_nowait, telemetry=trace,
@@ -92,6 +95,12 @@ class SubagentTracingTests(IsolatedAsyncioTestCase):
             explorer=[ToolCallPart("read", {"path": "note.txt"}), TextPart(report)],
         )
         main = self.agent("invoke_agent Cipher")
+        for span in self.spans.values():
+            self.assertEqual(span.attributes["gen_ai.conversation.id"], "test", span.name)
+            self.assertEqual(span.attributes["cipher.run_id"], "run-2", span.name)
+            self.assertEqual(span.attributes["cipher.source"], "cli", span.name)
+            self.assertEqual(span.attributes["cipher.execution"], "local", span.name)
+            self.assertTrue(span.attributes["cipher.resumed"], span.name)
         implementer = self.agent("Cipher agent 1 · implementer")
         explorer = self.agent("Cipher agent 2 · explorer")
         for child, caller in [(implementer, main), (explorer, implementer)]:

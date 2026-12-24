@@ -25,8 +25,9 @@ from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
 from coding_agent.sandbox_status import monitor_sandboxes
+from coding_agent.sessions import SessionError, open_session
 from coding_agent.settings import load_settings
-from coding_agent.telemetry import SessionTrace, configure_logfire
+from coding_agent.telemetry import Invocation, SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
 from coding_agent.trace_payloads import _mask_text
 
@@ -86,15 +87,16 @@ def _error(message: str) -> None:
 
 
 @contextmanager
-def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[SessionTrace | None]:
+def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None,
+                        invocation=None) -> Iterator[SessionTrace | None]:
     try:
         context = SessionTrace(
             session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
-            share_messages=True,
+            share_messages=True, invocation=invocation,
         )
         trace = context.__enter__()
     except Exception:
-        _emit({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
+        (emit or _emit)({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
         trace = None
     if trace is None:
         yield None
@@ -116,18 +118,60 @@ def _open_session_trace(session_id: str, settings: dict[str, str]) -> Iterator[S
             _log("Logfire could not finish tracing the session.", level="WARN")
 
 
+@contextmanager
+def session_trace(session_id, settings, emit, invocation):
+    try:
+        logfire = configure_logfire(settings)
+    except Exception:
+        logfire = None
+        emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
+    try:
+        trace_context = (
+            _open_session_trace(session_id, settings, emit=emit, invocation=invocation)
+            if logfire else nullcontext()
+        )
+        with trace_context as trace:
+            yield trace
+    finally:
+        if logfire is not None:
+            try:
+                if not logfire.force_flush(timeout_millis=1500):
+                    _log("Logfire did not finish exporting the session.", level="WARN")
+            except Exception:
+                _log("Logfire could not finish exporting the session.", level="WARN")
+
+
+def configured_tools(workspace, execution, settings, activity) -> ToolRegistry:
+    # A project .env cannot approve extra models or public destinations.
+    for key in ("CIPHER_RESEARCH_HOSTS", "CIPHER_AGENT_MODELS"):
+        settings[key] = os.environ.get(key, "")
+    tools: ToolRegistry
+    if execution == "microvm":
+        tools = MicroVMTools.configured(workspace, settings, activity=activity)
+    else:
+        tools = WorkspaceTools(workspace)
+        if os.environ.get("CIPHER_SOCRATICODE_ROOT"):
+            # A checkout's .env must never choose an executable.
+            from coding_agent.socraticode import configure
+
+            tools = configure(tools, os.environ)
+    return tools
+
+
 async def _serve(
     model: ModelClient,
     tools: ToolRegistry,
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
     settings: dict[str, str] | None = None,
+    saved=None,
 ) -> int:
     with monitor_sandboxes(_emit):
-        return await _run_session(model, tools, recording, trace, settings)
+        return await _run_session(model, tools, recording, trace, settings, saved)
 
 
-async def _run_session(model, tools, recording, trace, settings) -> int:
+def create_session(model, tools, emit, *, recording=None, trace=None, activity=None, unattended=False) -> AgentSession:
+    """Build the same agent and verification providers for either interface."""
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
     feedback = FeedbackEngine(tools.root, "microvm" if remote else "local")
@@ -147,7 +191,7 @@ async def _run_session(model, tools, recording, trace, settings) -> int:
                     if current.status == "failed":
                         break
         # Terminal-only progress excludes raw output, filenames and command arguments.
-        _emit({
+        emit({
             "type": "verification", "name": run.check.name.partition(":")[0][:32],
             "status": result.status, "duration_ms": result.duration_ms,
             "existing": len(feedback.comparison(run.check).existing) if run.check in feedback.state.results else 0,
@@ -156,24 +200,50 @@ async def _run_session(model, tools, recording, trace, settings) -> int:
 
     feedback.on_result = report_check
     session = AgentSession(
-        model, tools, _emit, observe=recording.observe if recording is not None else None,
+        model, tools, emit, unattended=unattended, observe=recording.observe if recording is not None else None,
         telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
-        sandbox_activity=_sandbox_activity if remote is not None else None,
+        sandbox_activity=activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
     session.configure_verification(remote)
     feedback.providers.append(ReviewProvider(
         feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
     ))
+    return session
+
+
+async def _run_session(model, tools, recording, trace, settings, saved) -> int:
+    remote = tools if isinstance(tools, MicroVMTools) else None
+    ready = False
+
+    def checkpoint():
+        if ready and saved:
+            try:
+                saved.save(session)
+            except (OSError, ValueError, TypeError):
+                _emit({"type": "warning", "message": "Could not save this session for resume."})
+
+    def receive(event):
+        if event.get("type") == "status" and event["phase"] == "idle":
+            checkpoint()
+        _emit(event)
+
+    session = create_session(model, tools, receive, recording=recording, trace=trace, activity=_sandbox_activity)
     stdin = sys.stdin.buffer
     transport = None
     reader = None
     try:
         try:
             session.enable_supervision(settings or {})
+            if saved:
+                saved.data.restore(session)
+                ready = True
+                for message in saved.data.transcript():
+                    _emit(message)
+                _emit({"type": "message", "role": "assistant", "text": f"Session ID: {saved.id}"})
         except ValueError as error:
             _error(str(error))
             return 1
@@ -229,12 +299,14 @@ async def _run_session(model, tools, recording, trace, settings) -> int:
                     await remote.close()
                 except RemoteError:
                     _log("Could not confirm sandbox shutdown; AWS cleanup is configured.", level="WARN")
+            checkpoint()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     execution_modes = ("local", "microvm")
     parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
-    parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Workspace directory")
+    parser.add_argument("--workspace", type=Path, help="Workspace directory")
+    parser.add_argument("--resume", help="Continue a local Cipher session")
     parser.add_argument("--execution", choices=execution_modes, help="Override CIPHER_EXECUTION (default: local)")
     args = parser.parse_args(argv)
 
@@ -246,71 +318,53 @@ def main(argv: Sequence[str] | None = None) -> int:
             _error(f"The settings could not be loaded ({type(error).__name__}).")
             return 1
 
-        execution = args.execution if args.execution is not None else settings.get("CIPHER_EXECUTION", "local")
-        if execution not in execution_modes:
-            _error("CIPHER_EXECUTION must be local or microvm.")
-            return 1
-        _emit({"type": "execution_mode", "mode": execution})
         try:
-            tools: ToolRegistry
-            if execution == "microvm":
-                tools = MicroVMTools.configured(args.workspace, settings, activity=_sandbox_activity)
-            else:
-                tools = WorkspaceTools(args.workspace)
-                if os.environ.get("CIPHER_SOCRATICODE_ROOT"):
-                    # A checkout's .env must never choose an executable.
-                    from coding_agent.socraticode import configure
-
-                    tools = configure(tools, os.environ)
-        except OSError:
-            _error("Choose an existing workspace directory.")
-            return 1
-        except ValueError as error:
-            _error(str(error) if execution == "microvm" else "Choose an existing workspace directory.")
-            return 1
-
-        try:
-            model = configured_model(settings)
-        except ProviderConfigurationError as error:
+            with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution) as saved:
+                return _start_interactive(settings, saved)
+        except SessionError as error:
             _error(str(error))
             return 1
-        except Exception as error:
-            _error(f"The model could not be configured ({type(error).__name__}).")
+        except OSError:
+            _error("Could not open local session storage.")
             return 1
-
-        # A project .env cannot approve extra models or public destinations.
-        for key in ("CIPHER_RESEARCH_HOSTS", "CIPHER_AGENT_MODELS"):
-            settings[key] = os.environ.get(key, "")
-        try:
-            recording = None if execution == "microvm" else Recording(
-                recording_directory(settings),
-                lambda message: _emit({"type": "warning", "message": message}),
-            )
-            try:
-                logfire = configure_logfire(settings)
-            except Exception:
-                logfire = None
-                _emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
-            try:
-                trace_context = (
-                    _open_session_trace(recording.session_id if recording else uuid4().hex, settings)
-                    if logfire else nullcontext()
-                )
-                with trace_context as trace:
-                    return asyncio.run(_serve(model, tools, recording, trace, settings))
-            finally:
-                if logfire is not None:
-                    try:
-                        if not logfire.force_flush(timeout_millis=1500):
-                            _log("Logfire did not finish exporting the session.", level="WARN")
-                    except Exception:
-                        _log("Logfire could not finish exporting the session.", level="WARN")
-        except KeyboardInterrupt:
-            return 130
     except BrokenPipeError:
         return 1
     finally:
         _log("Worker stopped.")
+
+
+def _start_interactive(settings, saved):
+    execution = saved.data.execution
+    _emit({"type": "execution_mode", "mode": execution})
+    try:
+        tools = configured_tools(saved.data.workspace, execution, settings, _sandbox_activity)
+    except OSError:
+        _error("Choose an existing workspace directory.")
+        return 1
+    except ValueError as error:
+        _error(str(error) if execution == "microvm" else "Choose an existing workspace directory.")
+        return 1
+
+    try:
+        model = configured_model(settings)
+    except ProviderConfigurationError as error:
+        _error(str(error))
+        return 1
+    except Exception as error:
+        _error(f"The model could not be configured ({type(error).__name__}).")
+        return 1
+
+    try:
+        recording = None if execution == "microvm" else Recording(
+            recording_directory(settings),
+            lambda message: _emit({"type": "warning", "message": message}),
+        )
+        run_id = recording.session_id if recording else uuid4().hex
+        invocation = Invocation(run_id, "tui", execution, bool(saved.data.messages))
+        with session_trace(saved.id, settings, _emit, invocation) as trace:
+            return asyncio.run(_serve(model, tools, recording, trace, settings, saved))
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

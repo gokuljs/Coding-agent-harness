@@ -245,6 +245,10 @@ class TaskChanges:
     needs_approval: bool
 
     @property
+    def file_count(self) -> int:
+        return self._files.file_count
+
+    @property
     def empty(self) -> bool:
         return self._files.empty and not self._created and not self._removed
 

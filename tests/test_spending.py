@@ -39,6 +39,29 @@ class Model:
 
 
 class SessionSpending(unittest.IsolatedAsyncioTestCase):
+    async def test_resume_counts_prior_spending_only_against_session_budget(self):
+        first = Spending({})
+        await first.wrap(Model(reply("0.20"))).request([], [])
+        resumed = Spending({"CIPHER_MODEL_BUDGET_USD": "0.30", "CIPHER_MODEL_MAX_CALL_USD": "0.10"})
+        resumed.restore(first.checkpoint())
+        await resumed.wrap(Model(reply("0.10"))).request([], [])
+        self.assertEqual(resumed.prompt_totals()["tokens"], 17)
+        self.assertEqual(resumed.totals()["tokens"], 34)
+        self.assertEqual(resumed.prompt_totals()["model_cost"], 0.1)
+        with self.assertRaises(BudgetExceeded):
+            resumed.check()
+
+    async def test_resume_deducts_prior_guest_charges_before_launch(self):
+        resumed = Spending({"CIPHER_INFRA_BUDGET_USD": "1", "CIPHER_MICROVM_HOURLY_USD": "3.6",
+                            "CIPHER_MICROVM_LAUNCH_USD": "0.10"})
+        resumed.restore({"tokens": 0, "model": "0", "infrastructure": "0.80"})
+        self.assertEqual(resumed.guest_lifetime(3600), 100)
+        self.assertEqual(resumed.totals()["infrastructure_cost"], 0.8)
+        self.assertEqual(resumed.prompt_totals()["infrastructure_cost"], 0)
+        resumed.restore({"tokens": 0, "model": "0", "infrastructure": None})
+        with self.assertRaises(BudgetExceeded):
+            resumed.guest_lifetime(3600)
+
     async def test_rerouting_one_model_counts_calls_once_and_keeps_tasks_separate(self):
         spending = Spending({}, None)
         model = Model(reply("0.1"), reply("0.2"), reply("0.3"))
