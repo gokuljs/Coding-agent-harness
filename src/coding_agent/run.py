@@ -150,6 +150,8 @@ def run_task(args, load_settings):
             model = configured_model(settings)
             try:
                 tools = configured_tools(workspace, result.execution, settings, activity=None)
+                if isinstance(tools, MicroVMTools):
+                    tools.require_trusted_image()
             except ValueError as error:
                 raise ProviderConfigurationError(str(error)) from error
             output.emit({"type": "started", "provider": result.provider, "model": result.model,

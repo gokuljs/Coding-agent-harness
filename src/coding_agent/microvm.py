@@ -228,6 +228,10 @@ class MicroVMTools:
     def automatic_ready(self) -> bool:
         return self._trusted_image and self._isolated and not self._closed
 
+    def require_trusted_image(self) -> None:
+        if not self._trusted_image:
+            raise ValueError("Pin the MicroVM image ARN and version in the shell for unattended runs.")
+
     def report(self, label: str, text: str) -> None:
         if self.activity is not None:
             self.activity(label, text)

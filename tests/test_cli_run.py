@@ -53,6 +53,17 @@ class RunCommand(unittest.TestCase):
         self.assertEqual(code, 2)
         self.provider.assert_not_called()
 
+    def test_untrusted_guest_is_rejected_before_upload(self):
+        self.settings.update(CIPHER_MICROVM_IMAGE_ARN="arn:aws:lambda:region:1:microvm-image:unknown",
+                             CIPHER_MICROVM_IMAGE_VERSION="1")
+        with patch.dict(os.environ, {}, clear=True), patch("coding_agent.microvm.MicroVMTools._initialize") as upload:
+            os.environ["XDG_STATE_HOME"] = str(self.state)
+            code, text = self.invoke("inspect", "--execution", "microvm")
+        self.assertEqual(code, 2, text)
+        self.assertIn("Pin the MicroVM image", text)
+        self.request.assert_not_awaited()
+        upload.assert_not_awaited()
+
     def test_budget_limit(self):
         self.settings["CIPHER_MODEL_BUDGET_USD"] = "0"
         self.assertEqual(self.invoke("inspect")[0], 4)
