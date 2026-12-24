@@ -107,6 +107,10 @@ class WorkspacePatch:
     _changes: tuple[_Change, ...]
 
     @property
+    def file_count(self) -> int:
+        return len(self._changes)
+
+    @property
     def empty(self) -> bool:
         return not self._changes
 

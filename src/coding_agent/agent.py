@@ -81,6 +81,9 @@ class ToolRegistry(Protocol):
 
 class ReviewedPatch(Protocol):
     @property
+    def file_count(self) -> int: ...
+
+    @property
     def preview(self) -> str: ...
 
     async def apply(self) -> None: ...
@@ -140,6 +143,8 @@ class TurnResult:
     outcome: TurnOutcome = "failed"
     error_type: str | None = None
     message: str = ""
+    verification: str = "not_required"
+    files_modified: int = 0
 
 
 @dataclass
@@ -978,11 +983,13 @@ class AgentSession:
             engine.max_repair_attempts = settings.max_repair_attempts
             checks = await engine.dispatch("completion_requested")
             if checks and await engine.refresh_changes():
-                return Verdict("unverified", "The workspace changed during verification.")
+                return Verdict("unverified", "The workspace changed during verification.", unsafe_workspace=True)
+        except BudgetExceeded:
+            raise
         except (ValueError, OSError):
-            return Verdict("unverified", "Check the workspace and its verification settings.")
+            return Verdict("unverified", "Check the workspace and its verification settings.", unsafe_workspace=True)
         except (RuntimeError, KeyError, TypeError):
-            return Verdict("unverified", "Could not confirm the current workspace contents.")
+            return Verdict("unverified", "Could not confirm the current workspace contents.", unsafe_workspace=True)
         verdict = assess(engine, checks)
         if verdict.action == "blocked":
             if engine.repair_attempts >= engine.max_repair_attempts:
@@ -998,6 +1005,41 @@ class AgentSession:
 
     def _repair_stop(self) -> bool:
         return bool(self.feedback and self.feedback.exhausted)
+
+    async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
+        """Finish both successful and unverified patches before sandbox teardown."""
+        failed = verdict is not None and verdict.action != "pass"
+        if verdict:
+            self.result.verification = {"pass": "passed", "blocked": "failed",
+                                        "unverified": "unverified"}[verdict.action]
+        try:
+            if self._supervisor and self._supervisor.conflicts:
+                raise ActionBlocked("Unresolved specialist conflict.")
+            if verdict and verdict.unsafe_workspace:
+                raise ActionBlocked(verdict.detail)
+            if self._workspace:
+                await self._workspace.publish(self)
+            elif self._review_patch and getattr(self._tools, "vm_id", None):
+                if not self._tools.automatic_ready:
+                    raise ActionBlocked("MicroVM isolation could not be confirmed.")
+                patch = await self._review_patch()
+                if patch:
+                    await patch.apply()
+                    self.result.files_modified = patch.file_count
+        except BudgetExceeded:
+            raise
+        except (OSError, ValueError, RuntimeError) as error:
+            message = f"Could not apply changes. {error}"
+            self._message("assistant", message)
+            if isinstance(self._history[-1], ModelResponse):
+                self._history[-1] = ModelResponse(parts=[TextPart(message)])
+            return "failed", "PublicationFailed"
+        if failed:
+            answer = f"Verification {self.result.verification}. {verdict.detail}"
+            if isinstance(self._history[-1], ModelResponse):
+                self._history[-1] = ModelResponse(parts=[TextPart(answer)])
+        self._message("assistant", answer)
+        return ("failed", "VerificationIncomplete") if failed else ("completed", None)
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._argument_errors.clear()
@@ -1041,6 +1083,9 @@ class AgentSession:
                             if self._meter:
                                 self._meter.reset()
                             continue
+                    if self.unattended:
+                        return await self._publish_unattended(verdict, text)
+                    if verdict:
                         if verdict.action != "pass":
                             text = f"Unverified · {verdict.detail}"
                             if self._workspace:
@@ -1099,6 +1144,10 @@ class AgentSession:
                 self._record("verification_stop", {})
                 attempts = self.feedback.repair_attempts if self.feedback else 0
                 detail = feedback_summary(self.feedback) if self.feedback else ""
+                if self.unattended:
+                    return await self._publish_unattended(
+                        Verdict("blocked", f"Stopped after {attempts} repair attempts. {detail}")
+                    )
                 if self._workspace:
                     detail += await self._workspace.publish(self, "Repair attempts exhausted.")
                 self._message("assistant", f"Unverified after {attempts} repair attempts.\n{detail}")

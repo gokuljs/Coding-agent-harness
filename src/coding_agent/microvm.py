@@ -118,6 +118,10 @@ class RemotePatch:
     snapshot: list[dict[str, Any]]
 
     @property
+    def file_count(self) -> int:
+        return self.patch.file_count
+
+    @property
     def preview(self) -> str:
         return self.patch.preview
 
