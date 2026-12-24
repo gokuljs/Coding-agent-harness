@@ -1078,6 +1078,8 @@ class AgentSession:
                         self._private = True
                         self._record("verification", {"action": verdict.action})
                         if verdict.action == "retry":
+                            if self.unattended:
+                                self._send({"type": "repair", "attempt": self.feedback.repair_attempts + 1})
                             # Keep the last genuine tool results as the next request.
                             self._history.pop()
                             if self._meter:

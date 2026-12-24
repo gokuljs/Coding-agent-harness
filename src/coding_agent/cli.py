@@ -25,6 +25,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--execution", choices=("local", "microvm"), default=argparse.SUPPRESS)
     run.add_argument("--provider", help="Use this provider for the task.")
     run.add_argument("--model", help="Use this model ID on the selected provider.")
+    run.add_argument("--output", choices=("text", "json", "stream-json"), default="text")
     args = parser.parse_args(argv)
     if args.command is None:
         launcher = CHECKOUT / "start.sh"

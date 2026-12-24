@@ -1,4 +1,5 @@
 import io
+import json
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -58,3 +59,38 @@ class RunCommand(unittest.TestCase):
         code, text = self.invoke("inspect")
         self.assertEqual(code, 5)
         self.assertIn("Missing spec", text)
+
+    def test_single_result_with_unverified_changes(self):
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("write", {"path": "module.py", "content": "value = 1"})]),
+            ModelResponse([TextPart("Done")]),
+        ]
+        code, output = self.invoke("make changes", "--output", "json")
+        result = json.loads(output)
+        self.assertEqual((code, result["verification"], result["status"]), (3, "unverified", "unverified"))
+        self.assertEqual(result["files_modified"], 1)
+        self.assertTrue((self.workspace / "module.py").is_file())
+        self.assertNotEqual(result["session_id"], result["run_id"])
+        self.assertIn("cost_usd", result)
+        self.assertIn("duration_ms", result)
+
+    def test_stream_contains_progress_but_no_raw_tool_data(self):
+        (self.workspace / "note.md").write_text("private contents")
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("read", {"path": "note.md"})]),
+            ModelResponse([TextPart("Done")]),
+        ]
+        code, output = self.invoke("private prompt", "--output", "stream-json")
+        self.assertEqual(code, 0, output)
+        rows = [json.loads(line) for line in output.splitlines()]
+        self.assertEqual([row["type"] for row in rows], ["started", "tool", "tool", "completed"])
+        self.assertEqual(len({row["run_id"] for row in rows}), 1)
+        self.assertEqual(rows[-1]["result"], "Done")
+        self.assertNotIn("private", output)
+        self.assertNotIn("note.md", output)
+
+    def test_failed_stream_still_ends_with_a_result(self):
+        self.settings["CIPHER_MODEL_BUDGET_USD"] = "0"
+        code, output = self.invoke("inspect", "--output", "stream-json")
+        row = json.loads(output.splitlines()[-1])
+        self.assertEqual((code, row["type"], row["status"]), (4, "failed", "budget_exhausted"))

@@ -1,8 +1,9 @@
 """Run one autonomous prompt without a terminal transport."""
 
 import asyncio
+import json
 import sys
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from time import monotonic
 from uuid import uuid4
 
@@ -48,13 +49,54 @@ class RunResult:
                 "unverified": 3, "budget_exhausted": 4, "blocked": 5, "interrupted": 130}[self.status]
 
 
-def progress(event):
-    if event["type"] == "tool" and event["phase"] == "started":
-        print(f"Running {event['name']}…", flush=True)
-    elif event["type"] == "verification":
-        print(f"Check {event['name']} · {event['status']}", flush=True)
-    elif event["type"] == "warning":
-        print(_mask_text(event["message"]), file=sys.stderr)
+class Output:
+    # Never forward the worker protocol directly. It includes prompts, tool
+    # results, command arguments and private verification output.
+    fields = {
+        "started": ("provider", "model", "execution"),
+        "tool": ("name", "phase"),
+        "agent": ("id", "role", "status"),
+        "verification": ("name", "status", "duration_ms", "repairs"),
+        "repair": ("attempt",),
+    }
+
+    def __init__(self, mode, result):
+        self.mode = mode
+        self.result = result
+
+    def emit(self, event):
+        kind = event["type"]
+        if kind == "warning":
+            print(_mask_text(event["message"]), file=sys.stderr)
+        elif self.mode == "stream-json" and kind in self.fields:
+            fields = {key: event[key] for key in self.fields[kind] if key in event}
+            print(json.dumps({"type": kind, "session_id": self.result.session_id,
+                              "run_id": self.result.run_id, **fields}), flush=True)
+        elif self.mode == "text":
+            if kind == "started":
+                print(f"Starting {event['provider']}/{event['model']} · {event['execution']}", flush=True)
+            elif kind == "tool" and event["phase"] == "started":
+                print(f"Running {event['name']}…", flush=True)
+            elif kind == "agent":
+                print(f"{event['id']} · {event['status']}", flush=True)
+            elif kind == "verification":
+                print(f"Check {event['name']} · {event['status']}", flush=True)
+            elif kind == "repair":
+                print(f"Repair attempt {event['attempt']}", flush=True)
+
+    def finish(self):
+        result = self.result
+        if self.mode == "text":
+            print(result.result)
+            print(f"{result.status} · {result.files_modified} files changed · verification {result.verification}")
+            if result.status != "invalid":
+                print(f"Session ID: {result.session_id}")
+        else:
+            data = asdict(result)
+            if self.mode == "stream-json":
+                data["type"] = "completed" if result.exit_code == 0 else "failed"
+            print(json.dumps(data), flush=True)
+        return result.exit_code
 
 
 async def _execute(prompt, model, tools, settings, result, trace, emit):
@@ -84,6 +126,7 @@ async def _execute(prompt, model, tools, settings, result, trace, emit):
 def run_task(args, workspace, load_settings):
     start = monotonic()
     result = RunResult()
+    output = Output(args.output, result)
     try:
         settings = load_settings()
         if not args.prompt.strip():
@@ -92,8 +135,8 @@ def run_task(args, workspace, load_settings):
             settings["CODING_AGENT_PROVIDER"] = args.provider
         if args.model is not None:
             settings["CODING_AGENT_MODEL"] = args.model
-        result.provider = settings.get("CODING_AGENT_PROVIDER", "").strip().lower()
-        result.model = settings.get("CODING_AGENT_MODEL", "").strip()
+        result.provider = _mask_text(settings.get("CODING_AGENT_PROVIDER", "").strip().lower())
+        result.model = _mask_text(settings.get("CODING_AGENT_MODEL", "").strip())
         result.execution = args.execution or settings.get("CIPHER_EXECUTION", "local")
         if result.execution not in ("local", "microvm"):
             raise ProviderConfigurationError("Choose local or microvm for execution.")
@@ -104,9 +147,10 @@ def run_task(args, workspace, load_settings):
             tools = configured_tools(workspace, result.execution, settings, activity=None)
         except ValueError as error:
             raise ProviderConfigurationError(str(error)) from error
-        print(f"Starting {result.provider}/{result.model} · {result.execution}", flush=True)
-        with session_trace(result.session_id, settings, progress) as trace:
-            asyncio.run(_execute(args.prompt, model, tools, settings, result, trace, progress))
+        output.emit({"type": "started", "provider": result.provider, "model": result.model,
+                     "execution": result.execution})
+        with session_trace(result.session_id, settings, output.emit) as trace:
+            asyncio.run(_execute(args.prompt, model, tools, settings, result, trace, output.emit))
     except ProviderConfigurationError as error:
         result.status, result.result = "invalid", _mask_text(str(error))
     except KeyboardInterrupt:
@@ -114,7 +158,4 @@ def run_task(args, workspace, load_settings):
     except Exception as error:
         result.status, result.result = "failed", f"Run failed ({type(error).__name__})."
     result.duration_ms = int((monotonic() - start) * 1000)
-    print(result.result)
-    print(f"{result.status} · {result.files_modified} files changed · verification {result.verification}")
-    print(f"Session ID: {result.session_id}")
-    return result.exit_code
+    return output.finish()
