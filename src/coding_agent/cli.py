@@ -7,6 +7,7 @@ import sys
 from collections.abc import Sequence
 
 from .providers import ProviderConfigurationError, available_models
+from .sessions import SessionError, read_snapshot
 from .settings import CHECKOUT, load_settings
 
 
@@ -18,6 +19,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--dev", action="store_true")
     commands = parser.add_subparsers(dest="command")
     models = commands.add_parser("models", help="List models from the configured provider.")
+    models.add_argument("--resume", metavar="SESSION_ID", default=argparse.SUPPRESS,
+                        help="List models from this session's provider.")
     models.add_argument("--provider", help="Override CODING_AGENT_PROVIDER for this lookup.")
     run = commands.add_parser("run", help="Run one coding task without interactive prompts.")
     run.add_argument("prompt")
@@ -34,8 +37,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("Start the interactive terminal from a Cipher checkout.")
         options = list(sys.argv[1:] if argv is None else argv)
         if args.resume is not None and args.workspace is None:
-            from .sessions import SessionError, read_snapshot
-
             try:
                 options.extend(["--workspace", str(read_snapshot(args.resume).workspace)])
             except (OSError, SessionError) as error:
@@ -48,11 +49,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run_task(args, load_settings)
     try:
         settings = load_settings()
-        if args.provider:
+        if args.provider is not None:
             settings["CODING_AGENT_PROVIDER"] = args.provider
+        elif args.resume is not None:
+            settings["CODING_AGENT_PROVIDER"] = read_snapshot(args.resume).provider
         for model in asyncio.run(available_models(settings)):
             print(model)
-    except ProviderConfigurationError as error:
+    except (ProviderConfigurationError, SessionError) as error:
         print(f"cipher: {error}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

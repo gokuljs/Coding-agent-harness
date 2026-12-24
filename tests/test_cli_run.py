@@ -53,6 +53,16 @@ class RunCommand(unittest.TestCase):
         self.request.assert_awaited_once()
         self.assertEqual(self.invoke("same provider", "--provider", "OpenAI")[0], 0)
 
+    def test_list_models_uses_the_session_provider_without_changing_it(self):
+        _, output = self.invoke("start", "--provider", "openrouter", "--model", "org/id", "--output", "json")
+        key = json.loads(output)["session_id"]
+        with patch.object(cli, "available_models", return_value=[]) as catalog:
+            self.assertEqual(cli.main(["models", "--resume", key]), 0)
+            self.assertEqual(catalog.call_args.args[0]["CODING_AGENT_PROVIDER"], "openrouter")
+            self.assertEqual(cli.main(["models", "--resume", key, "--provider", "openai"]), 0)
+            self.assertEqual(catalog.call_args.args[0]["CODING_AGENT_PROVIDER"], "openai")
+        self.assertEqual(read_snapshot(key).provider, "openrouter")
+
     def test_error_body_is_private(self):
         self.request.side_effect = RuntimeError("secret")
         code, text = self.invoke("inspect")
