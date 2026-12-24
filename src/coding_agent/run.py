@@ -11,6 +11,7 @@ from .microvm import MicroVMTools
 from .providers import ProviderConfigurationError, configured_model
 from .sandbox_status import monitor_sandboxes
 from .sessions import SessionError, open_session
+from .telemetry import Invocation
 from .trace_payloads import _mask_text
 from .worker import configured_tools, create_session, session_trace
 
@@ -153,7 +154,8 @@ def run_task(args, load_settings):
                 raise ProviderConfigurationError(str(error)) from error
             output.emit({"type": "started", "provider": result.provider, "model": result.model,
                          "execution": result.execution})
-            with session_trace(result.session_id, settings, output.emit) as trace:
+            invocation = Invocation(result.run_id, "cli", result.execution, args.resume is not None)
+            with session_trace(result.session_id, settings, output.emit, invocation) as trace:
                 asyncio.run(_execute(args.prompt, model, tools, settings, result, trace, output.emit, saved))
     except (ProviderConfigurationError, SessionError) as error:
         result.status, result.result = "invalid", _mask_text(str(error))

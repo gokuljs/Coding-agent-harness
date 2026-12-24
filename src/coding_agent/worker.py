@@ -13,6 +13,7 @@ from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
@@ -26,7 +27,7 @@ from coding_agent.recording import Recording, recording_directory
 from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.sessions import SessionError, open_session
 from coding_agent.settings import load_settings
-from coding_agent.telemetry import SessionTrace, configure_logfire
+from coding_agent.telemetry import Invocation, SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
 from coding_agent.trace_payloads import _mask_text
 
@@ -86,11 +87,12 @@ def _error(message: str) -> None:
 
 
 @contextmanager
-def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None) -> Iterator[SessionTrace | None]:
+def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None,
+                        invocation=None) -> Iterator[SessionTrace | None]:
     try:
         context = SessionTrace(
             session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
-            share_messages=True,
+            share_messages=True, invocation=invocation,
         )
         trace = context.__enter__()
     except Exception:
@@ -117,7 +119,7 @@ def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None)
 
 
 @contextmanager
-def session_trace(session_id, settings, emit):
+def session_trace(session_id, settings, emit, invocation):
     try:
         logfire = configure_logfire(settings)
     except Exception:
@@ -125,7 +127,7 @@ def session_trace(session_id, settings, emit):
         emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
     try:
         trace_context = (
-            _open_session_trace(session_id, settings, emit=emit)
+            _open_session_trace(session_id, settings, emit=emit, invocation=invocation)
             if logfire else nullcontext()
         )
         with trace_context as trace:
@@ -357,7 +359,9 @@ def _start_interactive(settings, saved):
             recording_directory(settings),
             lambda message: _emit({"type": "warning", "message": message}),
         )
-        with session_trace(saved.id, settings, _emit) as trace:
+        run_id = recording.session_id if recording else uuid4().hex
+        invocation = Invocation(run_id, "tui", execution, bool(saved.data.messages))
+        with session_trace(saved.id, settings, _emit, invocation) as trace:
             return asyncio.run(_serve(model, tools, recording, trace, settings, saved))
     except KeyboardInterrupt:
         return 130
