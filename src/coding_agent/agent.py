@@ -127,6 +127,13 @@ TurnOutcome = Literal["completed", "failed", "interrupted"]
 
 
 @dataclass
+class TurnResult:
+    outcome: TurnOutcome = "failed"
+    error_type: str | None = None
+    message: str = ""
+
+
+@dataclass
 class _Stage:
     outcome: StageOutcome = "completed"
 
@@ -214,6 +221,17 @@ class AgentSession:
         self._pending_count = 0
         self._history_change: str | None = None
         self._fresh_results = False
+        self.result = TurnResult()
+
+    async def run_prompt(self, text: str) -> TurnResult:
+        """Run a single prompt through the normal queue and wait for cleanup."""
+        if self._closed or self._task is not None or self._command:
+            raise RuntimeError("A single prompt requires an idle session.")
+        if not text.strip():
+            raise ValueError("Enter a nonempty prompt.")
+        await self.handle({"type": "prompt", "text": text})
+        await self._task
+        return self.result
 
     def enable_supervision(self, settings: dict[str, str], *, roles=None):
         if self._supervisor or not self.verification:
@@ -759,6 +777,7 @@ class AgentSession:
             self._message("assistant", "Sandbox patch applied locally.")
 
     async def _run_turn(self, prompt: str) -> None:
+        self.result = TurnResult()
         self._turn_id += 1
         self._denials.clear()
         if self._supervisor:
@@ -799,6 +818,8 @@ class AgentSession:
             try:
                 await self._finish_task(outcome)
             finally:
+                self.result.outcome = outcome
+                self.result.error_type = error_type
                 self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
     async def _finish_task(self, outcome: TurnOutcome) -> None:
@@ -1442,6 +1463,7 @@ class AgentSession:
     def _message(self, role: str, text: str) -> None:
         if role == "assistant" and self._in_turn:
             self._report_argument_errors()
+            self.result.message = text
         self._emit({"type": "message", "role": role, "text": text})
 
     def _report_argument_errors(self) -> None:
@@ -1450,4 +1472,6 @@ class AgentSession:
         self._argument_errors.clear()
 
     def _error(self, message: str) -> None:
+        if self._in_turn:
+            self.result.message = message
         self._emit({"type": "error", "message": message})

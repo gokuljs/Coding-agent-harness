@@ -127,7 +127,8 @@ async def _serve(
         return await _run_session(model, tools, recording, trace, settings)
 
 
-async def _run_session(model, tools, recording, trace, settings) -> int:
+def create_session(model, tools, emit, *, recording=None, trace=None, activity=None) -> AgentSession:
+    """Build the same agent and verification providers for either interface."""
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
     feedback = FeedbackEngine(tools.root, "microvm" if remote else "local")
@@ -147,7 +148,7 @@ async def _run_session(model, tools, recording, trace, settings) -> int:
                     if current.status == "failed":
                         break
         # Terminal-only progress excludes raw output, filenames and command arguments.
-        _emit({
+        emit({
             "type": "verification", "name": run.check.name.partition(":")[0][:32],
             "status": result.status, "duration_ms": result.duration_ms,
             "existing": len(feedback.comparison(run.check).existing) if run.check in feedback.state.results else 0,
@@ -156,18 +157,24 @@ async def _run_session(model, tools, recording, trace, settings) -> int:
 
     feedback.on_result = report_check
     session = AgentSession(
-        model, tools, _emit, observe=recording.observe if recording is not None else None,
+        model, tools, emit, observe=recording.observe if recording is not None else None,
         telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
-        sandbox_activity=_sandbox_activity if remote is not None else None,
+        sandbox_activity=activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
     session.configure_verification(remote)
     feedback.providers.append(ReviewProvider(
         feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
     ))
+    return session
+
+
+async def _run_session(model, tools, recording, trace, settings) -> int:
+    remote = tools if isinstance(tools, MicroVMTools) else None
+    session = create_session(model, tools, _emit, recording=recording, trace=trace, activity=_sandbox_activity)
     stdin = sys.stdin.buffer
     transport = None
     reader = None
