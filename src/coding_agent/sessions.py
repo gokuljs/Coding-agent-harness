@@ -154,8 +154,6 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
             data = read_snapshot(session_id)
             if workspace is not None and Path(workspace).resolve() != data.workspace:
                 raise SessionError("Resume in the original workspace or start a new session.")
-            if provider is not None and provider.lower() != data.provider and not model:
-                raise SessionError("Select a model when changing providers.")
         else:
             if not root.is_dir():
                 raise SessionError("Choose an existing workspace directory.")
@@ -168,7 +166,10 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
                 raise SessionError("Choose local or microvm for execution.")
             data.execution = execution
         if provider is not None:
-            data.provider = provider.strip().lower()
+            selected = provider.strip().lower()
+            if selected != data.provider and not (model or "").strip():
+                raise SessionError("Specify --model when changing providers.")
+            data.provider = selected
         if model is not None:
             data.model = model.strip()
         endpoint = settings.get("CODING_AGENT_BASE_URL", "").strip() if data.provider == "self-hosted" else None

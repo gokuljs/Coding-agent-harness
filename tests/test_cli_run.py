@@ -43,6 +43,16 @@ class RunCommand(unittest.TestCase):
         self.assertEqual(self.settings["CODING_AGENT_MODEL"], "default")
         self.assertIn("delegate", {tool.name for tool in self.request.call_args.args[1]})
 
+    def test_provider_change_requires_a_matching_model(self):
+        _, output = self.invoke("start", "--output", "json")
+        key = json.loads(output)["session_id"]
+        for options in ([], ["--resume", key]):
+            code, output = self.invoke("inspect", "--provider", "anthropic", *options)
+            self.assertEqual(code, 2, output)
+            self.assertIn("--model", output)
+        self.request.assert_awaited_once()
+        self.assertEqual(self.invoke("same provider", "--provider", "OpenAI")[0], 0)
+
     def test_error_body_is_private(self):
         self.request.side_effect = RuntimeError("secret")
         code, text = self.invoke("inspect")
