@@ -12,7 +12,7 @@ from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, ToolCallPart
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 
 from .feedback.state import CheckResult, Run
 from .trace_payloads import _mask
@@ -34,6 +34,15 @@ class Snapshot(BaseModel):
     checks: list[tuple[Run, CheckResult]] = []
     revision: int = 0
     spending: dict | None = None
+
+    def transcript(self):
+        """Replay only visible conversation text, never tools or approval events."""
+        for message in self.messages:
+            for part in message.parts:
+                if isinstance(part, UserPromptPart) and isinstance(part.content, str):
+                    yield {"type": "message", "role": "user", "text": part.content[:100_000]}
+                elif isinstance(part, TextPart):
+                    yield {"type": "message", "role": "assistant", "text": part.content[:100_000]}
 
     def restore(self, session):
         if self.messages:

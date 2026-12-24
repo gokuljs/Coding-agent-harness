@@ -13,7 +13,6 @@ from contextlib import contextmanager, nullcontext, suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
@@ -25,6 +24,7 @@ from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
 from coding_agent.sandbox_status import monitor_sandboxes
+from coding_agent.sessions import SessionError, open_session
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
@@ -162,9 +162,10 @@ async def _serve(
     recording: Recording | None = None,
     trace: SessionTrace | None = None,
     settings: dict[str, str] | None = None,
+    saved=None,
 ) -> int:
     with monitor_sandboxes(_emit):
-        return await _run_session(model, tools, recording, trace, settings)
+        return await _run_session(model, tools, recording, trace, settings, saved)
 
 
 def create_session(model, tools, emit, *, recording=None, trace=None, activity=None, unattended=False) -> AgentSession:
@@ -212,15 +213,35 @@ def create_session(model, tools, emit, *, recording=None, trace=None, activity=N
     return session
 
 
-async def _run_session(model, tools, recording, trace, settings) -> int:
+async def _run_session(model, tools, recording, trace, settings, saved) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
-    session = create_session(model, tools, _emit, recording=recording, trace=trace, activity=_sandbox_activity)
+    ready = False
+
+    def checkpoint():
+        if ready and saved:
+            try:
+                saved.save(session)
+            except (OSError, ValueError, TypeError):
+                _emit({"type": "warning", "message": "Could not save this session for resume."})
+
+    def receive(event):
+        if event.get("type") == "status" and event["phase"] == "idle":
+            checkpoint()
+        _emit(event)
+
+    session = create_session(model, tools, receive, recording=recording, trace=trace, activity=_sandbox_activity)
     stdin = sys.stdin.buffer
     transport = None
     reader = None
     try:
         try:
             session.enable_supervision(settings or {})
+            if saved:
+                saved.data.restore(session)
+                ready = True
+                for message in saved.data.transcript():
+                    _emit(message)
+                _emit({"type": "message", "role": "assistant", "text": f"Session ID: {saved.id}"})
         except ValueError as error:
             _error(str(error))
             return 1
@@ -276,12 +297,14 @@ async def _run_session(model, tools, recording, trace, settings) -> int:
                     await remote.close()
                 except RemoteError:
                     _log("Could not confirm sandbox shutdown; AWS cleanup is configured.", level="WARN")
+            checkpoint()
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     execution_modes = ("local", "microvm")
     parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
-    parser.add_argument("--workspace", type=Path, default=Path.cwd(), help="Workspace directory")
+    parser.add_argument("--workspace", type=Path, help="Workspace directory")
+    parser.add_argument("--resume", help="Continue a local Cipher session")
     parser.add_argument("--execution", choices=execution_modes, help="Override CIPHER_EXECUTION (default: local)")
     args = parser.parse_args(argv)
 
@@ -293,42 +316,51 @@ def main(argv: Sequence[str] | None = None) -> int:
             _error(f"The settings could not be loaded ({type(error).__name__}).")
             return 1
 
-        execution = args.execution if args.execution is not None else settings.get("CIPHER_EXECUTION", "local")
-        if execution not in execution_modes:
-            _error("CIPHER_EXECUTION must be local or microvm.")
-            return 1
-        _emit({"type": "execution_mode", "mode": execution})
         try:
-            tools = configured_tools(args.workspace, execution, settings, _sandbox_activity)
-        except OSError:
-            _error("Choose an existing workspace directory.")
-            return 1
-        except ValueError as error:
-            _error(str(error) if execution == "microvm" else "Choose an existing workspace directory.")
-            return 1
-
-        try:
-            model = configured_model(settings)
-        except ProviderConfigurationError as error:
+            with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution) as saved:
+                return _start_interactive(settings, saved)
+        except SessionError as error:
             _error(str(error))
             return 1
-        except Exception as error:
-            _error(f"The model could not be configured ({type(error).__name__}).")
+        except OSError:
+            _error("Could not open local session storage.")
             return 1
-
-        try:
-            recording = None if execution == "microvm" else Recording(
-                recording_directory(settings),
-                lambda message: _emit({"type": "warning", "message": message}),
-            )
-            with session_trace(recording.session_id if recording else uuid4().hex, settings, _emit) as trace:
-                return asyncio.run(_serve(model, tools, recording, trace, settings))
-        except KeyboardInterrupt:
-            return 130
     except BrokenPipeError:
         return 1
     finally:
         _log("Worker stopped.")
+
+
+def _start_interactive(settings, saved):
+    execution = saved.data.execution
+    _emit({"type": "execution_mode", "mode": execution})
+    try:
+        tools = configured_tools(saved.data.workspace, execution, settings, _sandbox_activity)
+    except OSError:
+        _error("Choose an existing workspace directory.")
+        return 1
+    except ValueError as error:
+        _error(str(error) if execution == "microvm" else "Choose an existing workspace directory.")
+        return 1
+
+    try:
+        model = configured_model(settings)
+    except ProviderConfigurationError as error:
+        _error(str(error))
+        return 1
+    except Exception as error:
+        _error(f"The model could not be configured ({type(error).__name__}).")
+        return 1
+
+    try:
+        recording = None if execution == "microvm" else Recording(
+            recording_directory(settings),
+            lambda message: _emit({"type": "warning", "message": message}),
+        )
+        with session_trace(saved.id, settings, _emit) as trace:
+            return asyncio.run(_serve(model, tools, recording, trace, settings, saved))
+    except KeyboardInterrupt:
+        return 130
 
 
 if __name__ == "__main__":

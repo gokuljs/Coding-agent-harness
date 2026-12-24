@@ -13,6 +13,7 @@ from .settings import CHECKOUT, load_settings
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="cipher", description="Open Cipher in the current workspace.")
     parser.add_argument("-w", "--workspace")
+    parser.add_argument("--resume", metavar="SESSION_ID", help="Open a saved session interactively.")
     parser.add_argument("--execution", choices=("local", "microvm"))
     parser.add_argument("--dev", action="store_true")
     commands = parser.add_subparsers(dest="command")
@@ -20,7 +21,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     models.add_argument("--provider", help="Override CODING_AGENT_PROVIDER for this lookup.")
     run = commands.add_parser("run", help="Run one coding task without interactive prompts.")
     run.add_argument("prompt")
-    run.add_argument("--resume", metavar="SESSION_ID")
+    run.add_argument("--resume", metavar="SESSION_ID", default=argparse.SUPPRESS)
     run.add_argument("-w", "--workspace", default=argparse.SUPPRESS)
     run.add_argument("--execution", choices=("local", "microvm"), default=argparse.SUPPRESS)
     run.add_argument("--provider", help="Use this provider for the task.")
@@ -31,7 +32,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         launcher = CHECKOUT / "start.sh"
         if not launcher.is_file():
             parser.error("Start the interactive terminal from a Cipher checkout.")
-        os.execv(launcher, [str(launcher), *(sys.argv[1:] if argv is None else argv)])
+        options = list(sys.argv[1:] if argv is None else argv)
+        if args.resume is not None and args.workspace is None:
+            from .sessions import SessionError, read_snapshot
+
+            try:
+                options.extend(["--workspace", str(read_snapshot(args.resume).workspace)])
+            except (OSError, SessionError) as error:
+                parser.error(str(error))
+        os.execv(launcher, [str(launcher), *options])
 
     if args.command == "run":
         from .run import run_task

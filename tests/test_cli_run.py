@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
-from coding_agent import cli
+from coding_agent import cli, worker
 from coding_agent.sessions import open_session, read_snapshot
 
 
@@ -156,3 +156,45 @@ class RunCommand(unittest.TestCase):
         with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.workspace)}):
             self.assertEqual(self.invoke("go")[0], 2)
         self.assertFalse((self.workspace / "cipher").exists())
+
+    def test_interactive_launcher_uses_saved_workspace(self):
+        _, output = self.invoke("start", "--output", "json")
+        key = json.loads(output)["session_id"]
+        with patch("os.execv", side_effect=SystemExit(0)) as launch, self.assertRaises(SystemExit):
+            cli.main(["--resume", key])
+        self.assertEqual(launch.call_args.args[1][1:], ["--resume", key, "--workspace", str(self.workspace)])
+
+    def test_switch_to_interactive_restores_approval_then_back_to_cli(self):
+        _, output = self.invoke("first request", "--model", "chosen", "--output", "json")
+        key = json.loads(output)["session_id"]
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("write", {"path": "note.md", "content": "draft"})]),
+            ModelResponse([TextPart("Interactive reply")]),
+            ModelResponse([TextPart("Back in the CLI")]),
+        ]
+        read, write = os.pipe()
+        reader = self.enterContext(os.fdopen(read, "rb"))
+        writer = self.enterContext(os.fdopen(write, "wb", buffering=0))
+        writer.write(b'{"type":"prompt","text":"interactive edit"}\n')
+        events = []
+
+        def emit(event):
+            events.append(event)
+            if event["type"] == "approval_required":
+                writer.write(json.dumps({"type": "approval", "approval_id": event["approval_id"],
+                                         "approved": False}).encode() + b"\n")
+            if event.get("phase") == "idle" and sum(e.get("phase") == "idle" for e in events) == 2:
+                writer.close()
+
+        with (patch.object(worker, "load_settings", side_effect=self.settings.copy),
+              patch.object(worker, "configured_model", self.provider),
+              patch.object(worker, "_emit", emit), patch.object(worker, "_log"),
+              patch("sys.stdin", SimpleNamespace(buffer=reader))):
+            self.assertEqual(worker.main(["--resume", key]), 0)
+        self.assertTrue(any(e.get("text") == "first request" for e in events))
+        self.assertTrue(any(e["type"] == "approval_required" for e in events))
+        self.assertFalse((self.workspace / "note.md").exists())
+        code, text = self.invoke("--resume", key, "continue")
+        self.assertEqual(code, 0, text)
+        self.assertIn("openai/chosen", text)
+        self.assertIn("Interactive reply", str(self.request.call_args.args[0]))
