@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -218,6 +219,19 @@ class RunCommand(unittest.TestCase):
         with patch("os.execv", side_effect=SystemExit(0)) as launch, self.assertRaises(SystemExit):
             cli.main(["--resume", key])
         self.assertEqual(launch.call_args.args[1][1:], ["--resume", key, "--workspace", str(self.workspace)])
+
+    def test_start_script_routes_resume_through_workspace_lookup_once(self):
+        uv = self.state / "uv"
+        uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        uv.chmod(0o700)
+        env = dict(os.environ, PATH=f"{self.state}:{os.environ['PATH']}", CIPHER_BUN="false")
+
+        def launch(*args):
+            return subprocess.run([cli.CHECKOUT / "start.sh", "--resume", "id", *args], cwd=self.state,
+                                  env=env, capture_output=True, text=True, timeout=10)
+
+        self.assertEqual(launch().stdout.splitlines()[-3:], ["cipher", "--resume", "id"])
+        self.assertIn("Set CIPHER_BUN", launch("--workspace", str(self.workspace)).stderr)
 
     def test_switch_to_interactive_restores_approval_then_back_to_cli(self):
         _, output = self.invoke("first request", "--model", "chosen", "--output", "json")

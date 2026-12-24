@@ -2,7 +2,16 @@
 set -euo pipefail
 
 project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-if [[ "${1:-}" == run || "${1:-}" == models ]]; then
+# The Python launcher resolves a saved workspace and passes it back explicitly.
+resume=false
+workspace=false
+for arg in "$@"; do
+  case "$arg" in
+    --resume|--resume=*) resume=true ;;
+    -w*|--workspace|--workspace=*) workspace=true ;;
+  esac
+done
+if [[ "${1:-}" == run || "${1:-}" == models || ( "$resume" == true && "$workspace" == false ) ]]; then
   exec uv run --project "$project_root" --locked cipher "$@"
 fi
 minimum_bun=1.3.14
