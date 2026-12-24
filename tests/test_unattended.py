@@ -106,7 +106,7 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
 
 
 class GuestPublication(GuestCase):
-    async def test_verified_guest_publishes_before_shutdown(self):
+    async def prepare_guest(self):
         events = []
         session = create_session(self, self.main, events.append, activity=lambda *_: None, unattended=True)
         self.addAsyncCleanup(session.close)
@@ -117,6 +117,24 @@ class GuestPublication(GuestCase):
             ModelResponse([ToolCallPart("write", {"path": "note.md", "content": "from guest"})]),
             ModelResponse([TextPart("Done")]),
         ])
+        return session, events
+
+    async def test_guest_cannot_change_files_after_verification(self):
+        session, _ = await self.prepare_guest()
+
+        async def late_change():
+            write = await self.main.prepare("write", {"path": "note.md", "content": "late"})
+            await write.execute()
+            return await self.main.review_patch()
+
+        with patch.object(session, "_review_patch", late_change):
+            result = await session.run_prompt("write note")
+        self.assertEqual((result.error_type, result.files_modified), ("PublicationFailed", 0))
+        self.assertIn("changed after verification", result.message)
+        self.assertFalse((self.host / "note.md").exists())
+
+    async def test_verified_guest_publishes_before_shutdown(self):
+        session, events = await self.prepare_guest()
         async with asyncio.timeout(10):
             result = await session.run_prompt("write note")
         self.assertEqual((result.outcome, result.files_modified), ("completed", 1), result.message)

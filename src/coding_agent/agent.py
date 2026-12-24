@@ -80,6 +80,8 @@ class ToolRegistry(Protocol):
 
 
 class ReviewedPatch(Protocol):
+    snapshot: list[dict]
+
     @property
     def file_count(self) -> int: ...
 
@@ -1024,6 +1026,8 @@ class AgentSession:
                     raise ActionBlocked("MicroVM isolation could not be confirmed.")
                 patch = await self._review_patch()
                 if patch:
+                    if not self.verification or patch.snapshot != self.verification.observed_files:
+                        raise ActionBlocked("The MicroVM workspace changed after verification.")
                     await patch.apply()
                     self.result.files_modified = patch.file_count
         except BudgetExceeded:
