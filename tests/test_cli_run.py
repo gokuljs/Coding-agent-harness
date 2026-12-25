@@ -233,6 +233,19 @@ class RunCommand(unittest.TestCase):
         self.assertEqual(launch().stdout.splitlines()[-3:], ["cipher", "--resume", "id"])
         self.assertIn("Set CIPHER_BUN", launch("--workspace", str(self.workspace)).stderr)
 
+    def test_preview_starts_the_terminal_without_running_the_backend(self):
+        bun = self.state / "bun"
+        bun.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        bun.chmod(0o700)
+        uv = self.state / "uv"
+        uv.write_text("#!/bin/sh\nexit 99\n")
+        uv.chmod(0o700)
+        env = dict(os.environ, PATH=f"{self.state}:{os.environ['PATH']}", CIPHER_BUN=str(bun))
+        preview = subprocess.run([cli.CHECKOUT / "start.sh", "--preview"], cwd=self.state,
+                                 env=env, capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(preview.stdout.splitlines()[-3:],
+                         ["--no-env-file", str(cli.CHECKOUT / "tui/src/main.tsx"), "--preview"])
+
     def test_switch_to_interactive_restores_approval_then_back_to_cli(self):
         _, output = self.invoke("first request", "--model", "chosen", "--output", "json")
         key = json.loads(output)["session_id"]

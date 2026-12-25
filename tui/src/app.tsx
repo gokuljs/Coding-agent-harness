@@ -55,6 +55,7 @@ type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
 type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
+  previewBanner?: string
   initialPanels?: boolean
   setup?: SetupState
   requestFor?: (folder: string) => SetupRequest
@@ -67,7 +68,7 @@ interface AppProps {
   devLogPath?: string
 }
 
-export function App({ workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor, initialPanels = true }: AppProps) {
+export function App({ previewBanner, workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor, initialPanels = true }: AppProps) {
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [sessions, showSessions] = useState(initialPanels)
@@ -97,7 +98,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
     Math.min(36, width - 44, Math.max(26, Math.ceil(width * 0.20)))
   const changesWidth = !right ? 0 : full ? width : width < 68 ? 0 :
     Math.min(100, width - listWidth - 44, Math.max(40, Math.round(width * (left ? 0.36 : 0.42))))
-  const bodyHeight = height - Number(!!notice) - Number(!!confirm || !!background)
+  const bodyHeight = height - Number(!!previewBanner) - Number(!!notice) - Number(!!confirm || !!background)
   const latestExit = useRef<(ready?: number) => void>(() => {})
   latestExit.current = exit
 
@@ -192,6 +193,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   }
 
   function exit(ready?: number) {
+    if (previewBanner) return onExit()
     const risky = chats.find(c => c.review || c.mode === "microvm" || (c.key !== ready &&
       (c.approval || c.status === "model" || c.status === "tool" || (c !== active && c.pending))))
     if (risky) {
@@ -282,6 +284,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
       <Setup mode={modal} initial={preferences} request={request} onDone={saved}
         onCancel={() => configure(undefined)} onSandbox={() => configure("sandbox")} />}
     <box visible={!modal} flexDirection="column" flexGrow={1} minHeight={0}>
+      {previewBanner && <text height={1} flexShrink={0} paddingX={1} fg={colors.muted} truncate wrapMode="none">{previewBanner}</text>}
       {notice && <text fg={colors.muted} truncate>{notice}</text>}
       {confirm && <text fg={colors.attention}>{visibleText(confirm.text)} · y confirm · Esc cancel</text>}
       {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
@@ -292,9 +295,10 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (!confirm && !modal) focus("chat") }}>
-            <Session workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
+            <Session offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
               enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
+                if (previewBanner) throw new Error("Settings are unavailable in the offline preview.")
                 if (mode === "reset") {
                   if (!onReset) throw new Error("Restart Cipher to reset settings.")
                   const blocker = resetBlocker(chats)
@@ -325,6 +329,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
 }
 
 interface SessionProps {
+  offline: boolean
   height: number
   merged?: number
   preferences?: SetupState
@@ -342,7 +347,7 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, hasList, hasChanges,
+function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, hasList, hasChanges,
   onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
   const composer = useRef<TextareaRenderable>(null)
@@ -645,6 +650,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
       }
       if (!worker || !connected) throw new Error("Open a new chat with Ctrl+B or check /settings.")
       if (/^\/workspace(?:\s|$)/u.test(draft.trim())) {
+        if (offline) throw new Error("The offline preview uses a sample workspace.")
         const path = draft.trim().slice("/workspace".length).trim()
         if (!path) {
           input.setText("")
@@ -747,7 +753,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   const [mentionInput, setMentionInput] = useState({ draft: "", cursor: 0 })
   const lastMention = useRef(mentionInput)
   const menu = useMentions({
-    ...mentionInput, workspace, enabled: composerFocused && connected && !approval,
+    ...mentionInput, workspace, enabled: !offline && composerFocused && connected && !approval,
     height: height - (entries.length ? 16 : 12),
   })
   const picking = menu.rows.length > 0
@@ -908,7 +914,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   function placeholder() {
     if (preferences && status === "disconnected") return "Ctrl+B Sessions · /settings · /sandbox"
     if (!connected) return "Waiting for the worker"
-    if (flatInput && approval) return "Message Cipher…"
+    if (flatInput && (approval || offline)) return "Message Cipher…"
     if (flatInput) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (lineWidth >= composerHint.length) return composerHint
