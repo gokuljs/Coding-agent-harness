@@ -92,7 +92,7 @@ def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None,
     try:
         context = SessionTrace(
             session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
-            share_messages=True, invocation=invocation,
+            share_messages=True, invocation=invocation, settings=settings,
         )
         trace = context.__enter__()
     except Exception:
@@ -136,9 +136,9 @@ def session_trace(session_id, settings, emit, invocation):
         if logfire is not None:
             try:
                 if not logfire.force_flush(timeout_millis=1500):
-                    _log("Logfire did not finish exporting the session.", level="WARN")
+                    emit({"type": "warning", "message": "Logfire did not finish exporting the session."})
             except Exception:
-                _log("Logfire could not finish exporting the session.", level="WARN")
+                emit({"type": "warning", "message": "Logfire could not finish exporting the session."})
 
 
 def configured_tools(workspace, execution, settings, activity) -> ToolRegistry:
@@ -199,22 +199,38 @@ def create_session(model, tools, emit, *, recording=None, trace=None, activity=N
         })
 
     feedback.on_result = report_check
+
+    def report_activity(label, text):
+        if activity:
+            activity(label, text)
+        session._trace(lambda t: t.observe("sandbox_activity", {"label": label, "text": text}))
+
     session = AgentSession(
         model, tools, emit, unattended=unattended, observe=recording.observe if recording is not None else None,
         telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
-        sandbox_activity=activity if remote is not None else None,
+        sandbox_activity=report_activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
-    if remote is not None and not unattended:
-        remote.request_upload = session._request_approval
+    if remote is not None:
+        remote.activity = report_activity
+        if not unattended:
+            remote.request_upload = session._request_approval
     session.configure_verification(remote)
     feedback.providers.append(ReviewProvider(
         feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
     ))
     return session
+
+
+def _stop_tracing(session):
+    # A new destination can only be selected for a new worker. Never transfer
+    # queued prompts or a running specialist to another Logfire project.
+    session._telemetry = None
+    for child in getattr(session._supervisor, "sessions", {}).values():
+        child._telemetry = None
 
 
 async def _run_session(model, tools, recording, trace, settings, saved) -> int:
@@ -309,6 +325,11 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 request = None
             if not isinstance(request, dict):
                 _error("Expected one UTF-8 JSON object per line.")
+                continue
+            if request.get("type") == "tracing_changed":
+                _stop_tracing(session)
+                if request.get("enabled") is True:
+                    _emit({"type": "warning", "message": "Tracing starts in new chats. This chat stays local."})
                 continue
             if saved and request.get("type") == "changes":
                 if preview is None or preview.done():
