@@ -102,9 +102,18 @@ export type SessionUsage = {
 const publications = ["review", "unchanged", "denied", "failed", "cancelled", "applied"] as const
 const mergeStates = ["waiting", "checking", "blocked", "denied", "integrated"] as const
 
+export type ChangedFile = {
+  path: string
+  text: string
+  owned: boolean
+  status?: "A" | "M" | "D"
+  additions?: number
+  deletions?: number
+}
+
 export type WorkerEvent =
   | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
-  | { type: "changes"; files: { path: string; text: string; owned: boolean }[]; truncated: boolean; error?: boolean }
+  | { type: "changes"; branch?: string; files: ChangedFile[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
   | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string }
   | Agent
@@ -183,11 +192,19 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     }
     case "changes":
       if (!Array.isArray(data.files) || data.files.length > 100 || typeof data.truncated !== "boolean") break
-      return { type: data.type, truncated: data.truncated, error: data.error === true, files: data.files.map(file => {
-        if (!file || typeof file.path !== "string" || typeof file.text !== "string" || typeof file.owned !== "boolean")
-          throw new Error("Invalid file preview.")
-        return { path: file.path, text: file.text, owned: file.owned }
-      }) }
+      return {
+        type: data.type, truncated: data.truncated, error: data.error === true,
+        ...(data.branch !== undefined && { branch: string("branch") }),
+        files: data.files.map((file): ChangedFile => {
+          if (!file || typeof file.path !== "string" || typeof file.text !== "string" || typeof file.owned !== "boolean")
+            throw new Error("Invalid file preview.")
+          const preview = { path: file.path, text: file.text, owned: file.owned }
+          if (file.status === undefined && file.additions === undefined && file.deletions === undefined) return preview
+          if (!["A", "M", "D"].includes(file.status) || !count(file.additions) || !count(file.deletions))
+            throw new Error("Invalid change totals.")
+          return { ...preview, status: file.status, additions: file.additions, deletions: file.deletions }
+        }),
+      }
     case "publication": {
       const state = publications.find((s) => s === data.state)
       if (state && count(data.turn) && count(data.files) && typeof data.verified === "boolean") {
