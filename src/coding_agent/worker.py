@@ -208,6 +208,8 @@ def create_session(model, tools, emit, *, recording=None, trace=None, activity=N
         sandbox_activity=activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
+    if remote is not None and not unattended:
+        remote.request_upload = session._request_approval
     session.configure_verification(remote)
     feedback.providers.append(ReviewProvider(
         feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
@@ -339,6 +341,8 @@ def _start_interactive(settings, saved):
     _emit({"type": "execution_mode", "mode": execution})
     try:
         tools = configured_tools(saved.data.workspace, execution, settings, _sandbox_activity)
+        if isinstance(tools, MicroVMTools):
+            tools.original_workspace = saved.data.original_workspace or saved.data.workspace
     except OSError:
         _error("Choose an existing workspace directory.")
         return 1

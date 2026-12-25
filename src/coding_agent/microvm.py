@@ -22,6 +22,7 @@ from uuid import uuid4
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.feedback.execution.remote import RemoteProcesses
+from coding_agent.microvm_access import UploadAccess, UploadDenied
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, routine
 from coding_agent.microvm_registry import personal_registries
@@ -173,6 +174,10 @@ class MicroVMTools:
         self.region = region
         self.image = image
         self.version = version
+        self.original_workspace = self.root
+        self.request_upload = None
+        self._access: UploadAccess | None = None
+        self._authorizing = False
         self.profile = None
         self.vm_id: str | None = None
         self.original_upload: list[dict[str, Any]] = []
@@ -236,6 +241,9 @@ class MicroVMTools:
         if self.activity is not None:
             self.activity(label, text)
 
+    def upload_access(self) -> UploadAccess:
+        return UploadAccess(self.original_workspace, self.root, f"{self.image} · version {self.version}")
+
     @property
     def definitions(self):
         definitions = workspace_tool_definitions()
@@ -290,9 +298,13 @@ class MicroVMTools:
             if self._closed or self._parent._closed:
                 raise RemoteError("This guest workspace is closed.")
             return await self._parent._send(f"/workspaces/{self._workspace_id}{path}", data)
-        return await asyncio.to_thread(
-            self._request, self._endpoint, await self._endpoint_token(), self._control_token, path, data,
-        )
+        token = await self._endpoint_token()
+        if path == "/initialize":
+            # A second worker can revoke access while AWS is starting the guest.
+            if self._access is None or self._closed:
+                raise RemoteError("Sandbox upload cancelled.")
+            self._access.check()
+        return await asyncio.to_thread(self._request, self._endpoint, token, self._control_token, path, data)
 
     async def _start(self) -> None:
         sandbox_status(self, "checking")
@@ -305,13 +317,21 @@ class MicroVMTools:
     async def _initialize(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
+        self._access = self.upload_access()
+        self._authorizing = True
+        try:
+            await self._access.authorize(self.request_upload)
+        finally:
+            self._authorizing = False
         lifetime = self.spending.guest_lifetime(_VM_LIFETIME_SECONDS) if self.spending else _VM_LIFETIME_SECONDS
         registries = await asyncio.to_thread(personal_registries, self.root) if self._trusted_image else {}
+        self._access.check()
         self.original_upload = await asyncio.to_thread(collect_workspace, self.root)
         # /apply advances the local patch baseline, never the original review snapshot.
         self.baseline = [dict(item) for item in self.original_upload]
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
+        self._access.check()
         prefix = f"arn:{self.image.split(':')[1]}:lambda:{self.region}:aws:network-connector:aws-network-connector:"
         response = await self._aws_call(
             "run_microvm", imageIdentifier=self.image, imageVersion=self.version, clientToken=self._launch_token,
@@ -398,8 +418,15 @@ class MicroVMTools:
             return
         if self._launch is None:
             self._launch = asyncio.create_task(self._start())
+        launch = self._launch
         try:
-            await asyncio.shield(self._launch)
+            await asyncio.shield(launch)
+        except UploadDenied as error:
+            if self.vm_id is not None:
+                await self.close()
+            elif self._launch is launch:
+                self._launch = None
+            raise RemoteError(str(error)) from None
         except Exception:
             await self.close()
             raise
@@ -630,8 +657,10 @@ class MicroVMTools:
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             await asyncio.gather(self._heartbeat_task, return_exceptions=True)
-        if self._launch is not None and not self._launch.done():
-            with suppress(Exception):
+        if self._launch is not None and not self._launch.done() and self._launch is not asyncio.current_task():
+            if self._authorizing:
+                self._launch.cancel()
+            with suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(self._launch)
         if self.vm_id is not None:
             await self.processes.close()

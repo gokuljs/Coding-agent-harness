@@ -159,6 +159,7 @@ def run_task(args, load_settings):
             try:
                 tools = configured_tools(workspace, result.execution, settings, activity=None)
                 if isinstance(tools, MicroVMTools):
+                    tools.original_workspace = saved.data.original_workspace or saved.data.workspace
                     tools.require_trusted_image()
             except ValueError as error:
                 raise ProviderConfigurationError(str(error)) from error

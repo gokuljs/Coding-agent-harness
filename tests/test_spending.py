@@ -1,11 +1,12 @@
 """Session spending must include every specialist, even without tracing."""
 
 import asyncio
+import os
 import tempfile
 import unittest
 from decimal import Decimal
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart
@@ -150,6 +151,8 @@ class GuestSpending(unittest.IsolatedAsyncioTestCase):
                     "/fork": {"workspace_id": (body or {}).get("workspace_id"), "isolation_verified": True}}[operation]
 
         self.guest = MicroVMTools(root, "region", "arn:aws:lambda:region:image", "1", aws=self.aws, request=request)
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=self.enterContext(tempfile.TemporaryDirectory())))
+        self.guest.request_upload = AsyncMock(return_value="approved")
         self.addAsyncCleanup(self.guest.close)
 
     async def test_one_guest_counts_wait_time_and_child_activity_once(self):

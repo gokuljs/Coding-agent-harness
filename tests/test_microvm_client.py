@@ -5,7 +5,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from coding_agent.microvm import MicroVMTools, RemoteError, RemoteHTTPError
 from coding_agent.microvm_policy import ISOLATION_REQUIRED
@@ -31,6 +31,8 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             return responses[path]
 
         self.tools = MicroVMTools(self.root, "region", "arn:aws:lambda:region:image", "1", aws=aws, request=request)
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=self.enterContext(tempfile.TemporaryDirectory())))
+        self.tools.request_upload = AsyncMock(return_value="approved")
         self.addAsyncCleanup(self.tools.close)
 
     async def test_old_or_unverified_guests_cannot_self_approve_or_launch(self):
@@ -146,6 +148,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ, settings if trusted else {}, clear=True):
                 tools = MicroVMTools.configured(self.root, settings)
             self.addAsyncCleanup(tools.close)
+            tools.request_upload = self.tools.request_upload
             tools._aws = self.tools._aws
             tools._request = self.tools._request
             with patch("coding_agent.microvm.personal_registries", return_value={"example.org": "npm"}):

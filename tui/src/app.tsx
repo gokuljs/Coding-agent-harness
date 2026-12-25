@@ -104,7 +104,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     : allowAll ? ["deny", "once", "all"] : ["deny", "once"]
   const labels: Record<ReviewChoice, string> = {
     deny: memory?.no ?? "Deny",
-    once: memory?.yes ?? (approval?.name === "apply_patch" ? "Apply locally" : "Approve once"),
+    once: memory?.yes ?? (approval?.name === "upload_project" ? "Allow project"
+      : approval?.name === "apply_patch" ? "Apply locally" : "Approve once"),
     all: "Approve all",
     back: "Back",
     confirmTrust: "Trust command",
