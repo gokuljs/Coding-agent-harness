@@ -2,18 +2,22 @@
 
 Launch `./start.sh` in the project or use `./start.sh --workspace /path/to/project`. A fresh composer waits for the first request before reserving a checkout. Use `./start.sh --resume <session-id>` to open a saved chat directly.
 
+After setup, use a terminal at least 110 columns wide to see conversations, the prompt and Git changes together. At 68–109 columns, **Ctrl+B** and **Ctrl+G** trade the space beside the prompt. Below 68 columns each panel opens full screen. **Esc** returns focus to the prompt.
+
 ## Try two chats
 
 1. Use a temporary Git repository on a branch with at least one commit. Start a task in the first chat.
-2. Press **Ctrl+B**, choose **New session**, and send another task. Each worker has its own transcript, tools, approvals, costs and workspace. Specialists belong to their parent chat.
-3. Open **Ctrl+G** to inspect the selected checkout. Switch back while the second chat waits for approval. The original draft should still be there.
+2. Leave a draft in the first chat. Press **Ctrl+N** or select **+ new conversation** on the left. Send another task. Each worker has its own transcript, tools, approvals, costs and workspace.
+3. Press **Ctrl+G** to inspect the selected checkout. Press **Ctrl+B**, use **↑/↓** to select the first chat and press **Enter**. Its draft and Git changes return while the second worker stays open.
 4. Review and apply any remote patch in its own chat with `/apply`. An idle chat with no verified changes has nothing to merge.
 5. Watch the session list. A child waits while its parent is busy or dirty. Once the parent is ready, Cipher checks the combined tree. A successful clean merge advances the local branch. Conflicts require a separate review. Cipher never pushes a session merge.
 
 | Control | What it does |
 | --- | --- |
-| Ctrl+B or `/sessions` | Open live chats, resume a saved chat or create one. Use the command if tmux takes Ctrl+B. |
-| Ctrl+G or `/changes` | Inspect changed files. Use arrows to select a file, PgUp/PgDn to scroll and **r** to refresh. |
+| Ctrl+N | Create a conversation and focus its prompt. |
+| Ctrl+B or `/sessions` | Focus conversations. Use **↑/↓** and **Enter** to select a live or recent chat. Press **Ctrl+B** again to hide the panel. |
+| Ctrl+G or `/changes` | Focus Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. Press **Ctrl+G** again to hide the panel. |
+| `@` in the prompt | Browse workspace paths. **Tab** or **Enter** inserts the selected path. **Esc** dismisses the list and keeps the draft. Selecting a path does not send its contents. |
 | Tab, Shift+Tab, Esc | Move focus forward, move back or return from a panel to chat. |
 | `/settings`, `/model`, `/sandbox` | Change defaults, switch models or manage execution and uploads. |
 | `/usage`, `/agents` | Review token and cost totals or inspect this session's specialists. |
@@ -36,7 +40,7 @@ Review [the app tests](../../tui/src/app.test.tsx) with duplicate approval IDs. 
 
 ### Task 4: Inspect changes and focus
 
-Check the panels at 120×40 and 80×24. Sessions uses up to 26 columns and Changes up to 40. The unfocused panel yields space first. [Git previews](../../tests/test_session_diff.py) distinguish staged, unstaged, added, deleted and previously merged files. Previews are bounded. They cannot authorize a merge.
+Check the panels at 180×40 and 80×24. The [welcome screen tests](../../tui/src/welcome.test.tsx) cover resizing, prompt focus and file selection. The [two-worker test](../../tui/src/parallel.test.tsx) creates a temporary repository, edits separate checkouts and switches back to verify the selected session and diff. [Git previews](../../tests/test_session_diff.py) distinguish staged, unstaged, added, deleted and previously merged files. Previews are bounded. They cannot authorize a merge.
 
 ### Task 5: Store preferences privately
 
