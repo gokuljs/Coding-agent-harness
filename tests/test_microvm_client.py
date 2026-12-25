@@ -145,7 +145,10 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
                     "CIPHER_MICROVM_IMAGE_VERSION": "1.0"}
         self.initialized["isolation_verified"] = True
         for trusted in (False, True):
-            with patch.dict(os.environ, settings if trusted else {}, clear=True):
+            env = {"XDG_CONFIG_HOME": os.environ["XDG_CONFIG_HOME"]}
+            if trusted:
+                env.update(settings)
+            with patch.dict(os.environ, env, clear=True):
                 tools = MicroVMTools.configured(self.root, settings)
             self.addAsyncCleanup(tools.close)
             tools.request_upload = self.tools.request_upload
