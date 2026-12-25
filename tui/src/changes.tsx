@@ -31,10 +31,39 @@ function diffLines(text: string) {
   })
 }
 
-// A bounded patch can still contain thousands of tiny lines. Keep only the
-// visible cells mounted, with one Git line per terminal row across resizes.
+const graphemes = new Intl.Segmenter()
+
+// Split in terminal cells. Preserve indentation and keep wide glyphs together.
+function wrapCode(source: string, width: number) {
+  const text = source.replaceAll("\t", "    ")
+  if (Bun.stringWidth(text) <= width) return [text]
+  const parts: string[] = []
+  let part = "", cells = 0
+  for (const { segment } of graphemes.segment(text)) {
+    const size = Bun.stringWidth(segment)
+    if (cells + size > width && part) {
+      const space = part.lastIndexOf(" ") + 1
+      const cut = space > part.length * 0.65 ? space : part.length
+      parts.push(part.slice(0, cut))
+      part = part.slice(cut)
+      cells = Bun.stringWidth(part)
+    }
+    part += segment
+    cells += size
+  }
+  parts.push(part)
+  return parts
+}
+
+// Keep only visible rows mounted, even for a patch with thousands of lines.
 function Diff({ file, focused, width, height }: { file: ChangedFile; focused: boolean; width: number; height: number }) {
-  const rows = useMemo(() => diffLines(file.text), [file.text])
+  const rows = useMemo(() => diffLines(file.text).flatMap(line => {
+    const gutter = line.number.padStart(width >= 60 ? 5 : 3)
+    // Reserve the sign, two spaces and a scrollbar cell to avoid reflow.
+    return wrapCode(line.text, Math.max(2, width - gutter.length - 4)).map((text, i) => ({
+      ...line, text, gutter: i ? " ".repeat(gutter.length) : gutter, continued: i > 0,
+    }))
+  }), [file.text, width])
   const [offset, setOffset] = useState(0)
   const last = Math.max(0, rows.length - height)
   const first = Math.min(offset, last)
@@ -55,15 +84,15 @@ function Diff({ file, focused, width, height }: { file: ChangedFile; focused: bo
       if (event.scroll?.direction === "up") move(-3)
       if (event.scroll?.direction === "down") move(3)
     }}>
-    {rows.slice(first, first + height).map(({ number, sign, text, hunk }, i) => {
+    {rows.slice(first, first + height).map(({ gutter, sign, text, hunk, continued }, i) => {
       const plus = sign === "+"
       const minus = sign === "-"
       const background = plus ? ink.addBg : minus ? ink.removeBg : colors.panel
       const foreground = plus ? ink.added : minus ? ink.removed : hunk ? ink.hunk : ink.body
       return <box key={i} height={1} flexDirection="row" flexShrink={0} backgroundColor={background}>
         <text height={1} flexGrow={1} minWidth={0} wrapMode="none" truncate fg={foreground}>
-          <span fg={colors.secondary}>{number.padStart(width >= 60 ? 5 : 3)} </span>
-          <span fg={plus ? ink.green : minus ? ink.red : ink.body}>{sign} </span>{text}
+          <span fg={colors.secondary}>{gutter} </span>
+          <span fg={plus ? ink.green : minus ? ink.red : ink.body}>{continued ? "↳" : sign} </span>{text}
         </text>
         {last > 0 && <text flexShrink={0} fg={colors.secondary}>{i === thumb ? "▕" : " "}</text>}
       </box>

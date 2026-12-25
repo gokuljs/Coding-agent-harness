@@ -89,6 +89,23 @@ test("mouse and keyboard select files, narrow view keeps counts and the footer i
   } finally { await terminal.close() }
 })
 
+test("narrow diffs wrap long lines without dropping code or inventing line numbers", async () => {
+  const code = '  const unit = n === 1 ? " item" : " items"'
+  const text = "@@ -1 +1,3 @@\n+" + code + "\n+" + "界".repeat(22) + "tail\n+next"
+  const panel = await render([{ ...example, text }], true, 36, 24)
+  try {
+    const frame = panel.captureCharFrame()
+    expect(frame).not.toContain("...")
+    expect(frame).toMatch(/1 \+   const unit.*\n +↳ .*items"/)
+    expect(frame).toMatch(/2 \+ 界.*\n +↳ .*tail/)
+    expect(frame).toContain("3 + next")
+    act(() => panel.resize(78, 24))
+    const wide = await panel.waitForFrame(f => f.includes(code))
+    expect(wide).not.toContain("↳")
+    expect(wide).toContain("3 + next")
+  } finally { await panel.close() }
+})
+
 test("page movement reaches later hunks in large patches and changing files resets the preview", async () => {
   const text = "@@ -1 +1,5000 @@\n" + Array.from({ length: 5000 }, (_, i) => "+line" + i).join("\n")
   const panel = await render([{ ...example, text }, { ...example, path: "other" }], true, 44, 24)
