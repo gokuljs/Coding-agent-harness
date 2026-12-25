@@ -1412,3 +1412,26 @@ test("Escape interrupts a running verification and keeps the draft", async () =>
     await terminal.renderer.closed
   }
 })
+
+test("/usage shows the selected session breakdown without sending chat", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ ...usage, input_tokens: 980, output_tokens: 7, completed_agents: 3, partial: false,
+        models: [{ provider: "custom", model: "test", cost: 0.06, source: "estimate" }] })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("987 tokens"))
+    await terminal.mockInput.typeText("/usage")
+    act(() => terminal.mockInput.pressEnter())
+    const frame = await terminal.waitForFrame((f) => f.includes("custom/test"))
+    expect(frame).toContain("980 in · 7 out")
+    expect(frame).toContain("3 subagents completed")
+    expect(frame).toContain("$0.06 estimated")
+    expect(frame).toContain("Infrastructure unknown")
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

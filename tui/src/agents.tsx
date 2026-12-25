@@ -111,6 +111,16 @@ function price(amount: number | null) {
   return `$${Number(amount.toFixed(6))}`
 }
 
+export function usageDetails(usage: SessionUsage) {
+  const estimated = usage.models?.some((m) => m.source === "estimate")
+  return [
+    usage.partial ? "Older session · partial breakdown" : `${usage.input_tokens ?? "?"} in · ${usage.output_tokens ?? "?"} out`,
+    `${usage.tokens} tokens · ${usage.completed_agents ?? "?"} subagents completed`,
+    `API ${price(usage.model_cost)}${estimated ? " estimated" : ""} · Infrastructure ${price(usage.infrastructure_cost)}${usage.infrastructure_cost ? " estimated" : ""}`,
+    ...(usage.models ?? []).map((m) => `${m.provider}/${m.model} · ${price(m.cost)}${m.source === "estimate" ? " estimated" : ""}`),
+  ].join("\n")
+}
+
 function usageLine({ elapsed_ms, tokens }: Agent | SessionUsage) {
   const duration = elapsed_ms < 1000 ? `${elapsed_ms}ms` : `${(elapsed_ms / 1000).toFixed(1)}s`
   return `${duration} · ${tokens.toLocaleString("en-US")} tokens`

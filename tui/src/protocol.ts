@@ -79,7 +79,13 @@ export type Agent = {
   repairs?: number
 }
 
+export type ModelCost = { provider: string; model: string; cost: number | null; source: "usage" | "estimate" | "unknown" }
 export type SessionUsage = {
+  input_tokens?: number | null
+  output_tokens?: number | null
+  completed_agents?: number
+  partial?: boolean
+  models?: ModelCost[]
   type: "usage"
   prompt_id: string
   elapsed_ms: number
@@ -120,6 +126,19 @@ function count(value: unknown): value is number {
 
 function cost(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)
+}
+
+function breakdown(data: Record<string, unknown>) {
+  if (data.models === undefined) return {}
+  if (!Array.isArray(data.models) || !limit(data.input_tokens) || !limit(data.output_tokens)
+      || typeof data.partial !== "boolean" || !count(data.completed_agents)) throw new Error("Invalid usage breakdown.")
+  const models = data.models.map((item): ModelCost => {
+    if (!item || typeof item.provider !== "string" || typeof item.model !== "string" || !cost(item.cost)
+        || !["usage", "estimate", "unknown"].includes(item.source)) throw new Error("Invalid model cost.")
+    return { provider: item.provider, model: item.model, cost: item.cost, source: item.source }
+  })
+  return { models, input_tokens: data.input_tokens, output_tokens: data.output_tokens,
+    partial: data.partial, completed_agents: data.completed_agents }
 }
 
 function strings(value: unknown): value is string[] {
@@ -170,7 +189,7 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       if (count(data.elapsed_ms) && count(data.tokens) && cost(data.model_cost) && cost(data.infrastructure_cost)) {
         return {
           type: data.type, prompt_id: string("prompt_id"), elapsed_ms: data.elapsed_ms, tokens: data.tokens,
-          model_cost: data.model_cost, infrastructure_cost: data.infrastructure_cost,
+          model_cost: data.model_cost, infrastructure_cost: data.infrastructure_cost, ...breakdown(data),
         }
       }
       break

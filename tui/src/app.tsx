@@ -1,7 +1,7 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { AgentInspector, AgentRail, AgentSummary, updateAgent } from "./agents"
+import { AgentInspector, AgentRail, AgentSummary, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
 import { contextDetails } from "./context"
 import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
@@ -364,6 +364,11 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
         setFocus("agents")
         return
       }
+      if (draft.trim() === "/usage") {
+        input.setText("")
+        addEntry("Session usage", usage ? usageDetails(usage) : "No requests yet.", colors.muted)
+        return
+      }
       const request = parseSubmission(draft)
       if (!request) return
       const requestsContext = request.type === "command" && request.name === "context"
@@ -713,7 +718,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
         flexDirection="column"
         flexShrink={0}
         border={tightReview ? [] : ["top"]}
-        title={composerFocused && !tightReview ? " ▸ Message " : undefined}
+        title={composerFocused && !tightReview ? (usage?.models && width >= 56
+          ? ` ▸ Message · ${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some((m) => m.source === "estimate") ? " est." : ""} · /usage `
+          : " ▸ Message ") : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
         backgroundColor={colors.panel}
         paddingX={inset}
