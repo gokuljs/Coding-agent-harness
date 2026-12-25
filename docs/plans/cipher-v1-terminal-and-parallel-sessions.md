@@ -20,6 +20,7 @@ After setup, use a terminal at least 110 columns wide to see conversations, the 
 | `@` in the prompt | Browse workspace paths. **Tab** or **Enter** inserts the selected path. **Esc** dismisses the list and keeps the draft. Selecting a path does not send its contents. |
 | Tab, Shift+Tab, Esc | Move focus forward, move back or return from a panel to chat. |
 | `/settings`, `/model`, `/sandbox` | Change defaults, switch models or manage execution and uploads. |
+| `/reset` | Review the reset, then press **y** to clear Cipher’s saved credentials and preferences and reopen setup. **Enter** or **Esc** cancels. |
 | `/usage`, `/agents` | Review token and cost totals or inspect this session's specialists. |
 | `/merge`, `/cancel` | Retry a stopped local merge or cancel the current task or merge. |
 | **x** in Sessions | Confirm closing a live chat. Review outstanding patches first. |
@@ -45,6 +46,8 @@ Check the panels at 180×40 and 80×24. The [welcome screen tests](../../tui/src
 ### Task 5: Store preferences privately
 
 [Private settings](../../tests/test_private_settings.py) live under `$XDG_CONFIG_HOME/cipher` or `~/.config/cipher`. Shell overrides take precedence. [The setup helper](../../tui/src/setup-request.ts) receives secrets over its own input stream. Enter keys only in the masked fields.
+
+Finish active work and save drafts before using `/reset`. Confirmation closes open chats and removes the active `settings.json`, including provider keys, the Logfire token and AWS image selection. Saved chats, existing backups, shell variables, `.env`, AWS credentials, Terraform state and project upload grants remain. Use **Revoke project uploads** in `/sandbox` to clear a project grant.
 
 ### Task 6: Verify provider access
 
