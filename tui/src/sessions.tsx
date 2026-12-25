@@ -1,6 +1,7 @@
+import { MouseButton, type MouseEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
-import { useEffect, useState } from "react"
-import { colors, visibleText } from "./display"
+import { useEffect, useRef, useState } from "react"
+import { visibleText } from "./display"
 import type { ExecutionMode, WorkerEvent } from "./protocol"
 import type { WorkerStatus } from "./header"
 import type { StartWorker, WorkerConnection } from "./worker"
@@ -10,6 +11,7 @@ export interface SavedChat {
   workspace: string
   original_workspace: string
   model: string
+  provider?: string
   execution: ExecutionMode
   updated_at: number
 }
@@ -20,6 +22,8 @@ export interface Chat {
   project: string
   folder: string
   label: string
+  model?: string
+  updatedAt?: number
   status: WorkerStatus
   pending?: number
   approval?: string
@@ -39,10 +43,15 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
   switch (event.type) {
     case "changes": return { changes: event }
     case "merge_state": return { merge: event.state }
-    case "session_opened": return { id: event.id, folder: event.workspace, project: event.original_workspace || chat.project }
+    case "session_opened": return {
+      id: event.id, folder: event.workspace, project: event.original_workspace || chat.project, model: event.model,
+    }
+    case "context": return { model: event.model }
     case "message":
-      if (event.role === "user" && !chat.label) return { label: event.text.replace(/\s+/g, " ").trim().slice(0, 70) }
-      return
+      return {
+        label: chat.label || (event.role === "user" ? event.text.replace(/\s+/g, " ").trim().slice(0, 70) : ""),
+        updatedAt: chat.status === "starting" ? chat.updatedAt : Date.now() / 1000,
+      }
     case "status": return { status: event.phase }
     case "execution_mode": return { mode: event.mode }
     case "memory_pending": return { pending: event.count }
@@ -68,60 +77,148 @@ export function chatName(chat: Chat) {
   return chat.label || (chat.id ? chat.id.slice(0, 8) : "New chat")
 }
 
-export function SessionList({ chats, active, focused, width, height, history, select, close, cursor, setCursor }: {
+const rail = {
+  background: "#0d0d0d", selected: "#1b1b1b", accent: "#ffcf24",
+  title: "#ededed", text: "#cccccc", muted: "#878787",
+}
+
+function age(timestamp: number | undefined, now: number) {
+  if (!timestamp) return ""
+  const minutes = Math.floor((now - timestamp) / 60)
+  if (minutes < 1) return "now"
+  if (minutes < 60) return minutes + "m"
+  if (minutes < 1440) return Math.floor(minutes / 60) + "h"
+  return Math.floor(minutes / 1440) + "d"
+}
+
+function singleLine(value: string) {
+  return visibleText(value).replace(/[\n\t]/g, " ")
+}
+
+// Keep the start of a long task title intact, including wide characters.
+const graphemes = new Intl.Segmenter()
+function title(value: string, width: number) {
+  const line = singleLine(value)
+  if (Bun.stringWidth(line) <= width) return line
+  let prefix = ""
+  for (const { segment } of graphemes.segment(line)) {
+    width -= Bun.stringWidth(segment)
+    if (width < 1) break
+    prefix += segment
+  }
+  return prefix.trimEnd() + "…"
+}
+
+export function SessionList({ chats, active, focused, width, height, history, select, close, cursor, setCursor,
+  defaultModel, defaultProvider, disabled }: {
   chats: Chat[]; active: Chat; focused: boolean; width: number; height: number; history?: History
+  defaultModel?: string; defaultProvider?: string; disabled?: boolean
   select: (chat?: Chat | SavedChat) => void; close: (chat: Chat) => void
   cursor: number; setCursor: (value: number) => void
 }) {
   const [saved, setSaved] = useState<SavedChat[]>([])
+  const pressed = useRef<number | null>(null)
   const [message, setMessage] = useState("")
+  const [now, setNow] = useState(() => Date.now() / 1000)
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now() / 1000), 60_000)
+    return () => clearInterval(timer)
+  }, [])
   useEffect(() => {
     let live = true
     setSaved([])
-    if (!history) return
+    if (!history) { setMessage(""); return }
     setMessage("Loading history…")
     history(active.project).then(items => {
       if (live) { setSaved(items); setMessage("") }
     }, () => { if (live) setMessage("History unavailable") })
     return () => { live = false }
   }, [active.project, history, chats.length])
-  const rows = [
-    { title: "+ New session", state: "", item: undefined },
-    ...chats.map(c => ({
-      title: chatName(c), state: chatStatus(c), item: c,
-    })),
-    ...saved.filter(s => !chats.some(c => c.id === s.id && c.status !== "disconnected"))
-      .map(s => ({ title: s.id.slice(0, 8) + " " + s.model, state: "Saved", item: s })),
-  ]
-  const current = Math.min(cursor, rows.length - 1)
-  const capacity = Math.max(1, height - 6)
-  const first = Math.max(0, Math.min(rows.length - capacity, current - Math.floor(capacity / 2)))
+
+  const live = new Set(chats.filter(c => c.status !== "disconnected").map(c => c.id))
+  const recent = saved.filter(s => !live.has(s.id))
+  // The new-conversation action stays pinned at index 0. Group labels never take focus.
+  const rows = [...chats, ...recent]
+  const current = Math.min(cursor, rows.length)
+  const compact = height < 12
+  const footer = focused && height >= 7
+  const available = height - (compact ? 2 : 4) - (footer ? 2 : 0) - (message ? 1 : 0)
+  const rowHeight = compact ? 1 : 2
+  const capacity = Math.max(1, Math.floor((available - (recent.length ? 2 : 1)) / rowHeight))
+  const first = Math.max(0, Math.min(rows.length - capacity, current - 1 - Math.floor(capacity / 2)))
+  const currentRow = rows[current - 1]
+
   useKeyboard(key => {
-    if (!focused) return
+    if (!focused || disabled) return
     const step = key.name === "down" ? 1 : key.name === "up" ? -1 :
       key.name === "pageup" ? -capacity : key.name === "pagedown" ? capacity : 0
-    if (step) setCursor(Math.max(0, Math.min(current + step, rows.length - 1)))
-    else if (key.name === "return" || key.name === "enter") select(rows[current].item)
+    if (step) setCursor(Math.max(0, Math.min(current + step, rows.length)))
+    else if (key.name === "home") setCursor(0)
+    else if (key.name === "end") setCursor(rows.length)
+    else if (key.name === "return" || key.name === "enter") select(currentRow)
     else if (key.name === "x") {
-      const item = rows[current].item
-      if (item && "key" in item) close(item)
+      if (currentRow && "key" in currentRow) close(currentRow)
     } else return
     key.preventDefault()
   })
-  return <box width={width} height="100%" flexShrink={0} border={["right"]} paddingX={1}
-    borderColor={focused ? colors.accent : colors.edge} flexDirection="column">
-    <text height={2} fg={focused ? colors.accent : colors.text}><b>{focused ? "▸ Sessions" : "Sessions"}</b></text>
-    {rows.slice(first, first + capacity).map(({ title, state, item }, i) => {
-      const mark = focused && i + first === current
-      return <box key={i + first} flexDirection="row" height={1} gap={1}>
-        <text truncate wrapMode="none" flexGrow={1} fg={mark ? colors.accent : item === active ? colors.text : colors.muted}>
-          {mark ? "▸" : item === active ? "●" : " "} {visibleText(title).replace(/[\n\t]/g, " ")}
-        </text>
-        <text flexShrink={0} fg={state === "Review" || state === "Patch" ? colors.attention : colors.muted}>{state}</text>
+
+  function mouse(position: number) {
+    return {
+      onMouseDown(event: MouseEvent) {
+        if (!disabled && event.button === MouseButton.LEFT) pressed.current = position
+      },
+      onMouseOut() { pressed.current = null },
+      onMouseDragEnd() { pressed.current = null },
+      onMouseUp(event: MouseEvent) {
+        const start = pressed.current
+        pressed.current = null
+        if (disabled || event.button !== MouseButton.LEFT || event.isDragging || start !== position) return
+        setCursor(position)
+        select(rows[position - 1])
+      },
+    }
+  }
+
+  const newSelected = focused && current === 0
+  return <box width={width} height="100%" flexShrink={0} paddingX={1} paddingTop={compact ? 0 : 1}
+    backgroundColor={rail.background} flexDirection="column">
+    <box height={compact ? 1 : 2} flexDirection="row" justifyContent="space-between">
+      <text fg={rail.title}><span fg={rail.accent}>{focused ? "▸" : "■"}</span> <b>conversations</b></text>
+      <text fg={rail.muted}>{rows.length}</text>
+    </box>
+    <text height={1} selectable={false} fg={rail.title} bg={newSelected ? rail.selected : rail.background} {...mouse(0)}>
+      <span fg={rail.accent}>{newSelected ? "▸" : "+"}</span> <b>new conversation</b>
+    </text>
+    {rows.slice(first, first + capacity).map((item, i) => {
+      const index = first + i, mark = focused && index + 1 === current
+      const open = "key" in item
+      const summary = open ? saved.find(s => s.id === item.id) : item
+      const model = item.model || summary?.model || defaultModel
+      const provider = summary?.model === model ? summary?.provider : model === defaultModel ? defaultProvider : ""
+      const meta = [provider, model].filter(Boolean).join(" · ")
+      const state = open ? chatStatus(item) : "Ready"
+      const stamp = age(open ? item.updatedAt ?? summary?.updated_at : item.updated_at, now)
+      const badge = state === "Ready" ? stamp : state
+      const label = open ? chatName(item) : item.id.slice(0, 8)
+      const indicator = mark ? "▸ " : item === active && rows.length > 1 ? "● " : ""
+      return <box key={open ? item.key : item.id} flexDirection="column" flexShrink={0}>
+        {(i === 0 || index === chats.length) && <text fg={rail.muted} height={1}>{open ? "open now" : "recent"}</text>}
+        <box flexDirection="column" height={rowHeight} backgroundColor={mark ? rail.selected : rail.background}
+          {...mouse(index + 1)}>
+          <box flexDirection="row" height={1} gap={1}>
+            <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={mark ? rail.title : rail.text}>
+              <span fg={rail.accent}>{indicator}</span>{title(label, width - 3 - badge.length - indicator.length)}
+            </text>
+            <text selectable={false} flexShrink={0} fg={state === "Review" || state === "Patch" ? rail.accent : rail.muted}>
+              {badge}
+            </text>
+          </box>
+          {!compact && <text selectable={false} fg={rail.muted} height={1} truncate wrapMode="none">{singleLine(meta)}</text>}
+        </box>
       </box>
     })}
-    <text fg={colors.muted} truncate>{message || (rows.length > capacity ? `${current + 1}/${rows.length}` : "")}</text>
+    {message && <text fg={rail.muted} truncate>{message}</text>}
     <box flexGrow={1} />
-    {focused && <text fg={colors.muted}>↑↓ move · Enter open{"\n"}x close · Esc chat</text>}
+    {footer && <text fg={rail.muted} height={2}>↑↓ move  Enter open{"\n"}x close  Esc chat</text>}
   </box>
 }

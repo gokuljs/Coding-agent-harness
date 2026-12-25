@@ -1,0 +1,102 @@
+import { testRender } from "@opentui/react/test-utils"
+import { expect, test } from "bun:test"
+import { act, useState } from "react"
+import { SessionList, updateChat, type Chat, type SavedChat } from "./sessions"
+
+const chat: Chat = {
+  key: 1, id: "1".repeat(32), label: "Build TypeScript tools", project: "/work", folder: "/work",
+  status: "idle", start() { throw new Error("No worker needed") },
+}
+const saved: SavedChat = {
+  id: "2".repeat(32), workspace: "/saved", original_workspace: "/work", execution: "local",
+  model: "sonnet", provider: "anthropic", updated_at: Date.now() / 1000 - 125,
+}
+
+async function render(width: number, height: number, focused: boolean, chats: Chat[], history: SavedChat[], disabled = false) {
+  const opened: (Chat | SavedChat | undefined)[] = []
+  const closed: Chat[] = []
+  const pending = Promise.withResolvers<SavedChat[]>()
+  const load = () => pending.promise
+  function Sidebar() {
+    const [cursor, setCursor] = useState(0)
+    return <SessionList chats={chats} active={chats[0]} width={width} height={height}
+      focused={focused} disabled={disabled} history={load} cursor={cursor} setCursor={setCursor}
+      defaultModel="gpt-5" defaultProvider="openai" select={row => opened.push(row)} close={row => closed.push(row)} />
+  }
+  const terminal = await testRender(<Sidebar />, { width, height, useMouse: true })
+  await act(async () => pending.resolve(history))
+  return {
+    terminal, opened, closed,
+    async destroy() {
+      act(() => terminal.renderer.destroy())
+      await terminal.renderer.closed
+    },
+  }
+}
+
+test("the flat sidebar shows a count, open conversations and dated history without duplicates", async () => {
+  const ui = await render(32, 40, false, [chat], [saved, { ...saved, id: chat.id!, model: "gpt-5", provider: "openai" }])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("sonnet"))
+    const rows = frame.split("\n")
+    expect(rows[1]).toMatch(/■ conversations +2\s*$/)
+    expect(rows[3]).toContain("+ new conversation")
+    expect(rows[4]).toContain("open now")
+    expect(rows[5]).toContain(chat.label)
+    expect(rows[6]).toContain("openai · gpt-5")
+    expect(frame).toContain("recent")
+    expect(frame).toMatch(/22222222 +2m/)
+    expect(frame).toContain("anthropic · sonnet")
+    expect(frame).not.toContain("11111111")
+    expect(frame).not.toContain("Enter open")
+    expect(ui.terminal.captureSpans().lines[0].spans[0].bg.toInts()).toEqual([13, 13, 13, 255])
+    act(() => ui.terminal.mockInput.pressEnter())
+    expect(ui.opened).toHaveLength(0)
+    await act(async () => ui.terminal.mockMouse.click(5, 5))
+    await act(async () => ui.terminal.mockMouse.click(4, 3))
+    expect(ui.opened).toEqual([chat, undefined])
+  } finally { await ui.destroy() }
+})
+
+test("a narrow conversations list keeps review status and the selected row visible", async () => {
+  const pending = { ...chat, key: 2, label: "Fix " + "長い".repeat(20), id: "3".repeat(32), approval: "pending" }
+  const many = Array.from({ length: 30 }, (_, i) => ({ ...saved, id: String(i + 40000000).padEnd(32, "0") }))
+  const ui = await render(24, 16, true, [chat, pending], many)
+  const keys = ui.terminal.mockInput
+  try {
+    const focus = await ui.terminal.waitForFrame(f => f.includes("▸ conversations"))
+    expect(focus).toContain("Review")
+    expect(focus).toContain("Enter open")
+    act(() => keys.pressEnter())
+    act(() => keys.pressArrow("down"))
+    act(() => keys.pressArrow("down"))
+    const selected = await ui.terminal.waitForFrame(f => f.includes("▸ Fix"))
+    expect(selected).toMatch(/▸ Fix 長い.*… +Review/)
+    act(() => keys.pressKey("x"))
+    expect(ui.closed).toEqual([pending])
+    act(() => keys.pressKey("END"))
+    const last = await ui.terminal.waitForFrame(f => f.includes("▸ 40000029"))
+    expect(last).toContain("Esc chat")
+    act(() => keys.pressKey("x"))
+    act(() => keys.pressEnter())
+    expect(ui.closed).toEqual([pending])
+    expect(ui.opened).toEqual([undefined, many.at(-1)])
+  } finally { await ui.destroy() }
+})
+
+test("a modal keeps sidebar keyboard and mouse input out of the live chat", async () => {
+  const ui = await render(30, 22, false, [chat], [], true)
+  try {
+    await ui.terminal.waitForFrame(f => f.includes(chat.label))
+    act(() => ui.terminal.mockInput.pressEnter())
+    await act(async () => ui.terminal.mockMouse.click(4, 3))
+    await act(async () => ui.terminal.mockMouse.click(4, 6))
+    expect(ui.opened).toHaveLength(0)
+  } finally { await ui.destroy() }
+})
+
+test("context changes update the model on the owning conversation", () => {
+  const context = { type: "context", model: "private-model", capacity: null, input_limit: null,
+    used: 0, reserved: 0, estimated: false, breakdown: {} } as const
+  expect(updateChat(chat, context)?.model).toBe("private-model")
+})
