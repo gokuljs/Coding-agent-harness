@@ -29,6 +29,8 @@ class Workspace(BaseModel):
     parent_branch: str | None = None
     base_commit: str | None = None
     branch: str | None = None
+    pending_commit: str | None = None
+    tested_commit: str | None = None
     integrated_commit: str | None = None
     integration: str = "primary"
 
@@ -49,7 +51,8 @@ def git(root, *args, stdin=None, check=True, env=None):
         result = subprocess.run(
             ["/usr/bin/git", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
              "-c", "protocol.allow=never", "-c", "commit.gpgSign=false", "-c", "submodule.recurse=false",
-             "-c", "maintenance.auto=false", *args],
+             "-c", "maintenance.auto=false", "-c", "merge.autoStash=false", "-c", "rerere.enabled=false",
+             "-c", "core.fileMode=true", "-c", "core.untrackedCache=false", *args],
             cwd=root, env=settings, input=stdin if stdin is not None else b"",
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=60,
         )
