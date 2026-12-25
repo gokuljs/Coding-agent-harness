@@ -75,6 +75,7 @@ class ImageDiscovery(unittest.TestCase):
 
     def test_invalid_or_incomplete_responses_do_not_suggest_new_infrastructure(self):
         for reply in ({}, {"items": None}, {"items": [{}]}, {"items": [], "nextToken": 4},
+                      {"items": [{"name": "other"}]},
                       {"items": [image(), image()]}, {"items": [dict(image(), state="CREATING")]},
                       {"items": [image(version=None)]}, {"items": [image(version="latest")]}):
             self.lookup.return_value = reply
@@ -86,9 +87,15 @@ class ImageDiscovery(unittest.TestCase):
             discover_deployment("", REGION, "cipher-go")
         self.assertLessEqual(self.lookup.call_count, 20)
 
+    def test_pagination_stops_without_returning_partial_results(self):
+        self.lookup.side_effect = [{"items": [image()] if i == 0 else [], "nextToken": str(i)} for i in range(30)]
+        with self.assertRaisesRegex(ValueError, "Too many"):
+            discover_deployment("", REGION, "cipher-base")
+        self.assertEqual(self.lookup.call_count, 20)
+
     def test_wrong_account_region_and_name_cannot_be_selected(self):
         for before, after in ((ACCOUNT, "999999999999"), (REGION, "us-west-2"),
-                              ("cipher-microvm", "other"), (":lambda:", ":s3:")):
+                              ("cipher-microvm", "other"), (":lambda:", ":s3:"), (":aws:", ":aws-cn:")):
             bad = dict(image(), imageArn=image()["imageArn"].replace(before, after))
             self.lookup.return_value = {"items": [bad]}
             with self.subTest(before=before), self.assertRaises(ValueError):

@@ -6,7 +6,7 @@ from .microvm_config import PROFILES, validate, validate_target
 
 
 _BASE = "cipher-microvm"
-_IMAGES = {name.replace("cipher-", _BASE + "-"): name for name in PROFILES if name != "cipher-base"}
+_IMAGES = {f"{_BASE}-{name.removeprefix('cipher-')}": name for name in PROFILES if name != "cipher-base"}
 _IMAGES[_BASE] = "cipher-base"
 
 
@@ -38,7 +38,8 @@ def _lookup(profile: str, region: str):
             tokens.add(token)
             params["nextToken"] = token
     except ClientError as error:
-        if error.response.get("Error", {}).get("Code") in {"AccessDenied", "AccessDeniedException"}:
+        if (error.operation_name == "ListMicrovmImages"
+                and error.response.get("Error", {}).get("Code") in {"AccessDenied", "AccessDeniedException"}):
             raise ValueError("AWS denied discovery. Check the profile and lambda:ListMicrovmImages permission.") from None
         raise ValueError("AWS lookup failed. Check your sign-in, profile and region, then retry.") from None
     except (KeyError, TypeError, ValueError):
@@ -55,14 +56,17 @@ def discover_deployment(profile: str, region: str, preferred: str) -> dict:
     account, partition, items = _lookup(profile, region)
     pins = {}
     for item in items:
-        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"]:
+        if (not isinstance(item, dict) or not isinstance(item.get("name"), str)
+                or not re.fullmatch("[a-zA-Z0-9_-]{1,64}", item["name"]) or not item.get("state")):
             raise ValueError("Invalid AWS image listing. Retry discovery.")
         name = item["name"]
+        arn = f"arn:{partition}:lambda:{region}:{account}:microvm-image:{name}"
+        if item.get("imageArn") != arn:
+            raise ValueError("Unexpected image ARN. Check your AWS account and region.")
         key = _IMAGES.get(name)
         if key is None:
             continue
-        arn = f"arn:{partition}:lambda:{region}:{account}:microvm-image:{name}"
-        if key in pins or item.get("imageArn") != arn:
+        if key in pins:
             raise ValueError("Conflicting Cipher image details. Check your AWS account and region.")
         version = item.get("latestActiveImageVersion")
         if item.get("state") not in ("CREATED", "UPDATED") or not version:
