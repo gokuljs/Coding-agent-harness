@@ -1435,3 +1435,49 @@ test("/usage shows the selected session breakdown without sending chat", async (
     await terminal.renderer.closed
   }
 })
+
+test("two live chats keep separate drafts and approvals through resize and disconnect", async () => {
+  const workers: { emit: (e: WorkerEvent) => void; disconnect: (why: string) => void; sent: WorkerRequest[]; closed: boolean }[] = []
+  const terminal = await testRender(
+    <App workspace="/test" workerFor={() => (emit, disconnect) => {
+      const item = { emit, disconnect, sent: [] as WorkerRequest[], closed: false }
+      workers.push(item)
+      return { async send(request) { item.sent.push(request) }, async close() { item.closed = true } }
+    }} onExit={() => {}} />, { width: 120, height: 40, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    act(() => workers[0].emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes("Ready"))
+    await keys.typeText("Login draft")
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("▸ Sessions"))
+    act(() => keys.pressEnter())
+    expect(workers).toHaveLength(2)
+    act(() => workers[1].emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes("Ready") && !f.includes("Login draft"))
+    await keys.typeText("Billing draft")
+    const review = { type: "approval_required", approval_id: "same", name: "bash" } as const
+    act(() => {
+      workers[0].emit({ ...review, details: "Login request" })
+      workers[1].emit({ ...review, details: "Billing request" })
+      terminal.resize(80, 24)
+    })
+    const narrow = await terminal.waitForFrame(f => f.includes("Billing request") && f.includes("waiting for approval"))
+    expect(narrow).not.toContain("Login request")
+    expect(narrow).toContain("Billing draft")
+    act(() => keys.pressTab())
+    act(() => keys.pressEnter())
+    expect(workers[0].sent).toHaveLength(0)
+    expect(workers[1].sent).toEqual([{ type: "approval", approval_id: "same", approved: false }])
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressArrow("down"))
+    act(() => keys.pressEnter())
+    act(() => workers[1].disconnect("gone"))
+    const restored = await terminal.waitForFrame(f => f.includes("Login request") && f.includes("Login draft"))
+    expect(restored).not.toContain("gone")
+    expect(workers[0].closed).toBe(false)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

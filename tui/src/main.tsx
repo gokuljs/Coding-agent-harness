@@ -3,7 +3,7 @@ import { createRoot } from "@opentui/react"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { App } from "./app"
-import { errorText, workerLauncher } from "./worker"
+import { deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
 async function main() {
@@ -29,16 +29,16 @@ async function main() {
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
-  let resume = values.resume
+  const history = (folder: string) => savedChats(projectRoot, folder)
   renderer.once("destroy", () => root.unmount())
   root.render(
     <App
       workspace={workspace}
-      workerFor={(folder) => (receive, disconnected) => {
-        // A workspace switch always starts a new session.
-        const launch = workerLauncher(projectRoot, folder, devLogPath, values.execution, resume)
-        resume = undefined
-        return launch(receive, disconnected)
+      history={history}
+      resume={values.resume}
+      workerFor={(folder, resume, mode) => {
+        const launch = workerLauncher(projectRoot, folder, devLogPath, mode ?? values.execution, resume)
+        return resume ? launch : deferredWorker(launch)
       }}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}

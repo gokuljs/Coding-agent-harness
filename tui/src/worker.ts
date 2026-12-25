@@ -132,3 +132,35 @@ async function* decodeText(stream: ReadableStream<Uint8Array>): AsyncGenerator<s
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error."
 }
+
+export async function savedChats(project: string, workspace: string): Promise<import("./sessions").SavedChat[]> {
+  const process = Bun.spawn({
+    cmd: ["uv", "run", "--project", project, "--locked", "coding-agent-worker", "--list-sessions", "--workspace", workspace],
+    cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
+  })
+  const [code, text] = await Promise.all([process.exited, new Response(process.stdout).text()])
+  const response = JSON.parse(text)
+  if (code !== 0 || response.type !== "sessions" || !Array.isArray(response.items)) throw new Error("History unavailable")
+  return response.items
+}
+
+// A fresh composer must not reserve the original checkout ahead of a resume.
+export function deferredWorker(launch: StartWorker): StartWorker {
+  return (receive, disconnected) => {
+    let child: WorkerConnection | undefined
+    let closed = false
+    receive({ type: "status", phase: "idle" })
+    return {
+      async send(request) {
+        if (closed) throw new Error("This session is closed.")
+        if (!child && request.type === "prepare_workspace_switch") {
+          receive({ type: "workspace_switch_ready" })
+          return
+        }
+        child ??= launch(receive, disconnected)
+        await child.send(request)
+      },
+      async close() { closed = true; await child?.close() },
+    }
+  }
+}

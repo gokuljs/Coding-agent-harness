@@ -8,6 +8,7 @@ import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
 import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageStarted, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
+import { SessionList, chatName, updateChat, type Chat, type History, type SavedChat, type WorkerFactory } from "./sessions"
 import { resolveWorkspace } from "./workspace"
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
@@ -38,25 +39,159 @@ type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
   workspace: string
-  workerFor: (workspace: string) => StartWorker
+  workerFor: WorkerFactory
+  history?: History
+  resume?: string
   onExit: () => void
   devLogPath?: string
 }
 
-export function App({ workspace: initial, workerFor, ...props }: AppProps) {
-  const [workspace, setWorkspace] = useState(initial)
-  // Remount the whole session so approvals, chat and drafts stay in their original workspace.
-  return <Session key={workspace} {...props} workspace={workspace} startWorker={workerFor(workspace)} onSwitch={setWorkspace} />
+export function App({ workspace, resume, workerFor, history, devLogPath, onExit }: AppProps) {
+  const { width, height } = useTerminalDimensions()
+  const sequence = useRef(0)
+  const [sessions, showSessions] = useState(false)
+  const [panel, focus] = useState<"sessions" | "chat">("chat")
+  const [cursor, setCursor] = useState(0)
+  const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
+  const [chats, setChats] = useState<Chat[]>(() => [open(workspace, resume)])
+  const [selected, setSelected] = useState(chats[0].key)
+  const active = chats.find(c => c.key === selected) ?? chats[0]
+  const background = chats.filter(c => c !== active && c.approval).length
+  const left = sessions ? Math.min(26, Math.max(20, width - 44), width) : 0
+  const hideChat = left > 0 && width - left < 32 && panel === "sessions"
+  const listWidth = hideChat ? width : width - left < 32 ? 0 : left
+  const latestExit = useRef<(ready?: number) => void>(() => {})
+  latestExit.current = exit
+
+  function update(key: number, get: (chat: Chat) => Partial<Chat> | undefined) {
+    setChats(rows => rows.map(row => {
+      if (row.key !== key) return row
+      const next = get(row)
+      return next ? { ...row, ...next } : row
+    }))
+  }
+
+  function open(project: string, id?: string, folder = project, mode?: ExecutionMode): Chat {
+    const key = ++sequence.current
+    const launch = workerFor(folder, id, mode)
+    return {
+      key, project, folder, id, label: "", status: "starting", mode,
+      start(receive, disconnect) {
+        const connection = launch(event => {
+          update(key, c => updateChat(c, event))
+          receive(event)
+        }, reason => {
+          update(key, () => ({ status: "disconnected", approval: undefined, worker: undefined }))
+          disconnect(reason)
+        })
+        update(key, () => ({ worker: connection }))
+        return connection
+      },
+    }
+  }
+
+  function select(item?: Chat | SavedChat) {
+    let target = item && "key" in item ? item :
+      item && chats.find(c => c.id === item.id && c.status !== "disconnected")
+    if (!target) {
+      const next = item && !("key" in item)
+        ? open(item.original_workspace, item.id, item.workspace)
+        : open(active.project)
+      setChats(prev => [...prev, next])
+      target = next
+    }
+    setSelected(target.key)
+    focus("chat")
+  }
+
+  function toggleSessions() {
+    const closing = sessions && panel === "sessions"
+    showSessions(!closing)
+    focus(closing ? "chat" : "sessions")
+    setCursor(0)
+  }
+
+  function exit(ready?: number) {
+    const risky = chats.find(c => c.key !== ready && (c.approval || c.review || c.mode === "microvm" ||
+      c.status === "model" || c.status === "tool" || (c !== active && c.pending)))
+    if (risky) {
+      setConfirm({ text: `Exit all sessions? ${chatName(risky)} may lose running work or unapplied changes.` })
+    } else onExit()
+  }
+
+  function close(chat: Chat) {
+    setConfirm({ chat, text: `Close ${chatName(chat)}? Running work and unapplied changes will be lost.` })
+  }
+
+  useKeyboard(key => {
+    if (confirm) {
+      key.preventDefault()
+      if (key.name === "escape" || key.name === "n") setConfirm(null)
+      if (key.name === "y") {
+        const chat = confirm.chat
+        setConfirm(null)
+        if (!chat) return onExit()
+        void chat.worker?.close().then(() => {
+          const remaining = chats.filter(c => c.key !== chat.key)
+          if (!remaining.length) remaining.push(open(chat.project))
+          setChats(remaining)
+          if (selected === chat.key) setSelected(remaining[0].key)
+          setCursor(0)
+        })
+      }
+      return
+    }
+    if (key.ctrl && key.name === "b") {
+      key.preventDefault()
+      toggleSessions()
+    } else if (panel !== "chat") {
+      if (key.name === "escape" || key.name === "f3" || key.name === "tab") {
+        key.preventDefault()
+        focus("chat")
+      } else if (key.ctrl && key.name === "c") {
+        key.preventDefault()
+        exit()
+      }
+    }
+  })
+
+  return <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
+    {confirm && <text fg={colors.attention}>{visibleText(confirm.text)} · y confirm · Esc cancel</text>}
+    {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
+    <box flexDirection="row" flexGrow={1} minHeight={0}>
+      {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm}
+        width={listWidth} height={height} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
+      {chats.map(c => (
+        <box key={c.key} visible={!hideChat && c === active} flexGrow={1} minWidth={0} height="100%">
+          <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath}
+            enabled={c === active && panel === "chat" && !confirm} width={Math.max(1, width - listWidth)}
+            onSessions={toggleSessions} hasList={!!listWidth} onExit={ready => latestExit.current(ready ? c.key : undefined)}
+            onSwitch={folder => {
+              const next = open(folder)
+              setChats(prev => prev.map(item => item.key === c.key ? next : item))
+              setSelected(next.key)
+            }} />
+        </box>
+      ))}
+    </box>
+  </box>
 }
 
-interface SessionProps extends Omit<AppProps, "workerFor"> {
+interface SessionProps {
+  workspace: string
+  devLogPath?: string
+  enabled: boolean
+  width: number
+  hasList: boolean
   startWorker: StartWorker
   onSwitch: (workspace: string) => void
+  onSessions: () => void
+  onExit: (ready?: boolean) => void
 }
 
-function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: SessionProps) {
+function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, onSessions }: SessionProps) {
   const renderer = useRenderer()
-  const { width, height } = useTerminalDimensions()
+  const { height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
@@ -116,7 +251,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   if (agents.length || agentOpen) surfaces.push("agents")
   surfaces.push("transcript")
   const activeFocus = surfaces.includes(focus) ? focus : surfaces.includes(previousFocus.current) ? previousFocus.current : "composer"
-  const agentsFocused = !choosingExit && activeFocus === "agents"
+  const agentsFocused = enabled && !choosingExit && activeFocus === "agents"
   const inspecting = agentsFocused && agentOpen
 
   function resetAgents() {
@@ -192,7 +327,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
           if (!event.count) setExitChoice(null)
           break
         case "exit_ready":
-          onExit()
+          onExit(true)
           break
         case "cleared":
           setEntries([])
@@ -333,7 +468,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   function submit() {
     const input = composer.current
     const worker = connection.current
-    if (!input || !worker || !connected || choosingExit || confirmWorkspace || destination.current) return
+    if (!enabled || !input || !worker || !connected || choosingExit || confirmWorkspace || destination.current) return
     const draft = input.plainText
     try {
       if (/^\/workspace(?:\s|$)/u.test(draft.trim())) {
@@ -362,6 +497,11 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
         agentOrigin.current = "composer"
         setAgentOpen(true)
         setFocus("agents")
+        return
+      }
+      if (draft.trim() === "/sessions") {
+        input.setText("")
+        onSessions()
         return
       }
       if (draft.trim() === "/usage") {
@@ -429,6 +569,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
   }
 
   useKeyboard((key) => {
+    if (!enabled || (key.ctrl && key.name === "b")) return
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()
@@ -465,6 +606,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     if (key.name === "tab") {
       key.preventDefault()
       const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
+      if (hasList && (next < 0 || next === surfaces.length)) {
+        onSessions()
+        return
+      }
       const target = surfaces[(next + surfaces.length) % surfaces.length]
       if (target === "agents") agentOrigin.current = activeFocus
       setAgentOpen(false)
@@ -511,9 +656,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const composerFocused = !choosingExit && !confirmWorkspace && !switching && connected && activeFocus === "composer"
-  const reviewFocused = !choosingExit && activeFocus === "review"
-  const transcriptFocused = !choosingExit && activeFocus === "transcript"
+  const composerFocused = enabled && !choosingExit && !confirmWorkspace && !switching && connected && activeFocus === "composer"
+  const reviewFocused = enabled && !choosingExit && activeFocus === "review"
+  const transcriptFocused = enabled && !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
   const contextReport = entries.at(-1)?.type === "context"
   const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
@@ -562,8 +707,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath }: Sessi
     if (approval) return hints("Tab review", "Enter send", "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
     if (status === "model" || status === "tool") return hints("Enter send", nextPane, "/cancel", "/steer", "Shift+Enter newline")
     return executionMode === "microvm" || (executionMode === "local" && status === "idle")
-      ? hints("Enter send", nextPane, "/apply review patch", "/steer", "Ctrl+C exit")
-      : hints("Enter send", nextPane, "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
+      ? hints("Enter send", nextPane, "Ctrl+B Sessions", "/apply review patch", "/steer", "Ctrl+C exit")
+      : hints("Enter send", nextPane, "Ctrl+B Sessions", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
