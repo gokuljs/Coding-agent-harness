@@ -228,6 +228,7 @@ def create_session(model, tools, emit, *, recording=None, trace=None, activity=N
 def _stop_tracing(session):
     # A new destination can only be selected for a new worker. Never transfer
     # queued prompts or a running specialist to another Logfire project.
+    session._trace(lambda t: t.stop())
     session._telemetry = None
     for child in getattr(session._supervisor, "sessions", {}).values():
         child._telemetry = None

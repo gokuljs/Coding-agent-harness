@@ -202,6 +202,7 @@ class SessionTrace:
         settings: Mapping[str, str] | None = None,
     ) -> None:
         self.share_messages = share_messages
+        self._stopped = False
         self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
         if invocation:
             self._tracer = _RunTracer(self._tracer, session_id, invocation)
@@ -252,7 +253,30 @@ class SessionTrace:
         while self._queued:
             self.cancel_queued()
 
+    def stop(self) -> None:
+        """Discard buffered text on opt-out, including any active specialist transcripts."""
+        if self._stopped:
+            return
+        self._stopped = True
+        self.share_messages = False
+        if self._turn:
+            self._turn.transcript = None
+            self._turn.specialists.clear()
+            for agent in self._turn.agents.values():
+                if agent.child:
+                    agent.child.stop()
+        self._interrupt_steps()
+        if self._attempt:
+            # The parent owns the specialist's span and closes it once.
+            self._turn = None
+        else:
+            self.finish_turn("interrupted")
+        while self._queued:
+            self.cancel_queued()
+
     def queue_prompt(self) -> None:
+        if self._stopped:
+            return
         self._turn_number += 1
         attributes = {
             _RUN_ID: self._run_id,
@@ -278,6 +302,8 @@ class SessionTrace:
                 pending.end()
 
     def start_turn(self, prompt: str) -> None:
+        if self._stopped:
+            return
         if not self._queued:
             self.queue_prompt()
         span, queue = self._queued.popleft()
@@ -347,6 +373,8 @@ class SessionTrace:
         self._record(event, None)
 
     def _record(self, event: dict[str, Any], tool_call_id: str | None) -> None:
+        if self._stopped:
+            return
         kind = event["kind"]
         data = event["data"]
         self._end_sequence = event["sequence"]

@@ -26,6 +26,7 @@ class WorkerTracing(unittest.IsolatedAsyncioTestCase):
         tools.activity("Upload", "allowed")
         trace.observe.assert_called_once_with("sandbox_activity", {"label": "Upload", "text": "allowed"})
         worker._stop_tracing(session)
+        trace.stop.assert_called_once()
         session._sandbox_activity("Next", "private")
         self.assertIsNone(child._telemetry)
         self.assertEqual(trace.observe.call_count, 1)

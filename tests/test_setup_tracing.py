@@ -71,3 +71,23 @@ class SessionActivity(unittest.TestCase):
         self.assertEqual(len(self.spans("Cipher sandbox activity")), 2)
         self.assertNotIn("-canary", self.traces())
         self.assertEqual(self.spans("Sandbox activity details"), [])
+
+    def test_skip_discards_unpublished_content_and_ignores_late_callbacks(self):
+        with SessionTrace("owner", share_messages=True, tracer=self.tracer) as session:
+            session.start_turn("prompt-canary")
+            session.queue_prompt()
+            session.observe("agent", {"id": "a", "role": "explorer", "parent_id": "", "status": "running"})
+            child = session.specialist("a", "child-canary", None)
+            child.observe("sandbox_activity", {"label": "Runner finished", "text": "child-files-canary"})
+            session.observe("sandbox_activity", {"label": "Runner finished", "text": "files-canary"})
+            session.stop()
+            previous = self.traces()
+            session.stop()
+            child.observe("sandbox_activity", {"label": "Later", "text": "late-canary"})
+            session.observe("model_switch", {"choice": "fresh", "provider": "modal", "model": "model-canary"})
+            session.start_turn("next-canary")
+            session.finish_turn("completed")
+        self.assertEqual(self.traces(), previous)
+        self.assertNotIn("-canary", previous)
+        self.assertEqual(self.spans("Sandbox activity details"), [])
+        self.assertEqual(self.spans("Agent transcript"), [])
