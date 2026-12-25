@@ -9,6 +9,7 @@ import type { StartWorker, WorkerConnection } from "./worker"
 
 export interface SavedChat {
   id: string
+  title?: string
   workspace: string
   original_workspace: string
   model: string
@@ -46,8 +47,10 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
     case "merge_state": return { merge: event.state }
     case "session_opened": return {
       id: event.id, folder: event.workspace, project: event.original_workspace || chat.project, model: event.model,
+      ...(event.title && { label: event.title }),
       ...(chat.folder !== event.workspace && { changes: undefined }),
     }
+    case "cleared": return { label: "" }
     case "context": return { model: event.model }
     case "message":
       return {
@@ -75,8 +78,9 @@ function chatStatus(c: Chat) {
   if (c.review) return "Patch"
   return c.merge ? mergeText[c.merge] : "Ready"
 }
-export function chatName(chat: Chat) {
-  return chat.label || (chat.id ? chat.id.slice(0, 8) : "New chat")
+export function chatName(chat: Chat | SavedChat) {
+  const label = "key" in chat ? chat.label : chat.title
+  return singleLine(label?.trim() || "New chat")
 }
 
 function age(timestamp: number | undefined, now: number) {
@@ -94,8 +98,7 @@ function singleLine(value: string) {
 
 // Keep the start of a long task title intact, including wide characters.
 const graphemes = new Intl.Segmenter()
-function title(value: string, width: number) {
-  const line = singleLine(value)
+function title(line: string, width: number) {
   if (Bun.stringWidth(line) <= width) return line
   let prefix = ""
   for (const { segment } of graphemes.segment(line)) {
@@ -231,7 +234,7 @@ export function SessionList({ chats, active, focused, width, height, history, se
       // this model from the default and fits beside the status.
       const full = provider && provider !== defaultProvider && model ? singleLine(provider + " · " + model) : ""
       const meta = full && Bun.stringWidth(full) <= metaWidth ? full : singleLine(model ?? provider ?? "")
-      const label = open ? chatName(item) : item.id.slice(0, 8)
+      const label = chatName(item)
       const loading = state === "Running" || state === "Starting"
       const indicator = mark ? "▸" : item === active ? "▏" : " "
       const name = title(label, compact ? metaWidth : textWidth)

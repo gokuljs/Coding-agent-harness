@@ -1,7 +1,7 @@
 import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { act } from "react"
@@ -54,6 +54,15 @@ test("the opening diff leaves the parent free and two real workers show only the
     git("commit", "-qm", "Add initial text")
     writeFileSync(join(folder, "sample.txt"), "parent edit\n")
 
+    // A pre-title snapshot must be named on startup without reserving its checkout.
+    const savedDir = join(env.XDG_STATE_HOME, "cipher", "sessions")
+    mkdirSync(savedDir, { recursive: true, mode: 0o700 })
+    const { dev, ino } = statSync(folder)
+    writeFileSync(join(savedDir, "225a7f74".repeat(4) + ".json"), JSON.stringify({
+      workspace: folder, identity: [dev, ino], execution: "local", model: setup.model, provider: setup.provider,
+      messages: [{ kind: "request", parts: [{ part_kind: "user-prompt", content: "Explain this codebase" }] }],
+    }), { mode: 0o600 })
+
     const workerFor: WorkerFactory = (workspace, id, mode, eager) => (receive, disconnect) => {
       const launch = workerLauncher(project, workspace, undefined, mode, id)
       const start = id || eager ? launch : deferredWorker(launch, checkoutPreview(project, workspace))
@@ -96,6 +105,9 @@ test("the opening diff leaves the parent free and two real workers show only the
     expect(welcome).toContain("■ conversations")
     expect(welcome).toContain("■ changes")
     expect(welcome).toContain("main · 1 file")
+    const history = await wait("Explain this codebase", 0)
+    expect(history).not.toContain("225a7f74")
+    expect(history).toContain("■ Message Cipher")
 
     act(() => mockInput.pressKey("\x0e"))
     await wait("+ parent edit", 1)
@@ -113,15 +125,17 @@ test("the opening diff leaves the parent free and two real workers show only the
     writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
     act(() => mockInput.pressKey("\x07"))
     const updated = await wait("+ child edit", 2)
-    expect(updated).toContain("▏ " + child.id.slice(0, 8))
+    expect(updated.split("\n")[5]).toContain("▏ New chat")
+    expect(updated.split("\n").map(line => line.slice(0, 32)).join("\n")).not.toContain(child.id.slice(0, 8))
     expect(updated).not.toContain("parent edit")
 
     act(() => mockInput.pressKey("\x02"))
-    act(() => mockInput.pressKey("END"))
-    act(() => mockInput.pressArrow("up"))
+    act(() => mockInput.pressArrow("down"))
+    act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressEnter())
     const back = await wait("+ parent edit", 2)
-    expect(back).toContain("▏ " + opened[0].id.slice(0, 8))
+    expect(back.split("\n")[8]).toContain("▏ New chat")
+    expect(back).toContain("Explain this codebase")
     expect(back).not.toContain("child edit")
     expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")
     expect(requests.every(type => type === "changes")).toBe(true)

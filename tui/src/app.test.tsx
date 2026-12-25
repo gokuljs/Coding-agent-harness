@@ -1540,6 +1540,42 @@ test("/usage shows the selected session breakdown without sending chat", async (
   }
 })
 
+test("the sidebar keeps the saved title before, during and after replay", async () => {
+  const saved = { id: "225a7f74".repeat(4), workspace: "/test", original_workspace: "/test",
+    title: "Fix the login page", model: "test", execution: "local" as const, updated_at: 100 }
+  let replay: ((event: WorkerEvent) => void) | undefined
+  const terminal = await testRender(
+    <App workspace="/test" onExit={() => {}} history={async () => [saved]}
+      workerFor={(_, id) => emit => {
+        if (id) replay = emit
+        else emit({ type: "status", phase: "idle" })
+        return { async send() {}, async close() {} }
+      }} />, { width: 156, height: 32, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    const initial = await terminal.waitForFrame(f => f.includes(saved.title))
+    expect(initial).not.toContain("225a7f74")
+    expect(replay).toBeUndefined()
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressKey("END"))
+    act(() => keys.pressEnter())
+    const opening = await terminal.waitForFrame(f => f.includes("Starting"))
+    expect(opening).toContain(saved.title)
+    expect(opening).not.toContain("225a7f74")
+    act(() => {
+      replay!({ type: "session_opened", id: saved.id, workspace: saved.workspace, model: saved.model, title: saved.title })
+      replay!({ type: "message", role: "user", text: "Latest request after compaction" })
+      replay!({ type: "status", phase: "idle" })
+    })
+    const loaded = await terminal.waitForFrame(f => f.includes("Latest request after compaction"))
+    expect(loaded).toContain("▏ " + saved.title)
+    expect(loaded).not.toContain("225a7f74")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("two live chats keep separate drafts and approvals through resize and disconnect", async () => {
   const workers: { emit: (e: WorkerEvent) => void; disconnect: (why: string) => void; sent: WorkerRequest[]; closed: boolean }[] = []
   const terminal = await testRender(

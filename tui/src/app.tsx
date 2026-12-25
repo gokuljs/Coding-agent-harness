@@ -148,7 +148,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       item && chats.find(c => c.id === item.id && c.status !== "disconnected")
     if (!target) {
       const next = item && !("key" in item)
-        ? { ...open(item.original_workspace, item.id, item.workspace), updatedAt: item.updated_at }
+        ? { ...open(item.original_workspace, item.id, item.workspace), label: item.title ?? "", updatedAt: item.updated_at }
         : open(active.project, undefined, active.project, execution, undefined, true)
       setChats(prev => [
         ...prev.filter(chat => !next.id || chat.id !== next.id || chat.status !== "disconnected"),
