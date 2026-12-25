@@ -89,6 +89,7 @@ export type SessionUsage = {
 }
 
 export type WorkerEvent =
+  | { type: "session_opened"; id: string; workspace: string; model: string }
   | Agent
   | SessionUsage
   | Verification
@@ -145,6 +146,11 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "session_opened":
+      if (/^[0-9a-f]{32}$/.test(string("id")) && string("workspace")) {
+        return { type: data.type, id: string("id"), workspace: string("workspace"), model: string("model") }
+      }
+      break
     case "agent": {
       const status = agentStates.find((state) => state === data.status)
       if (status && string("id") && strings(data.files) && strings(data.checks) &&

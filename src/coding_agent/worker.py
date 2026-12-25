@@ -241,9 +241,10 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if saved:
                 saved.data.restore(session)
                 ready = True
+                _emit({"type": "session_opened", "id": saved.id,
+                       "workspace": str(saved.data.workspace), "model": saved.data.model})
                 for message in saved.data.transcript():
                     _emit(message)
-                _emit({"type": "message", "role": "assistant", "text": f"Session ID: {saved.id}"})
         except ValueError as error:
             _error(str(error))
             return 1

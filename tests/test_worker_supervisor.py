@@ -18,7 +18,7 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         self.tools = [tool.name for tool in tools]
         return ModelResponse([TextPart("ready")])
 
-    async def serve(self, settings):
+    async def serve(self, settings, saved=None):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         read, write = os.pipe()
         reader = self.enterContext(os.fdopen(read, "rb"))
@@ -34,8 +34,17 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         with (patch.object(worker.sys, "stdin", SimpleNamespace(buffer=reader)),
               patch.object(worker, "_emit", emit)):
             async with asyncio.timeout(5):
-                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings), 0)
+                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings, saved=saved), 0)
         return events
+
+    async def test_identity_arrives_before_restored_messages(self):
+        message = {"type": "message", "role": "user", "text": "history"}
+        data = SimpleNamespace(workspace=Path("/tmp/repo"), model="example",
+                               restore=lambda _: None, transcript=lambda: [message])
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None)
+        events = await self.serve({}, saved)
+        opened = {"type": "session_opened", "id": saved.id, "workspace": str(data.workspace), "model": data.model}
+        self.assertLess(events.index(opened), events.index(message))
 
     async def test_normal_worker_offers_delegation_and_reports_usage(self):
         events = await self.serve({})
