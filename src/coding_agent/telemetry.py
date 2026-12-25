@@ -14,7 +14,8 @@ from opentelemetry.context import Context
 
 from coding_agent import trace_payloads
 from coding_agent.roles import BUILTINS
-from coding_agent.trace_transcript import ScreenedText, Transcript, publish, text_message
+from coding_agent.settings import KEYS
+from coding_agent.trace_transcript import ScreenedText, Transcript, publish, sandbox_activity, text_message
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -81,6 +82,7 @@ def _screened_text(match: ScrubMatch) -> str | None:
     # "session". Ordinary strings, including other integrations, keep SDK defaults.
     if isinstance(match.value, ScreenedText) and match.path in (
         ("attributes", "cipher.transcript"), ("attributes", "final_result"),
+        ("attributes", "cipher.sandbox.activity"),
         ("attributes", "gen_ai.tool.call.arguments"), ("attributes", "gen_ai.tool.call.result"),
     ):
         return str(match.value)
@@ -197,6 +199,7 @@ class SessionTrace:
         tracer: trace.Tracer | None = None,
         share_messages: bool = False,
         invocation: Invocation | None = None,
+        settings: Mapping[str, str] | None = None,
     ) -> None:
         self.share_messages = share_messages
         self._tracer = tracer if tracer is not None else trace.get_tracer("cipher")
@@ -205,7 +208,9 @@ class SessionTrace:
         self._run_id = invocation.run_id if invocation else session_id
         self._session_id = session_id
         self._session_envelope = session_envelope
-        self._requested_model = trace_payloads.model_label(requested_model)
+        self._credentials: set[str] = set()
+        self.protect_settings(settings or {})
+        self._requested_model = self._model_label(requested_model)
         self._queued: deque[tuple[trace.Span, trace.Span]] = deque()
         self._turn: _Turn | None = None
         self._turn_number = 0
@@ -214,6 +219,18 @@ class SessionTrace:
         self._checks: dict[int, trace.Span] = {}
         self._end_sequence = 0
         self._outcome = "completed"
+
+    def protect_settings(self, settings: Mapping[str, str]) -> None:
+        # Retain earlier keys for echoed messages after a switch. Never export settings.
+        for key in (*KEYS.values(), "LOGFIRE_TOKEN", "GEMINI_API_KEY", "MODAL_PROXY_TOKEN_SECRET",
+                    "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"):
+            if value := settings.get(key, "").strip():
+                self._credentials.add(value)
+
+    def _model_label(self, value: str | None) -> str | None:
+        if not isinstance(value, str) or "://" in value or any(key in value for key in self._credentials):
+            return None
+        return trace_payloads.model_label(value)
 
     def __enter__(self) -> SessionTrace:
         return self
@@ -278,7 +295,8 @@ class SessionTrace:
             agent.child._interrupt_steps()
         agent.attempts += 1
         child = SessionTrace(self._session_id, tracer=self._tracer, share_messages=self.share_messages,
-                             requested_model=model or agent.requested_model)
+                             requested_model=self._model_label(model or agent.requested_model))
+        child._credentials = self._credentials
         child._run_id = self._run_id
         # Sum all attempts in the prompt. Only chat spans publish billable costs.
         child._turn = _Turn(agent.span, usage=turn.usage)
@@ -311,7 +329,8 @@ class SessionTrace:
             turn.span.set_attribute("cipher.verification", turn.verification)
         turn.span.set_attribute("cipher.activity", turn.summary(outcome, error_type))
         if turn.transcript:
-            publish(self._tracer, turn.span, [(turn.span, turn.transcript), *turn.specialists])
+            publish(self._tracer, turn.span, [(turn.span, turn.transcript), *turn.specialists],
+                    credentials=self._credentials)
         turn.span.set_attribute("cipher.end_sequence", self._end_sequence)
         self._set_outcome(turn.span, outcome)
         if outcome == "failed":
@@ -338,6 +357,29 @@ class SessionTrace:
             self._start_step(event, tool_call_id)
         elif kind in _END:
             self._end_step(event, tool_call_id)
+        elif kind == "model_switch":
+            choice = data.get("choice")
+            if choice not in ("continue", "fresh"):
+                return
+            attributes = {_CONVERSATION_ID: self._session_id, "cipher.history_choice": choice}
+            if data.get("provider") in KEYS:
+                attributes["gen_ai.provider.name"] = data["provider"]
+            model = self._model_label(data.get("model"))
+            if model:
+                attributes[_REQUEST_MODEL] = model
+            if choice == "continue":
+                self._requested_model = model
+            span = self._span("Cipher model switch", event, self._parent(), attributes=attributes)
+            span.end(end_time=event["time_ns"])
+        elif kind == "sandbox_activity":
+            span = self._span("Cipher sandbox activity", event, self._tool_parent(),
+                              attributes={_CONVERSATION_ID: self._session_id})
+            try:
+                if self.share_messages:
+                    transcript = self._turn.transcript if self._turn else None
+                    sandbox_activity(self._tracer, span, event["time_ns"], data, transcript, self._credentials)
+            finally:
+                span.end(end_time=event["time_ns"])
         elif kind == "model_retry" and self._turn:
             parent = self._active.get("model_request") or self._turn.span
             span = self._span("Cipher retrying model request", event, parent)
@@ -532,6 +574,9 @@ class SessionTrace:
             if kind == "model_response":
                 response = trace_payloads.model_response(data)
                 attributes = trace_payloads.response_metrics(response)
+                for key in ("gen_ai.provider.name", "gen_ai.response.model"):
+                    if key in attributes and not self._model_label(attributes[key]):
+                        del attributes[key]
                 span.set_attributes(attributes)
                 for key, value in attributes.items():
                     if key.startswith("gen_ai.usage.") and isinstance(value, int):

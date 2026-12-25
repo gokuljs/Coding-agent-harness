@@ -32,6 +32,7 @@ class Transcript:
     calls: list[dict] = field(default_factory=list)
     parents: list[tuple[trace.Span, int]] = field(default_factory=list)
     tools: dict[str, tuple[trace.Span, int]] = field(default_factory=dict)
+    sandbox: list[tuple[trace.Span, int, dict]] = field(default_factory=list)
     _previous: list[dict] = field(default_factory=list)
     _ids: dict[str, str] = field(default_factory=dict)
 
@@ -78,7 +79,8 @@ class Transcript:
         }]})
 
     def data(self) -> dict:
-        return {"prompt": self.prompt, "messages": self.messages, "answer": self.answer, "calls": self.calls}
+        return {"prompt": self.prompt, "messages": self.messages, "answer": self.answer, "calls": self.calls,
+                "sandbox": [activity for _, _, activity in self.sandbox]}
 
 
 def _publish_messages(tracer: trace.Tracer, parent: trace.Span, key: str, messages: list, timestamp: int | None) -> None:
@@ -120,10 +122,38 @@ def _publish_tools(tracer: trace.Tracer, transcript: Transcript, messages: list[
                 detail.end(end_time=timestamp)
 
 
-def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trace.Span, Transcript]]) -> None:
+def _sandbox_parts(tracer, parent, timestamp, activity):
+    parts = payload_chunks([activity])
+    for index, part in enumerate(parts, 1):
+        detail = tracer.start_span("Sandbox activity details", context=trace.set_span_in_context(parent),
+                                   start_time=timestamp)
+        try:
+            detail.set_attributes({"cipher.sandbox.activity": ScreenedText(part),
+                                   "cipher.part": index, "cipher.parts": len(parts)})
+        finally:
+            detail.end(end_time=timestamp)
+
+
+def sandbox_activity(tracer, parent, timestamp, data, transcript: Transcript | None, credentials: set[str]):
+    activity = {"label": data["label"], "text": data["text"]}
+    if transcript is not None:
+        # A later tool result may identify text already seen in the sandbox output.
+        transcript.sandbox.append((parent, timestamp, activity))
+        return
+    # Guest shutdown can happen after the last turn has finished.
+    try:
+        screened = screen_transcript(activity, credentials=credentials)
+    except Exception:
+        parent.set_attribute("cipher.screening_failed", True)
+        return
+    _sandbox_parts(tracer, parent, timestamp, screened)
+
+
+def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trace.Span, Transcript]],
+            *, credentials: set[str] | None = None) -> None:
     """Completed live steps are immutable. Attach screened detail to each original call."""
     try:
-        screened = screen_transcript([item.data() for _, item in transcripts])
+        screened = screen_transcript([item.data() for _, item in transcripts], credentials=credentials)
     except Exception:
         root.set_attribute("cipher.screening_failed", True)
         return
@@ -143,6 +173,8 @@ def publish(tracer: trace.Tracer, root: trace.Span, transcripts: list[tuple[trac
                 detail.end(end_time=timestamp)
 
         _publish_tools(tracer, transcript, data["messages"])
+        for (parent, timestamp, _), activity in zip(transcript.sandbox, data["sandbox"], strict=True):
+            _sandbox_parts(tracer, parent, timestamp, activity)
 
         # Specialist spans may already have ended when the last credential is identified.
         timestamp = transcript.parents[0][1] if transcript.parents else None
