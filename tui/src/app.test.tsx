@@ -527,8 +527,8 @@ test("the seven-row dashboard shows input usage, activity and model before the t
     const shortcuts = terminal.captureSpans().lines.at(-1)!.spans
     const enter = shortcuts.find((span) => span.text.includes("Enter"))
     const send = shortcuts.find((span) => span.text.includes("send"))
-    expect(enter?.fg.toInts()).toEqual([118, 216, 255, 255])
-    expect(send?.fg.toInts()).toEqual([166, 179, 205, 255])
+    expect(enter?.fg.toInts()).toEqual([255, 203, 31, 255])
+    expect(send?.fg.toInts()).toEqual([153, 153, 153, 255])
     act(() => {
       terminal.resize(48, 12)
       emit({ type: "approval_required", name: "edit", approval_id: "1", details: "Review this diff" })
