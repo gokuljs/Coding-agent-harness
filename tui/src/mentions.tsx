@@ -109,7 +109,7 @@ export function Mentions({ menu }: { menu: ReturnType<typeof useMentions> }) {
       const current = index === menu.selected
       return <box key={name} height={1} paddingX={1} flexDirection="row"
         backgroundColor={current ? colors.selected : colors.background}>
-        <text fg="#7394ff" flexShrink={0}>{current ? "› " : "  "}</text>
+        <text fg={colors.accent} flexShrink={0}>{current ? "› " : "  "}</text>
         <text fg={current ? colors.text : colors.secondary} truncate wrapMode="none">{name}</text>
       </box>
     })}

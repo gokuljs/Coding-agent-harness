@@ -6,7 +6,7 @@ import type { Chat } from "./sessions"
 import type { ChangedFile } from "./protocol"
 
 const ink = {
-  body: "#bcbcbc", blue: "#6685ff", green: "#32cf8a", red: "#ff553e", hunk: "#7694fa",
+  body: "#bcbcbc", green: colors.success, red: colors.error, hunk: colors.thinking,
   added: "#a4d5bd", removed: "#f4a89d", addBg: "#0a1911", removeBg: "#1e0e0c",
 }
 
@@ -117,7 +117,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
     paddingTop={compact ? 0 : 1} overflow="hidden"
     onMouseDown={event => { if (event.button === MouseButton.LEFT) onFocus?.() }}>
     <box height={compact ? 1 : 2} flexDirection="row" paddingX={inset} gap={1}>
-      <text fg={colors.text} flexShrink={0}><span fg={ink.blue}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
+      <text fg={colors.text} flexShrink={0}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
       <text fg={colors.secondary} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{focused ? branch : sessionHeading(branch)}</text>
       <text fg={colors.secondary} flexShrink={0}>{branch && "· "}{files.length} {files.length === 1 ? "file" : "files"}</text>
     </box>
