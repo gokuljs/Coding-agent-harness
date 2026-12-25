@@ -1,0 +1,242 @@
+import type { ScrollBoxRenderable } from "@opentui/core"
+import { useKeyboard } from "@opentui/react"
+import { useEffect, useRef, useState } from "react"
+import { colors, visibleText } from "./display"
+import {
+  sandboxConnection, type Deployment, type SandboxConnection, type SandboxRequest, type SandboxState,
+} from "./sandbox-request"
+
+type Page = "menu" | "manual" | "choose" | "provision" | "review" | "allow"
+
+interface SandboxProps {
+  workspace: string
+  originalWorkspace?: string
+  busy?: boolean
+  onClose: () => void
+  onSaved: (mode: "local" | "microvm") => void
+  connect?: (workspace: string) => SandboxConnection
+}
+
+const profiles = ["cipher-base", "cipher-python", "cipher-web", "cipher-go", "cipher-rust", "cipher-fullstack"]
+const empty = { profile: "", region: "", pins: {}, override: "" }
+const clean = (value: string) => visibleText(value).replace(/[\n\t]/g, " ")
+
+export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, connect = sandboxConnection }: SandboxProps) {
+  const connection = useRef<SandboxConnection | null>(null)
+  const scroll = useRef<ScrollBoxRenderable | null>(null)
+  const active = useRef(false)
+  const [state, setState] = useState<SandboxState>()
+  const [page, setPage] = useState<Page>("menu")
+  const [index, setIndex] = useState(0)
+  const [data, setData] = useState<Deployment>(empty)
+  const [role, setRole] = useState("")
+  const [namespaces, setNamespaces] = useState(false)
+  const [toolchain, setToolchain] = useState(profiles[0])
+  const [plan, setPlan] = useState({ text: "", token: "" })
+  const [confirm, setConfirm] = useState(false)
+  const [notice, setNotice] = useState("")
+  const [pending, setPending] = useState("Checking settings…")
+  const [created, setCreated] = useState(false)
+  const shell = state?.source === "Shell"
+
+  function go(next: Page) {
+    setIndex(0)
+    setPage(next)
+    setConfirm(false)
+    setNotice("")
+    scroll.current?.scrollTo(0)
+  }
+
+  async function send(input: SandboxRequest) {
+    const api = connection.current
+    if (!api || active.current) return
+    active.current = true
+    setNotice("")
+    setPending(input.action === "plan" ? "Packaging the runner and preparing a plan…"
+      : input.action === "apply" ? "Applying the approved plan. Keep this terminal open…" : "Checking settings…")
+    try {
+      const response = await api.request(input)
+      if (connection.current !== api) return
+      if ("source" in response) {
+        setState(response)
+        go("menu")
+        setToolchain(response.preferred)
+        setNotice(input.action === "revoke" ? "Uploads off. Files already sent cannot be recalled."
+          : input.action === "allow" ? "Uploads allowed for this project." : response.notice ?? "")
+      } else if ("mode" in response && (response.mode === "local" || response.mode === "microvm")) {
+        onSaved(response.mode)
+      } else if ("text" in response && response.token) {
+        setPlan(response)
+        go("review")
+      } else if ("data" in response) {
+        setData(response.data)
+        setCreated(true)
+        go("choose")
+      } else if (input.action === "cancel") go("menu")
+      else throw new Error("Unexpected reply. Reopen /sandbox.")
+    } catch (error) {
+      if (connection.current !== api) return
+      if (input.action === "apply") go("provision")
+      setNotice(error instanceof Error ? error.message : "Could not update sandbox settings.")
+    } finally {
+      if (connection.current === api) {
+        active.current = false
+        setPending("")
+      }
+    }
+  }
+
+  useEffect(() => {
+    try {
+      connection.current = connect(originalWorkspace || workspace)
+      void send({ action: "status" })
+    } catch {
+      setPending("")
+      setNotice("Cannot start sandbox settings. Check the Python environment.")
+    }
+    return () => {
+      connection.current?.close()
+      connection.current = null
+      active.current = false
+    }
+  }, [workspace, originalWorkspace, connect])
+
+  function edit(next: Page) {
+    if (!state) return
+    const { profile, region, pins, override } = state
+    setCreated(false)
+    setData({ profile, region, pins: next === "choose" ? pins : {}, override: next === "choose" ? override : "" })
+    go(next)
+  }
+
+  type Row = { label: string; run?: () => void; value?: string; change?: (text: string) => void; placeholder?: string }
+  const rows: Row[] = []
+  const add = (label: string, run: () => void) => rows.push({ label, run })
+  const field = (label: string, value: string, change: (text: string) => void, placeholder = "") =>
+    rows.push({ label, value, change, placeholder })
+  const cycle = (values: string[], current: string) => values[(values.indexOf(current) + 1) % values.length]
+  let title = "Sandbox"
+  let description = ""
+  if (page === "menu" && state) {
+    description = `${state.project}\n${state.source} · ${state.preferred} · Uploads ${state.allowed ? "on" : "off"}\n`
+      + (state.destination ? state.destination + "\n" : "")
+      + (busy ? "Finish the current turn before switching modes. " : "AWS tools run in a filtered copy of this project. ")
+      + "Revocation stops new uploads. Files already sent cannot be recalled."
+    if (!busy) {
+      add("Use Local", () => void send({ action: "local" }))
+      if (Object.keys(state.pins).length) add("Review AWS deployment", () => edit("choose"))
+      if (!shell) {
+        add("Enter an AWS image", () => edit("manual"))
+        add("Provision with Terraform", () => edit("provision"))
+      }
+    }
+    if (!busy && state.destination && !state.allowed) add("Allow project uploads…", () => go("allow"))
+    if (busy || state.allowed) add("Revoke project uploads", () => void send({ action: "revoke" }))
+  } else if (page === "allow" && state) {
+    title = "Allow project uploads?"
+    description = `${state.project}\n${state.destination}\nAWS receives filtered files, including non-ignored new files, on first workspace use. This permission covers linked sessions and future uploads. Charges may apply.`
+    add("Cancel", () => go("menu"))
+    add("Allow uploads", () => void send({ action: "allow", destination: state.destination }))
+  } else if (page === "choose") {
+    title = "Review AWS deployment"
+    const pins = Object.keys(data.pins)
+    description = `${data.profile || "Default credentials"} · ${data.region}\n`
+      + (created && !role ? "Attach the operator policy from Terraform outputs to your AWS identity.\n" : "")
+      + pins.map(name => `${name} · ${data.pins[name].image} · v${data.pins[name].version}`).join("\n")
+      + "\nOnly trust runner images you have reviewed. Guest capabilities are checked on first use."
+    if (!shell && !data.pins.single) {
+      add("Image    " + (data.override || "Auto · " + state?.preferred), () =>
+        setData({ ...data, override: cycle(["", ...pins], data.override) }))
+    }
+    add(shell ? "Use shell configuration" : "Trust and use AWS", () => void send({ action: "save", data }))
+  } else if (page === "manual" || page === "provision") {
+    field("AWS profile", data.profile, profile => setData({ ...data, profile }), "Default credentials")
+    field("Region", data.region, region => setData({ ...data, region }), "us-east-1")
+    if (page === "manual") {
+      title = "Use a deployed image"
+      description = "Pin an image you trust. Cipher checks guest capabilities on first use and asks separately before uploading files."
+      const pin = data.pins.single ?? { image: "", version: "" }
+      field("Image ARN", pin.image, image => setData({ ...data, pins: { single: { ...pin, image } } }), "arn:aws:lambda:…")
+      field("Version", pin.version, version => setData({ ...data, pins: { single: { ...pin, version } } }), "Pinned numeric version")
+      add("Trust and use AWS", () => void send({ action: "save", data }))
+    } else {
+      title = "Provision with Terraform"
+      description = "Package the Cipher runner, then use Terraform to plan a private S3 bucket, IAM roles and policies, and Lambda images. Builds, storage, logs and guests may cost money. No resources change until you approve the plan.\n"
+        + "Only enable namespaces for a reviewed runner. This grants ALL guest OS capabilities. Without verified isolation, commands stay disabled."
+      field("Operator role", role, setRole, "Optional · attach the policy yourself")
+      add("Toolchain    " + toolchain, () => setToolchain(cycle(profiles, toolchain)))
+      add("Runner namespaces    " + (namespaces ? "On · ALL capabilities" : "Off"), () => setNamespaces(!namespaces))
+      add("Build and review plan", () => void send({ action: "plan", profile: data.profile, region: data.region,
+        toolchain, namespaces, role }))
+    }
+  } else if (page === "review") {
+    title = confirm ? "Apply this plan and incur AWS charges?" : "Review the Terraform plan"
+    description = plan.text
+  }
+
+  useKeyboard(key => {
+    if (active.current) {
+      key.preventDefault()
+      return
+    }
+    const name = key.name
+    const back = name === "escape" || name === "f3" || (key.ctrl && name === "c")
+    const pageUp = name === "pageup" || name === "f7"
+    const pageDown = name === "pagedown" || name === "f8"
+    if (rows[index]?.change && !back && !pageUp && !pageDown && !["tab", "up", "down", "return"].includes(name)) return
+    key.preventDefault()
+    key.stopPropagation()
+    if (back) {
+      if (confirm) setConfirm(false)
+      else if (page === "review") void send({ action: "cancel" })
+      else if (page === "menu") onClose()
+      else go("menu")
+    } else if (pageUp || pageDown) {
+      scroll.current?.scrollBy(pageUp ? -0.75 : 0.75, "viewport")
+    } else if (page === "review") {
+      if (name === "up" || name === "down") scroll.current?.scrollBy(name === "up" ? -1 : 1)
+      else if (!key.ctrl && name.toLowerCase() === "a") setConfirm(true)
+      else if (name === "return" && confirm) void send({ action: "apply", token: plan.token })
+    } else if (page === "menu" && (name === "r" || name === "f5")) {
+      void send({ action: "status" })
+    } else if (rows.length) {
+      if ((name === "left" || name === "right" || name === "space") && page !== "menu" && index < rows.length - 1) {
+        rows[index].run?.()
+      } else if (name === "return" && rows[index].run && (page !== "provision" || index === rows.length - 1)) {
+        rows[index].run()
+      } else if (["up", "down", "tab", "return"].includes(name)) {
+        const delta = name === "up" || (name === "tab" && key.shift) ? -1 : 1
+        setIndex(previous => (previous + delta + rows.length) % rows.length)
+      }
+    }
+  })
+
+  const footer = page === "review" ? (confirm ? "Enter Apply  Esc Return to review" : "↑↓ Scroll  PgUp/PgDn Page  a Approve  Esc Cancel")
+    : page === "provision" || page === "choose" ? "Tab Next  Space Toggle  PgUp/PgDn Scroll  Enter Continue  Esc Back"
+    : page === "manual" ? "Tab Next  Shift+Tab Previous  Enter Continue  Esc Back"
+    : "↑↓ Move  Enter Choose  " + (page === "menu" ? "r Refresh  " : "") + "Esc Back"
+  return (
+    <box flexDirection="column" flexGrow={1} backgroundColor={colors.background} paddingX={2} paddingY={1} gap={1}>
+      <text fg={colors.accent} flexShrink={0}>CIPHER   /   {title}</text>
+      <scrollbox key={page} ref={scroll} flexGrow={1} minHeight={1} scrollX={false}>
+        <text fg={colors.text} wrapMode="char">{visibleText(description)}</text>
+      </scrollbox>
+      {rows.length > 0 && <box flexDirection="column" flexShrink={0}>
+        {rows.map((row, position) => {
+          const focused = position === index
+          const tint = focused ? colors.accent : colors.text
+          return (
+            <box key={row.label.split("    ")[0]} flexDirection="row" height={1}>
+              <text fg={tint} width={row.change ? 18 : "100%"} truncate>{focused ? "› " : "  "}{row.label}</text>
+              {row.change && <input flexGrow={1} value={clean(row.value ?? "")} maxLength={256} focused={focused && !pending}
+                onInput={row.change} placeholder={row.placeholder} textColor={tint} focusedTextColor={colors.accent}
+                backgroundColor={colors.background} focusedBackgroundColor={colors.background} />}
+            </box>
+          )
+        })}
+      </box>}
+      {(pending || notice) && <text fg={colors.attention} flexShrink={0} maxHeight={3}>{visibleText(pending || notice)}</text>}
+      <text fg={colors.muted} flexShrink={0}>{pending ? "Please wait…" : footer}</text>
+    </box>
+  )
+}
