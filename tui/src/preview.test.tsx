@@ -24,7 +24,7 @@ test("the offline preview keeps the sample review and diff separate from new cha
     act(() => terminal.resize(80, 24))
     act(() => keys.pressKey("\x02")) // Ctrl+B
     await terminal.waitForFrame(f => f.includes("▸ conversations"))
-    act(() => keys.pressArrow("down"))
+    act(() => keys.pressKey("END"))
     act(() => keys.pressEnter())
     await terminal.waitForFrame(f => f.includes("Allow project"))
     act(() => keys.pressKey("\x07")) // Ctrl+G

@@ -1538,7 +1538,7 @@ test("two live chats keep separate drafts and approvals through resize and disco
     expect(workers[0].sent.filter(e => e.type !== "changes")).toHaveLength(0)
     expect(workers[1].sent.filter(e => e.type !== "changes")).toEqual([{ type: "approval", approval_id: "same", approved: false }])
     act(() => keys.pressKey("\x02"))
-    act(() => keys.pressArrow("down"))
+    act(() => keys.pressKey("END"))
     act(() => keys.pressEnter())
     act(() => workers[1].disconnect("gone"))
     const restored = await terminal.waitForFrame(f => f.includes("Login request") && f.includes("Login draft"))

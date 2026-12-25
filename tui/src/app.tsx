@@ -75,7 +75,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const [diff, showDiff] = useState(initialPanels)
   const [panel, focus] = useState<"sessions" | "changes" | "chat">("chat")
   const [lastSide, last] = useState<"sessions" | "changes">("sessions")
-  const [cursor, setCursor] = useState(0)
+  const [cursor, setCursor] = useState<string>()
   const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
   const [execution, setExecution] = useState<ExecutionMode>()
   const [chats, setChats] = useState<Chat[]>(() => [open(workspace, resume)])
@@ -115,6 +115,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
     const launch = workerFor(folder, id, mode ?? (id ? undefined : execution), eager)
     return {
       key, project, folder, id, label: "", status: "starting", mode,
+      updatedAt: id ? undefined : Date.now() / 1000,
       start(receive, disconnect) {
         const connection = launch(event => {
           update(key, c => updateChat(c, event))
@@ -146,9 +147,12 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       item && chats.find(c => c.id === item.id && c.status !== "disconnected")
     if (!target) {
       const next = item && !("key" in item)
-        ? open(item.original_workspace, item.id, item.workspace)
+        ? { ...open(item.original_workspace, item.id, item.workspace), updatedAt: item.updated_at }
         : open(active.project, undefined, active.project, execution, undefined, true)
-      setChats(prev => [...prev, next])
+      setChats(prev => [
+        ...prev.filter(chat => !next.id || chat.id !== next.id || chat.status !== "disconnected"),
+        next,
+      ])
       target = next
     }
     setSelected(target.key)
@@ -182,7 +186,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
     const closing = sessions && panel === "sessions"
     showSessions(!closing)
     focus(closing ? "chat" : "sessions")
-    setCursor(0)
+    setCursor(undefined)
   }
 
   function toggleDiff() {
@@ -230,7 +234,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
         if (!remaining.length) remaining.push(open(chat.project))
         setChats(remaining)
         if (selected === chat.key) setSelected(remaining[0].key)
-        setCursor(0)
+        setCursor(undefined)
       }
       return
     }

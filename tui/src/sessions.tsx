@@ -1,6 +1,6 @@
 import { MouseButton, type MouseEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { colors, visibleText } from "./display"
 import type { ExecutionMode, WorkerEvent } from "./protocol"
 import type { WorkerStatus } from "./header"
@@ -105,24 +105,28 @@ function title(value: string, width: number) {
   return prefix.trimEnd() + "…"
 }
 
+function rowKey(item: Chat | SavedChat) {
+  return "key" in item ? `open:${item.key}` : item.id
+}
+
 export function SessionList({ chats, active, focused, width, height, history, select, close, cursor, setCursor,
   defaultModel, defaultProvider, disabled }: {
   chats: Chat[]; active: Chat; focused: boolean; width: number; height: number; history?: History
   defaultModel?: string; defaultProvider?: string; disabled?: boolean
   select: (chat?: Chat | SavedChat) => void; close: (chat: Chat) => void
-  cursor: number; setCursor: (value: number) => void
+  cursor?: string; setCursor: (value: string | undefined) => void
 }) {
   const [saved, setSaved] = useState<SavedChat[]>([])
-  const pressed = useRef<number | null>(null)
+  const pressed = useRef<string | null>(null)
   const [message, setMessage] = useState("")
   const [now, setNow] = useState(() => Date.now() / 1000)
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now() / 1000), 60_000)
     return () => clearInterval(timer)
   }, [])
+  useEffect(() => setSaved([]), [active.project, history])
   useEffect(() => {
     let live = true
-    setSaved([])
     if (!history) { setMessage(""); return }
     setMessage("Loading history…")
     history(active.project).then(items => {
@@ -131,11 +135,24 @@ export function SessionList({ chats, active, focused, width, height, history, se
     return () => { live = false }
   }, [active.project, history, chats.length])
 
-  const live = new Set(chats.filter(c => c.status !== "disconnected").map(c => c.id))
-  const recent = saved.filter(s => !live.has(s.id))
-  // The new-conversation action stays pinned at index 0. Group labels never take focus.
-  const rows = [...chats, ...recent]
-  const current = Math.min(cursor, rows.length)
+  const summaries = useMemo(() => {
+    const byId = new Map<string, SavedChat>()
+    for (const item of saved) {
+      const previous = byId.get(item.id)
+      if (!previous || item.updated_at > previous.updated_at) byId.set(item.id, item)
+    }
+    return byId
+  }, [saved])
+  const openIds = new Set(chats.map(c => c.id))
+  const rows = [...chats, ...Array.from(summaries.values()).filter(item => !openIds.has(item.id))]
+  const summaryFor = (item: Chat | SavedChat) => item.id ? summaries.get(item.id) : undefined
+  const updatedAt = (item: Chat | SavedChat) =>
+    "key" in item ? item.updatedAt ?? summaryFor(item)?.updated_at ?? 0 : item.updated_at
+  rows.sort((a, b) => updatedAt(b) - updatedAt(a))
+
+  // Track the selected chat even if new history or a worker message moves it.
+  // Position zero is always the new-conversation action.
+  const current = rows.findIndex(item => rowKey(item) === cursor) + 1
   const compact = height < 12
   const padding = width >= 30 ? 2 : 1
   const textWidth = width - 2 * padding - 2 // reserve a marker and space for every title
@@ -143,19 +160,27 @@ export function SessionList({ chats, active, focused, width, height, history, se
   const footer = focused && height >= 7
   const available = height - (compact ? 2 : 4) - (footer ? 2 : 0) - (message ? 1 : 0)
   const rowHeight = compact ? 1 : 2
-  const capacity = Math.max(1, Math.floor((available - (recent.length ? 2 : 1)) / (rowHeight + gap)))
-  const anchor = focused ? current - 1 : chats.indexOf(active)
+  const capacity = Math.max(1, Math.floor(available / (rowHeight + gap)))
+  const anchor = focused ? current - 1 : rows.indexOf(active)
   const first = Math.max(0, Math.min(rows.length - capacity, anchor - Math.floor(capacity / 2)))
   const currentRow = rows[current - 1]
+
+  function move(position: number) {
+    setCursor(position ? rowKey(rows[position - 1]) : undefined)
+  }
+
+  function choose(item?: Chat | SavedChat) {
+    select(item && "key" in item && item.status === "disconnected" ? summaryFor(item) ?? item : item)
+  }
 
   useKeyboard(key => {
     if (!focused || disabled) return
     const step = key.name === "down" ? 1 : key.name === "up" ? -1 :
       key.name === "pageup" ? -capacity : key.name === "pagedown" ? capacity : 0
-    if (step) setCursor(Math.max(0, Math.min(current + step, rows.length)))
-    else if (key.name === "home") setCursor(0)
-    else if (key.name === "end") setCursor(rows.length)
-    else if (key.name === "return" || key.name === "enter") select(currentRow)
+    if (step) move(Math.max(0, Math.min(current + step, rows.length)))
+    else if (key.name === "home") move(0)
+    else if (key.name === "end") move(rows.length)
+    else if (key.name === "return" || key.name === "enter") choose(currentRow)
     else if (key.name === "x") {
       if (currentRow && "key" in currentRow) close(currentRow)
     } else return
@@ -163,18 +188,20 @@ export function SessionList({ chats, active, focused, width, height, history, se
   })
 
   function mouse(position: number) {
+    const item = rows[position - 1]
+    const identity = item ? rowKey(item) : "new"
     return {
       onMouseDown(event: MouseEvent) {
-        if (!disabled && event.button === MouseButton.LEFT) pressed.current = position
+        if (!disabled && event.button === MouseButton.LEFT) pressed.current = identity
       },
       onMouseOut() { pressed.current = null },
       onMouseDragEnd() { pressed.current = null },
       onMouseUp(event: MouseEvent) {
         const start = pressed.current
         pressed.current = null
-        if (disabled || event.button !== MouseButton.LEFT || event.isDragging || start !== position) return
-        setCursor(position)
-        select(rows[position - 1])
+        if (disabled || event.button !== MouseButton.LEFT || event.isDragging || start !== identity) return
+        move(position)
+        choose(item)
       },
     }
   }
@@ -192,12 +219,12 @@ export function SessionList({ chats, active, focused, width, height, history, se
     {rows.slice(first, first + capacity).map((item, i) => {
       const index = first + i, mark = focused && index + 1 === current
       const open = "key" in item
-      const summary = open ? saved.find(s => s.id === item.id) : item
+      const summary = summaryFor(item)
       const model = item.model || summary?.model || defaultModel
       const provider = summary?.model === model ? summary?.provider : model === defaultModel ? defaultProvider : ""
       const meta = singleLine([provider, model].filter(Boolean).join(" · "))
       const state = open ? chatStatus(item) : "Ready"
-      const stamp = age(open ? item.updatedAt ?? summary?.updated_at : item.updated_at, now)
+      const stamp = age(updatedAt(item), now)
       const badge = state === "Ready" ? stamp : state
       const label = open ? chatName(item) : item.id.slice(0, 8)
       const indicator = mark ? "▸ " : item === active ? "● " : "  "
@@ -207,22 +234,19 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const name = title(label, textWidth - (below ? 0 : badgeWidth))
       const status = badge && <text selectable={false} flexShrink={0}
         fg={state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
-      return <box key={open ? item.key : item.id} flexDirection="column" marginTop={gap} flexShrink={0}>
-        {(i === 0 || index === chats.length) && <text fg={colors.secondary} height={1}>{open ? "open now" : "recent"}</text>}
-        <box flexDirection="column" height={rowHeight}
-          backgroundColor={mark ? colors.focused : item === active ? colors.selected : colors.panel}
-          {...mouse(index + 1)}>
-          <box flexDirection="row" height={1} gap={1}>
-            <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={colors.text}>
-              <span fg={colors.accent}>{indicator}</span>{item === active ? <b>{name}</b> : name}
-            </text>
-            {!below && status}
-          </box>
-          {!compact && <box flexDirection="row" height={1} paddingLeft={2} gap={1}>
-            <text selectable={false} fg={colors.secondary} flexGrow={1} truncate wrapMode="none">{meta}</text>
-            {below && status}
-          </box>}
+      return <box key={rowKey(item)} flexDirection="column" marginTop={gap} flexShrink={0} height={rowHeight}
+        backgroundColor={mark ? colors.focused : item === active ? colors.selected : colors.panel}
+        {...mouse(index + 1)}>
+        <box flexDirection="row" height={1} gap={1}>
+          <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={colors.text}>
+            <span fg={colors.accent}>{indicator}</span>{item === active ? <b>{name}</b> : name}
+          </text>
+          {!below && status}
         </box>
+        {!compact && <box flexDirection="row" height={1} paddingLeft={2} gap={1}>
+          <text selectable={false} fg={colors.secondary} flexGrow={1} truncate wrapMode="none">{meta}</text>
+          {below && status}
+        </box>}
       </box>
     })}
     {message && <text fg={colors.secondary} truncate>{message}</text>}

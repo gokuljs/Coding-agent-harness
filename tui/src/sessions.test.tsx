@@ -6,28 +6,28 @@ import { SessionList, updateChat, type Chat, type SavedChat } from "./sessions"
 
 const chat: Chat = {
   key: 1, id: "1".repeat(32), label: "Build TypeScript tools", project: "/work", folder: "/work",
-  status: "idle", start() { throw new Error("No worker needed") },
+  status: "idle", updatedAt: Date.now() / 1000, start() { throw new Error("No worker needed") },
 }
 const saved: SavedChat = {
   id: "2".repeat(32), workspace: "/saved", original_workspace: "/work", execution: "local",
   model: "sonnet", provider: "anthropic", updated_at: Date.now() / 1000 - 125,
 }
 
-async function render(width: number, height: number, focused: boolean, chats: Chat[], history: SavedChat[], disabled = false, active = chats[0]) {
+async function render(width: number, height: number, focused: boolean, chats: Chat[], history?: SavedChat[], disabled = false, active = chats[0]) {
   const opened: (Chat | SavedChat | undefined)[] = []
   const closed: Chat[] = []
   const pending = Promise.withResolvers<SavedChat[]>()
   const load = () => pending.promise
   function Sidebar() {
-    const [cursor, setCursor] = useState(0)
+    const [cursor, setCursor] = useState<string>()
     return <SessionList chats={chats} active={active} width={width} height={height}
       focused={focused} disabled={disabled} history={load} cursor={cursor} setCursor={setCursor}
       defaultModel="gpt-5" defaultProvider="openai" select={row => opened.push(row)} close={row => closed.push(row)} />
   }
   const terminal = await testRender(<Sidebar />, { width, height, useMouse: true })
-  await act(async () => pending.resolve(history))
+  if (history) await act(async () => pending.resolve(history))
   return {
-    terminal, opened, closed,
+    terminal, opened, closed, resolveHistory: pending.resolve,
     async destroy() {
       act(() => terminal.renderer.destroy())
       await terminal.renderer.closed
@@ -43,26 +43,79 @@ test("the flat sidebar shows a count, open conversations and dated history witho
     expect(rows[1]).toMatch(/^  ■ conversations +2  $/)
     expect(rows[3]).toStartWith("  + new conversation")
     expect(rows[4].trim()).toBe("")
-    expect(rows[5]).toStartWith("  open now")
-    expect(rows[6]).toStartWith("  ● " + chat.label)
-    expect(rows[7]).toStartWith("    openai · gpt-5")
-    expect(rows[8].trim()).toBe("")
-    expect(rows[9]).toStartWith("  recent")
-    expect(rows[10]).toMatch(/^    22222222 +2m/)
-    expect(rows[11]).toStartWith("    anthropic · sonnet")
+    expect(rows[5]).toStartWith("  ● " + chat.label)
+    expect(rows[6]).toStartWith("    openai · gpt-5")
+    expect(rows[7].trim()).toBe("")
+    expect(rows[8]).toMatch(/^    22222222 +2m/)
+    expect(rows[9]).toStartWith("    anthropic · sonnet")
+    expect(frame).not.toContain("open now")
+    expect(frame).not.toContain("recent")
     expect(frame).not.toContain("11111111")
     expect(frame).not.toContain("Enter open")
     const lines = ui.terminal.captureSpans().lines
     expect(lines[0].spans[0].bg.toInts()).toEqual([8, 8, 8, 255])
     const span = (row: number, text: string) => lines[row].spans.find(s => s.text.includes(text))!
     expect(span(3, "new conversation").attributes & TextAttributes.BOLD).toBe(0)
-    expect(span(6, chat.label).attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
-    expect(span(7, "openai").attributes & TextAttributes.BOLD).toBe(0)
+    expect(span(5, chat.label).attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
+    expect(span(6, "openai").attributes & TextAttributes.BOLD).toBe(0)
     act(() => ui.terminal.mockInput.pressEnter())
     expect(ui.opened).toHaveLength(0)
-    await act(async () => ui.terminal.mockMouse.click(5, 6))
+    await act(async () => ui.terminal.mockMouse.click(5, 5))
     await act(async () => ui.terminal.mockMouse.click(4, 3))
     expect(ui.opened).toEqual([chat, undefined])
+  } finally { await ui.destroy() }
+})
+
+test("open and saved conversations share one newest-first order", async () => {
+  const older = { ...chat, updatedAt: saved.updated_at - 90 }
+  const fresh = { ...chat, key: 2, id: undefined, label: "" }
+  const last = { ...saved, id: "3".repeat(32), updated_at: saved.updated_at - 180 }
+  const ui = await render(32, 24, true, [older, fresh], [last, saved, { ...saved, updated_at: 1 }])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("33333333"))
+    expect(frame).toMatch(/conversations +4/)
+    expect(frame).toMatch(/new conversation.*New chat.*22222222.*Build TypeScript tools.*33333333/s)
+    await act(async () => ui.terminal.mockMouse.click(6, 8))
+    expect(ui.opened).toEqual([saved])
+  } finally { await ui.destroy() }
+})
+
+test("restoring a transcript keeps its old position until a live message arrives", () => {
+  const restored = { ...chat, status: "starting" as const, updatedAt: saved.updated_at }
+  const message = { type: "message", role: "user", text: "Original request" } as const
+  expect(updateChat(restored, message)?.updatedAt).toBe(saved.updated_at)
+  expect(updateChat({ ...restored, status: "idle" }, message)?.updatedAt).toBeGreaterThan(saved.updated_at)
+})
+
+test("late history keeps keyboard focus on the same chat and cannot redirect a click", async () => {
+  const older = { ...chat, updatedAt: saved.updated_at - 90 }
+  const ui = await render(32, 24, true, [older])
+  const { mockMouse, mockInput } = ui.terminal
+  try {
+    await ui.terminal.waitForFrame(f => f.includes("Loading history"))
+    act(() => mockInput.pressArrow("down"))
+    await ui.terminal.waitForFrame(f => f.includes("▸ " + older.label))
+    await act(async () => mockMouse.pressDown(5, 5))
+    await act(async () => ui.resolveHistory([saved]))
+    const frame = await ui.terminal.waitForFrame(f => f.includes("22222222"))
+    expect(frame).toMatch(/22222222.*▸ Build TypeScript tools/s)
+    await act(async () => mockMouse.release(5, 5))
+    expect(ui.opened).toEqual([])
+    act(() => mockInput.pressEnter())
+    expect(ui.opened).toEqual([older])
+  } finally { await ui.destroy() }
+})
+
+test("a disconnected chat reopens from its single saved row", async () => {
+  const offline: Chat = { ...chat, id: saved.id, status: "disconnected" }
+  const ui = await render(32, 24, true, [offline], [saved])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("Offline"))
+    expect(frame).toMatch(/conversations +1/)
+    expect(frame).not.toContain("22222222")
+    act(() => ui.terminal.mockInput.pressArrow("down"))
+    act(() => ui.terminal.mockInput.pressEnter())
+    expect(ui.opened).toEqual([saved])
   } finally { await ui.destroy() }
 })
 
@@ -74,19 +127,19 @@ test("keyboard focus stays distinct from the active conversation without shiftin
   ])
   try {
     const before = await ui.terminal.waitForFrame(f => f.includes("openai · gpt-6-luna"))
-    expect(before.split("\n")[8].trim()).toBe("")
-    expect(before.split("\n")[9]).toStartWith("    " + pending.label)
+    expect(before.split("\n")[7].trim()).toBe("")
+    expect(before.split("\n")[8]).toStartWith("    " + pending.label)
     act(() => ui.terminal.mockInput.pressArrow("down"))
     act(() => ui.terminal.mockInput.pressArrow("down"))
     const frame = await ui.terminal.waitForFrame(f => f.includes("▸ " + pending.label))
     const rows = frame.split("\n")
-    expect(rows[6]).toStartWith("  ● " + chat.label)
-    expect(rows[9]).toStartWith("  ▸ " + pending.label)
-    expect(rows[10]).toBe("    openai · gpt-6-luna Review  ")
+    expect(rows[5]).toStartWith("  ● " + chat.label)
+    expect(rows[8]).toStartWith("  ▸ " + pending.label)
+    expect(rows[9]).toBe("    openai · gpt-6-luna Review  ")
     const lines = ui.terminal.captureSpans().lines
-    expect(lines[6].spans.find(s => s.text.includes(chat.label))!.bg.toInts()).toEqual([20, 20, 20, 255])
-    expect(lines[9].spans.find(s => s.text.includes(pending.label))!.bg.toInts()).toEqual([32, 32, 32, 255])
-    await act(async () => ui.terminal.mockMouse.click(6, 10))
+    expect(lines[5].spans.find(s => s.text.includes(chat.label))!.bg.toInts()).toEqual([20, 20, 20, 255])
+    expect(lines[8].spans.find(s => s.text.includes(pending.label))!.bg.toInts()).toEqual([32, 32, 32, 255])
+    await act(async () => ui.terminal.mockMouse.click(6, 9))
     expect(ui.opened).toEqual([pending])
   } finally { await ui.destroy() }
 })

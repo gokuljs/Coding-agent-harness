@@ -137,7 +137,7 @@ test("each conversation keeps its own multiline draft when switching from the ke
     expect(fresh).not.toContain("Then run tests")
     await keys.typeText("other draft")
     act(() => keys.pressKey("\x02"))
-    act(() => keys.pressArrow("down"))
+    act(() => keys.pressKey("END"))
     act(() => keys.pressEnter())
     const back = await app.waitForFrame(f => f.includes("Check the build"))
     expect(back).toContain("Then run tests")
