@@ -46,6 +46,7 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   const [sandbox, setSandbox] = useState<"configure" | "cancelled">()
   const pending = useRef<AbortController | null>(null)
   const [fresh, setFresh] = useState(false)
+  const [chosenMode, setChosenMode] = useState<ExecutionMode>()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -61,7 +62,8 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
       }
       if (signal.aborted) return
       // A resume has its own saved execution mode, independent of the new-chat default.
-      if (initial.complete && initial.sandboxPending && !props.resume && execution !== "local") {
+      const needsImage = initial.sandboxPending || (execution === "microvm" && initial.sandboxConfigured === false)
+      if (initial.complete && needsImage && !props.resume && execution !== "local") {
         setSandbox("configure")
       }
       setSetup(initial)
@@ -82,6 +84,7 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
     pending.current?.abort()
     const { signal } = pending.current = new AbortController()
     setFresh(true)
+    setChosenMode(undefined)
     setSetup(undefined)
     setError("")
     try {
@@ -95,7 +98,7 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   // Without an explicit override the worker restores a saved chat's own mode
   // or reads the latest preference when a fresh chat sends its first prompt.
   const launch = useCallback<WorkerFactory>((folder, id, mode, eager) =>
-    workerFor(folder, id, mode ?? execution, eager), [workerFor, execution])
+    workerFor(folder, id, mode ?? chosenMode ?? execution, eager), [workerFor, chosenMode, execution])
 
   if (!setup) return <Startup error={error} exit={props.onExit} resetting={fresh} retry={() => {
     if (fresh) return void reset()
@@ -110,13 +113,14 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   if (sandbox === "configure") return <Sandbox workspace={workspace} connect={connectSandbox}
     onClose={() => setSandbox("cancelled")}
     onSaved={mode => {
+      if (execution) setChosenMode(mode)
       setSetup({ ...setup, execution: mode, sandboxPending: false })
       setSandbox(undefined)
     }} />
 
   if (!setup.complete) return <Setup mode="first" initial={setup} request={request}
     onDone={result => {
-      if (result.execution === "microvm") setSandbox("configure")
+      if (result.execution === "microvm" || execution === "microvm" && !result.sandboxConfigured) setSandbox("configure")
       setSetup(result)
     }}
     onCancel={props.onExit} onSandbox={() => setSandbox("configure")} />

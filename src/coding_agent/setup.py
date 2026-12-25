@@ -73,6 +73,7 @@ def _status(profile, env):
             endpoint if provider == "self-hosted" else provider in credentials)),
         "provider": provider, "model": model, "region": region, "endpoint": endpoint,
         "execution": "microvm" if env.get("CIPHER_EXECUTION") == "microvm" else "local",
+        "sandboxConfigured": bool(deployment),
         "sandboxPending": env.get("CIPHER_EXECUTION") == "microvm" and not deployment,
         "tracing": bool(profile.get("tracing") and has_token
                         and env.get("LOGFIRE_SEND_TO_LOGFIRE", "").lower() not in ("false", "0", "off", "no")),

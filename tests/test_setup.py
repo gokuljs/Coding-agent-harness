@@ -117,5 +117,7 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.send("status"))["sandboxPending"])
         with patch.dict(os.environ, CIPHER_MICROVM_IMAGE_ARN="example", CIPHER_MICROVM_IMAGE_VERSION="1"):
             self.assertFalse((await self.send("status"))["sandboxPending"])
+            self.assertTrue((await self.send("status"))["sandboxConfigured"])
         settings.save_preferences(execution="local")
         self.assertFalse((await self.send("status"))["sandboxPending"])
+        self.assertFalse((await self.send("status"))["sandboxConfigured"])

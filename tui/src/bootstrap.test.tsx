@@ -247,3 +247,14 @@ test("relaunch after interrupted AWS setup resumes configuration unless overridd
     } finally { await app.close() }
   }
 })
+
+test("an explicit AWS launch checks for images before starting a worker with local defaults", async () => {
+  const app = await render(async () => ({ ...ready, sandboxConfigured: false }), undefined, "microvm")
+  try {
+    await app.wait("Use Local")
+    expect(app.opened).toEqual([])
+    await app.enter()
+    await app.wait("■ Message Cipher")
+    expect(app.opened[0].mode).toBe("local")
+  } finally { await app.close() }
+})
