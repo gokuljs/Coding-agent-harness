@@ -223,17 +223,18 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const summary = summaryFor(item)
       const model = item.model || summary?.model || defaultModel
       const provider = summary?.model === model ? summary?.provider : model === defaultModel ? defaultProvider : ""
-      const meta = singleLine([provider, model].filter(Boolean).join(" · "))
       const state = open ? chatStatus(item) : "Ready"
-      const stamp = age(updatedAt(item), now)
+      const stamp = open && !item.id && !item.label ? "" : age(updatedAt(item), now)
       const badge = state === "Ready" ? stamp : state
+      const metaWidth = textWidth - (badge ? badge.length + 1 : 0)
+      // Leave the title its own line. Only add the provider when it distinguishes
+      // this model from the default and fits beside the status.
+      const full = provider && provider !== defaultProvider && model ? singleLine(provider + " · " + model) : ""
+      const meta = full && Bun.stringWidth(full) <= metaWidth ? full : singleLine(model ?? provider ?? "")
       const label = open ? chatName(item) : item.id.slice(0, 8)
       const loading = state === "Running" || state === "Starting"
       const indicator = mark ? "▸" : item === active ? "▏" : " "
-      const badgeWidth = badge ? badge.length + 1 : 0
-      const keepTitle = state !== "Ready" || Bun.stringWidth(label) + badgeWidth > textWidth
-      const below = !compact && keepTitle && Bun.stringWidth(meta) + badgeWidth <= textWidth
-      const name = title(label, textWidth - (below ? 0 : badgeWidth))
+      const name = title(label, compact ? metaWidth : textWidth)
       const status = badge && <text selectable={false} flexShrink={0}
         fg={loading || state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
       return <box key={rowKey(item)} flexDirection="column" marginTop={gap} flexShrink={0} height={rowHeight}
@@ -242,14 +243,15 @@ export function SessionList({ chats, active, focused, width, height, history, se
         <box flexDirection="row" height={1} gap={1}>
           {loading && !mark ? <BoxLoader /> :
             <text selectable={false} fg={colors.accent} width={1}>{indicator}</text>}
-          <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={colors.text}>
-            {item === active ? <b>{name}</b> : name}
+          <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}
+            fg={mark || item === active ? colors.text : colors.title}>
+            <b>{name}</b>
           </text>
-          {!below && status}
+          {compact && status}
         </box>
         {!compact && <box flexDirection="row" height={1} paddingLeft={2} gap={1}>
           <text selectable={false} fg={colors.secondary} flexGrow={1} truncate wrapMode="none">{meta}</text>
-          {below && status}
+          {status}
         </box>}
       </box>
     })}

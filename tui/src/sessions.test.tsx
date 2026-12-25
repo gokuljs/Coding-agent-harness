@@ -44,10 +44,11 @@ test("the flat sidebar shows a count, open conversations and dated history witho
     expect(rows[3]).toStartWith("  + new conversation")
     expect(rows[4].trim()).toBe("")
     expect(rows[5]).toStartWith("  ▏ " + chat.label)
-    expect(rows[6]).toStartWith("    openai · gpt-5")
+    expect(rows[6]).toMatch(/^    gpt-5 +now/)
+    expect(frame).not.toContain("openai ·")
     expect(rows[7].trim()).toBe("")
-    expect(rows[8]).toMatch(/^    22222222 +2m/)
-    expect(rows[9]).toStartWith("    anthropic · sonnet")
+    expect(rows[8].trim()).toBe("22222222")
+    expect(rows[9]).toMatch(/^    anthropic · sonnet +2m/)
     expect(frame).not.toContain("open now")
     expect(frame).not.toContain("recent")
     expect(frame).not.toContain("11111111")
@@ -57,7 +58,9 @@ test("the flat sidebar shows a count, open conversations and dated history witho
     const span = (row: number, text: string) => lines[row].spans.find(s => s.text.includes(text))!
     expect(span(3, "new conversation").attributes & TextAttributes.BOLD).toBe(0)
     expect(span(5, chat.label).attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
-    expect(span(6, "openai").attributes & TextAttributes.BOLD).toBe(0)
+    expect(span(6, "gpt-5").attributes & TextAttributes.BOLD).toBe(0)
+    expect(span(8, "22222222").attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
+    expect(span(8, "22222222").fg.toInts()).toEqual([195, 204, 210, 255])
     act(() => ui.terminal.mockInput.pressEnter())
     expect(ui.opened).toHaveLength(0)
     await act(async () => ui.terminal.mockMouse.click(5, 5))
@@ -141,7 +144,7 @@ test("keyboard focus stays distinct from the active conversation without shiftin
     { ...saved, id: pending.id, model: pending.model, provider: "openai" },
   ])
   try {
-    const before = await ui.terminal.waitForFrame(f => f.includes("openai · gpt-6-luna"))
+    const before = await ui.terminal.waitForFrame(f => f.includes("gpt-6-luna"))
     expect(before.split("\n")[7].trim()).toBe("")
     expect(before.split("\n")[8]).toStartWith("    " + pending.label)
     act(() => ui.terminal.mockInput.pressArrow("down"))
@@ -150,7 +153,7 @@ test("keyboard focus stays distinct from the active conversation without shiftin
     const rows = frame.split("\n")
     expect(rows[5]).toStartWith("  ▏ " + chat.label)
     expect(rows[8]).toStartWith("  ▸ " + pending.label)
-    expect(rows[9]).toBe("    openai · gpt-6-luna Review  ")
+    expect(rows[9]).toMatch(/^    gpt-6-luna +Review  $/)
     const lines = ui.terminal.captureSpans().lines
     expect(lines[5].spans.find(s => s.text.includes(chat.label))!.bg.toInts()).toEqual([20, 20, 20, 255])
     expect(lines[8].spans.find(s => s.text.includes(pending.label))!.bg.toInts()).toEqual([32, 32, 32, 255])
@@ -165,7 +168,7 @@ test("a timestamp moves beside the model before it clips a conversation title", 
   try {
     const frame = await ui.terminal.waitForFrame(f => f.includes("2m"))
     expect(frame).toContain("▏ " + finished.label)
-    expect(frame).toMatch(/openai · gpt-5 +2m/)
+    expect(frame).toMatch(/gpt-5 +2m/)
   } finally { await ui.destroy() }
 })
 
@@ -182,7 +185,7 @@ test("a narrow conversations list keeps review status and the selected row visib
     act(() => keys.pressArrow("down"))
     act(() => keys.pressArrow("down"))
     const selected = await ui.terminal.waitForFrame(f => f.includes("▸ Fix"))
-    expect(selected).toMatch(/▸ Fix 長い.*… +Review/)
+    expect(selected).toMatch(/▸ Fix 長い.*… +\n +gpt-5 +Review/)
     act(() => keys.pressKey("x"))
     expect(ui.closed).toEqual([pending])
     act(() => keys.pressKey("END"))
