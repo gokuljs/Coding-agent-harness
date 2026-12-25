@@ -43,6 +43,67 @@ class Uploads(unittest.IsolatedAsyncioTestCase):
         collect.assert_not_called()
         guest._aws.run_microvm.assert_not_called()
 
+    async def pending_guest(self):
+        guest = self.guest()
+        asked, answer = asyncio.Event(), asyncio.Event()
+
+        async def permit(*args, **kwargs):
+            asked.set()
+            await answer.wait()
+            return "approved"
+
+        guest.request_upload = AsyncMock(side_effect=permit)
+        first = asyncio.create_task(guest.ensure_started())
+        await asyncio.wait_for(asked.wait(), 1)
+        return guest, first, answer
+
+    async def test_cancelling_pending_upload_withdraws_prompt_and_allows_retry(self):
+        guest, first, answer = await self.pending_guest()
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        answer.set()
+        await asyncio.sleep(0)
+        self.assertFalse(guest.upload_access().allowed)
+        guest._aws.run_microvm.assert_not_called()
+        await asyncio.wait_for(guest.ensure_started(), 1)
+        self.assertEqual(guest.request_upload.await_count, 2)
+        guest._aws.run_microvm.assert_called_once()
+
+    async def test_other_waiter_keeps_the_same_approval_open(self):
+        guest, first, answer = await self.pending_guest()
+        second = asyncio.create_task(guest.ensure_started())
+        await asyncio.sleep(0)
+        first.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await first
+        answer.set()
+        await asyncio.wait_for(second, 1)
+        guest.request_upload.assert_awaited_once()
+        guest._aws.run_microvm.assert_called_once()
+
+    async def test_cancel_during_billable_launch_keeps_guest_for_cleanup(self):
+        guest = self.guest()
+        guest.request_upload = AsyncMock(return_value="approved")
+        requested, response = asyncio.Event(), asyncio.Event()
+        call = guest._aws_call
+
+        async def pause(name, **kwargs):
+            if name == "run_microvm":
+                requested.set()
+                await response.wait()
+            return await call(name, **kwargs)
+
+        with patch.object(guest, "_aws_call", pause):
+            task = asyncio.create_task(guest.ensure_started())
+            await asyncio.wait_for(requested.wait(), 1)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            response.set()
+            await asyncio.wait_for(guest.close(), 1)
+        guest._aws.terminate_microvm.assert_called_once_with(microvmIdentifier="guest")
+
     async def test_concurrent_workers_ask_once_and_upload_distinct_worktrees(self):
         child = self.home / "child"
         child.mkdir()

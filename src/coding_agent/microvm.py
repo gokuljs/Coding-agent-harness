@@ -153,7 +153,6 @@ class MicroVMTools:
         self.original_workspace = self.root
         self.request_upload = None
         self._access: UploadAccess | None = None
-        self._authorizing = False
         self.profile = None
         self.aws_profile = ""
         self.vm_id: str | None = None
@@ -168,6 +167,8 @@ class MicroVMTools:
         self._token_until = 0.0
         self._token_lock = asyncio.Lock()
         self._launch: asyncio.Task[None] | None = None
+        self._launch_waiters = 0
+        self._run_requested = False
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._closed = False
         self._launch_token = uuid4().hex
@@ -295,11 +296,7 @@ class MicroVMTools:
         from coding_agent.microvm_workspace import collect_workspace
 
         self._access = self.upload_access()
-        self._authorizing = True
-        try:
-            await self._access.authorize(self.request_upload)
-        finally:
-            self._authorizing = False
+        await self._access.authorize(self.request_upload)
         lifetime = self.spending.guest_lifetime(_VM_LIFETIME_SECONDS) if self.spending else _VM_LIFETIME_SECONDS
         registries = await asyncio.to_thread(personal_registries, self.root) if self._trusted_image else {}
         self._access.check()
@@ -310,6 +307,7 @@ class MicroVMTools:
             raise RemoteError("This MicroVM session is closed.")
         self._access.check()
         prefix = f"arn:{self.image.split(':')[1]}:lambda:{self.region}:aws:network-connector:aws-network-connector:"
+        self._run_requested = True
         response = await self._aws_call(
             "run_microvm", imageIdentifier=self.image, imageVersion=self.version, clientToken=self._launch_token,
             ingressNetworkConnectors=[prefix + "HTTP_INGRESS"],
@@ -396,8 +394,18 @@ class MicroVMTools:
         if self._launch is None:
             self._launch = asyncio.create_task(self._start())
         launch = self._launch
+        self._launch_waiters += 1
         try:
             await asyncio.shield(launch)
+        except asyncio.CancelledError:
+            # Withdraw an unanswered permission request when the last caller leaves.
+            # Once AWS may have accepted a launch, retain its task for cleanup.
+            if self._launch_waiters == 1 and not self._run_requested and not launch.done():
+                launch.cancel()
+                await asyncio.gather(launch, return_exceptions=True)
+                if self._launch is launch:
+                    self._launch = None
+            raise
         except UploadDenied as error:
             if self.vm_id is not None:
                 await self.close()
@@ -407,6 +415,8 @@ class MicroVMTools:
         except Exception:
             await self.close()
             raise
+        finally:
+            self._launch_waiters -= 1
 
     async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
         await self.ensure_started()
@@ -635,7 +645,7 @@ class MicroVMTools:
             self._heartbeat_task.cancel()
             await asyncio.gather(self._heartbeat_task, return_exceptions=True)
         if self._launch is not None and not self._launch.done() and self._launch is not asyncio.current_task():
-            if self._authorizing:
+            if not self._run_requested:
                 self._launch.cancel()
             with suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(self._launch)
