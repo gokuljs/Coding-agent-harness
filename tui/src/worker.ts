@@ -139,7 +139,8 @@ export function errorText(error: unknown): string {
 
 export async function savedChats(project: string, workspace: string): Promise<import("./sessions").SavedChat[]> {
   const process = Bun.spawn({
-    cmd: ["uv", "run", "--project", project, "--locked", "coding-agent-worker", "--list-sessions", "--workspace", workspace],
+    cmd: ["uv", "run", "--project", project, "--locked", "coding-agent-worker",
+      "--list-sessions", "--include-titles", "--workspace", workspace],
     cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
   })
   const [code, text] = await Promise.all([process.exited, new Response(process.stdout).text()])

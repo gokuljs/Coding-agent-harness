@@ -230,6 +230,9 @@ test("verification events carry bounded counts and no raw output", () => {
 test("session identity precedes transcript replay and stays separate from chat text", () => {
   const event = { type: "session_opened", id: "a".repeat(32), workspace: "/tmp/repo", model: "example" } as const
   expect(parseWorkerEvent(JSON.stringify({ ...event, secret: "hidden" }))).toEqual(event)
+  const titled = { ...event, title: "Fix the login page" }
+  expect(parseWorkerEvent(JSON.stringify(titled))).toEqual(titled)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, title: 7 }))).toThrow()
   expect(() => parseWorkerEvent(JSON.stringify({ ...event, id: "../bad" }))).toThrow()
 })
 

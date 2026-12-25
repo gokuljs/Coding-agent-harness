@@ -115,7 +115,7 @@ export type WorkerEvent =
   | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
   | { type: "changes"; branch?: string; files: ChangedFile[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
-  | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string }
+  | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string; title?: string }
   | Agent
   | SessionUsage
   | Verification
@@ -216,6 +216,7 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     case "session_opened":
       if (/^[0-9a-f]{32}$/.test(string("id")) && string("workspace")) {
         return { type: data.type, id: string("id"), workspace: string("workspace"), model: string("model"),
+          ...(data.title !== undefined && { title: string("title") }),
           ...(data.original_workspace !== undefined && { original_workspace: string("original_workspace") }) }
       }
       break
