@@ -95,7 +95,9 @@ export function Changes({ chat, width, height, focused, onFocus }: {
     void chat.worker?.send({ type: "changes" }).catch(() => setFailed(true))
   }
 
-  useEffect(refresh, [chat.worker, chat.status, chat.merged])
+  // The first command can bind an idle preview to a different worktree
+  // without replacing the connection or changing the worker status.
+  useEffect(refresh, [chat.worker, chat.id, chat.folder, chat.status, chat.merged])
   useKeyboard(key => {
     if (!focused) return
     if (key.name === "up" || key.name === "down") {

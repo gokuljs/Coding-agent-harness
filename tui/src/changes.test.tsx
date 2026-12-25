@@ -27,7 +27,7 @@ async function render(files: ChangedFile[], focused = false, width = 78, height 
   }
   const terminal = await testRender(<Panel />, { width, height, useMouse: true })
   await terminal.renderOnce()
-  return { ...terminal, sent, clicks: () => clicks, async close() {
+  return { ...terminal, chat, sent, clicks: () => clicks, async close() {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
   } }
@@ -94,6 +94,17 @@ test("page movement reaches later hunks in large patches and changing files rese
     await panel.waitForFrame(frame => !frame.includes("1 + line0") && frame.includes("+ line"))
     act(() => panel.mockInput.pressArrow("down"))
     await panel.waitForFrame(frame => frame.includes("1 + after"))
+  } finally { await panel.close() }
+})
+
+test("a deferred chat refreshes the diff after binding to its own worktree while idle", async () => {
+  const panel = await render([example])
+  try {
+    expect(panel.sent).toHaveLength(1)
+    Object.assign(panel.chat, { folder: "/worktree", id: "new", changes: undefined })
+    act(() => panel.resize(72, 36))
+    await panel.waitForFrame(frame => frame.includes("Reading changes"))
+    expect(panel.sent).toEqual([{ type: "changes" }, { type: "changes" }])
   } finally { await panel.close() }
 })
 
