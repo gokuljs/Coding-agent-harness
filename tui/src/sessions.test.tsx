@@ -12,14 +12,14 @@ const saved: SavedChat = {
   model: "sonnet", provider: "anthropic", updated_at: Date.now() / 1000 - 125,
 }
 
-async function render(width: number, height: number, focused: boolean, chats: Chat[], history: SavedChat[], disabled = false) {
+async function render(width: number, height: number, focused: boolean, chats: Chat[], history: SavedChat[], disabled = false, active = chats[0]) {
   const opened: (Chat | SavedChat | undefined)[] = []
   const closed: Chat[] = []
   const pending = Promise.withResolvers<SavedChat[]>()
   const load = () => pending.promise
   function Sidebar() {
     const [cursor, setCursor] = useState(0)
-    return <SessionList chats={chats} active={chats[0]} width={width} height={height}
+    return <SessionList chats={chats} active={active} width={width} height={height}
       focused={focused} disabled={disabled} history={load} cursor={cursor} setCursor={setCursor}
       defaultModel="gpt-5" defaultProvider="openai" select={row => opened.push(row)} close={row => closed.push(row)} />
   }
@@ -81,6 +81,16 @@ test("a narrow conversations list keeps review status and the selected row visib
     act(() => keys.pressEnter())
     expect(ui.closed).toEqual([pending])
     expect(ui.opened).toEqual([undefined, many.at(-1)])
+  } finally { await ui.destroy() }
+})
+
+test("a new chat stays visible when there are more open chats than sidebar rows", async () => {
+  const many = Array.from({ length: 20 }, (_, key) => ({ ...chat, key, label: "Task " + key }))
+  const ui = await render(26, 16, false, many, [], false, many[19])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("● Task 19"))
+    expect(frame).toContain("+ new conversation")
+    expect(frame).not.toContain("Task 0")
   } finally { await ui.destroy() }
 })
 

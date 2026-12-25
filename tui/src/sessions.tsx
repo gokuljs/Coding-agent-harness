@@ -146,7 +146,8 @@ export function SessionList({ chats, active, focused, width, height, history, se
   const available = height - (compact ? 2 : 4) - (footer ? 2 : 0) - (message ? 1 : 0)
   const rowHeight = compact ? 1 : 2
   const capacity = Math.max(1, Math.floor((available - (recent.length ? 2 : 1)) / rowHeight))
-  const first = Math.max(0, Math.min(rows.length - capacity, current - 1 - Math.floor(capacity / 2)))
+  const anchor = focused ? current - 1 : chats.indexOf(active)
+  const first = Math.max(0, Math.min(rows.length - capacity, anchor - Math.floor(capacity / 2)))
   const currentRow = rows[current - 1]
 
   useKeyboard(key => {
