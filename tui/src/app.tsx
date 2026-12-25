@@ -881,7 +881,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     && !choosingExit && !confirmWorkspace && !switching && !transcriptFocused
   const upload = approval?.name === "upload_project"
   const tallInput = height >= 14 && !approval
-  const flatInput = welcome || (!!preferences && connected && !approval && !activeGrant)
+  const flatInput = welcome || (!!preferences && connected && !activeGrant)
   const totals = usage?.models && width >= 56
     ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
     : ""
@@ -908,6 +908,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   function placeholder() {
     if (preferences && status === "disconnected") return "Ctrl+B Sessions · /settings · /sandbox"
     if (!connected) return "Waiting for the worker"
+    if (flatInput && approval) return "Message Cipher…"
     if (flatInput) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (lineWidth >= composerHint.length) return composerHint
@@ -1108,7 +1109,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
         </box>
       )}
-      {composerFocused && flatInput && !welcome && totals && <text height={1} flexShrink={0}
+      {composerFocused && flatInput && !welcome && !approval && totals && <text height={1} flexShrink={0}
         paddingX={3} truncate wrapMode="none" fg={colors.muted}>{totals}</text>}
       {picking && <box marginX={width > 48 ? 2 : 0} flexShrink={0}>
         <Mentions menu={menu} />
@@ -1121,7 +1122,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         title={composerFocused && !flatInput && !tightReview ? (totals ? ` ▸ Message · ${totals} ` : " ▸ Message ") : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
         backgroundColor={flatInput ? colors.panel : colors.background}
-        marginX={flatInput && width > 48 ? 2 : 0}
+        marginX={flatInput && width > 48 ? inset : 0}
+        marginTop={flatInput && approval && !tightReview ? 1 : 0}
         paddingX={flatInput ? 1 : inset}
         paddingY={flatInput && tallInput ? 1 : 0}
       >
@@ -1154,7 +1156,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
       <text paddingX={inset} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {switching ? footer : footer.split(" · ").map((item, index) => {
           const [key, ...action] = item.split(" ")
-          return <span key={item}>{index ? " · " : ""}<span fg={colors.accent}>{key}</span>{action.length ? " " + action.join(" ") : ""}</span>
+          return <span key={item}>{index ? " · " : ""}<span fg={index === 0 ? colors.accent : colors.text}>{key}</span>{action.length ? " " + action.join(" ") : ""}</span>
         })}
       </text>}
     </box>

@@ -100,6 +100,29 @@ test("the first prompt shares the screen with live panels and yields to a transc
   } finally { await app.close() }
 })
 
+test("review focus keeps one input, clear shortcuts and the unsent draft in place", async () => {
+  const app = await launch("/work/cipher")
+  try {
+    await app.waitForFrame(f => f.includes("■ Message Cipher"))
+    await app.mockInput.typeText("follow up")
+    act(() => {
+      app.emit({ type: "message", role: "user", text: "Review the update" })
+      app.emit({ type: "approval_required", name: "edit", approval_id: "1", details: "+new" })
+    })
+    const frame = await app.waitForFrame(f => f.includes("Tab review"))
+    expect(frame).toContain("■ follow up")
+    expect(frame).not.toContain("▸ Message")
+    act(() => app.mockInput.pressTab())
+    const review = await app.waitForFrame(f => f.includes("▸ Deny"))
+    expect(review).toContain("Enter confirm")
+    expect(review.split("\n").findIndex(line => line.includes("follow up")))
+      .toBe(frame.split("\n").findIndex(line => line.includes("follow up")))
+    await act(async () => { app.mockInput.pressEscape(); await Bun.sleep(40) })
+    await app.waitForFrame(f => f.includes("Tab review") && f.includes("follow up"))
+    expect(app.sent).toEqual([])
+  } finally { await app.close() }
+})
+
 test("each conversation keeps its own multiline draft when switching from the keyboard", async () => {
   const app = await launch("/work/cipher")
   const keys = app.mockInput
