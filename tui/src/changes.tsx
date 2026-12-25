@@ -86,6 +86,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
   const deletions = files.reduce((n, row) => n + (row.deletions ?? 0), 0)
   const unavailable = failed || chat.status === "disconnected" || chat.changes?.error
   const compact = height < 18
+  const inset = width >= 44 ? 2 : 1
   const footerRows = focused ? (width >= 53 ? 1 : 2) : 0
   const previewHeight = Math.max(1, height - count - footerRows - (compact ? 2 : 6) - (unavailable ? 1 : 0))
 
@@ -115,33 +116,34 @@ export function Changes({ chat, width, height, focused, onFocus }: {
   return <box width={width} flexShrink={0} height="100%" backgroundColor={colors.panel}
     paddingTop={compact ? 0 : 1} overflow="hidden"
     onMouseDown={event => { if (event.button === MouseButton.LEFT) onFocus?.() }}>
-    <box height={compact ? 1 : 2} flexDirection="row" paddingX={1} gap={1}>
+    <box height={compact ? 1 : 2} flexDirection="row" paddingX={inset} gap={1}>
       <text fg={colors.text} flexShrink={0}><span fg={ink.blue}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
       <text fg={colors.secondary} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{branch}</text>
       <text fg={colors.secondary} flexShrink={0}>{branch && "· "}{files.length} {files.length === 1 ? "file" : "files"}</text>
     </box>
-    {file && !compact && <text height={1} paddingX={1} truncate wrapMode="none" fg={colors.secondary}>
+    {file && !compact && <text height={1} paddingX={inset} truncate wrapMode="none" fg={colors.secondary}>
       <span fg={ink.green}>+{additions}</span>  <span fg={ink.red}>-{deletions}</span>  {chat.changes?.truncated
         ? "Preview limited" : files.some(f => f.text.startsWith("Merged\n")) ? "including merged edits" : "since the last commit"}
     </text>}
     {files.slice(first, first + count).map((row, i) => {
       const active = i + first === current
+      const path = visibleText(row.path).replace(/[\t\n]/g, " ")
       const color = row.status === "A" ? ink.green : row.status === "D" ? ink.red : colors.accent
-      return <box key={row.path} height={1} flexDirection="row" paddingX={1} gap={1}
+      return <box key={row.path} height={1} flexDirection="row" paddingX={inset} gap={1}
         backgroundColor={active ? (focused ? colors.focused : colors.selected) : colors.panel}
         onMouseDown={event => { if (event.button === MouseButton.LEFT) select(row.path) }}>
         <text flexShrink={0} fg={color}>{active ? (focused ? "▸" : "▪") : " "} {row.status ?? "?"}</text>
         <text flexGrow={1} minWidth={0} truncate wrapMode="none" fg={active ? colors.text : ink.body}>
-          {visibleText(row.path).replace(/[\t\n]/g, " ")}
+          {active ? <b>{path}</b> : path}
         </text>
         {row.additions !== undefined && <text flexShrink={0} fg={ink.body}>+{row.additions} -{row.deletions}</text>}
       </box>
     })}
-    {unavailable ? <text paddingX={1} fg={colors.accent}>Changes unavailable</text> :
-      !file && <text paddingX={1} fg={ink.body}>{chat.changes ? "No local changes" : "Reading changes…"}</text>}
+    {unavailable ? <text paddingX={inset} fg={colors.accent}>Changes unavailable</text> :
+      !file && <text paddingX={inset} fg={colors.muted}>{chat.changes ? "No local changes" : "Reading changes…"}</text>}
     {file && <>
-      {!compact && <text height={1} fg={colors.edge}>{"─".repeat(width)}</text>}
-      <box height={1} flexDirection="row" paddingX={1} gap={1}>
+      {!compact && <text height={1} paddingX={inset} fg={colors.edge}>{"─".repeat(width - inset * 2)}</text>}
+      <box height={1} flexDirection="row" paddingX={inset} gap={1}>
         <text flexGrow={1} minWidth={0} fg={colors.text} truncate wrapMode="none">
           {visibleText(file.path).replace(/[\t\n]/g, " ")}
         </text>
@@ -152,7 +154,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
       <Diff key={file.path} file={file} focused={focused} width={width} height={previewHeight} />
     </>}
     {!file && <box flexGrow={1} />}
-    {focused && <text paddingX={1} fg={ink.body} flexShrink={0} height={footerRows}>
+    {focused && <text paddingX={inset} fg={ink.body} flexShrink={0} height={footerRows}>
       {width >= 53 ? "↑↓ file · PgUp/PgDn diff · r refresh · Esc chat" : "↑↓ file · PgUp/PgDn diff\nr refresh · Esc chat"}
     </text>}
   </box>

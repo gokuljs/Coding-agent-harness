@@ -1,3 +1,4 @@
+import { TextAttributes } from "@opentui/core"
 import { useTerminalDimensions } from "@opentui/react"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
@@ -47,6 +48,9 @@ test("real unified diff headers become numbered, full-width highlighted rows", a
     const frame = terminal.captureCharFrame()
     expect(frame).toMatch(/■ changes +feature\/changes · 1 file/)
     expect(frame).toMatch(/\+1 +-1 +since the last commit/)
+    const row = frame.split("\n").findIndex(line => line.includes("▪ M"))
+    const selected = terminal.captureSpans().lines[row].spans.find(span => span.text.includes("SPEC.md"))!
+    expect(selected.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
     expect(frame).toMatch(/▪ M +SPEC\.md +\+1 +-1/)
     expect(frame).not.toContain("diff --git")
     expect(frame).toContain("@@ -1,3 +1,3 @@")

@@ -96,7 +96,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   const listWidth = !left ? 0 : full ? width : width < 68 ? 0 :
     Math.min(36, width - 44, Math.max(26, Math.round(width * 0.20)))
   const changesWidth = !right ? 0 : full ? width : width < 68 ? 0 :
-    Math.min(100, width - listWidth - 44, Math.max(40, Math.round(width * 0.42)))
+    Math.min(100, width - listWidth - 44, Math.max(40, Math.round(width * (left ? 0.36 : 0.42))))
   const bodyHeight = height - Number(!!notice) - Number(!!confirm || !!background)
   const latestExit = useRef<(ready?: number) => void>(() => {})
   latestExit.current = exit

@@ -29,6 +29,26 @@ async function launch(workspace: string) {
   } }
 }
 
+test("the conversation gets more space than the diff and stays put as files change", async () => {
+  const app = await launch("/work/cipher")
+  try {
+    act(() => {
+      app.resize(156, 46)
+      app.emit({ type: "changes", branch: "main", truncated: false, files: [] })
+      app.emit({ type: "message", role: "user", text: "Check the changes" })
+    })
+    const empty = await app.waitForFrame(f => f.includes("No local changes"))
+    const heading = (frame: string) => frame.split("\n").find(row => row.includes("■ changes"))!
+    // 31 columns for conversations, 69 for chat and 56 for the diff.
+    expect(heading(empty).indexOf("■ changes")).toBe(102)
+    act(() => app.emit({ type: "changes", branch: "main", truncated: false,
+      files: [{ path: "src/app.tsx", status: "M", text: "-before\n+after", owned: true }] }))
+    const patch = await app.waitForFrame(f => f.includes("+ after"))
+    expect(heading(patch).indexOf("■ changes")).toBe(102)
+    expect(patch).toContain("Verified session edit")
+  } finally { await app.close() }
+})
+
 test("the first prompt shares the screen with live panels and yields to a transcript", async () => {
   const app = await launch("/work/cipher")
   try {
