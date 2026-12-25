@@ -285,8 +285,10 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 saved.data.restore(session)
                 ready = True
                 original = getattr(saved.data, "original_workspace", None)
+                title = getattr(saved.data, "title", None)
                 _emit({"type": "session_opened", "id": saved.id,
                        "workspace": str(saved.data.workspace), "model": saved.data.model,
+                       **({"title": title} if title else {}),
                        **({"original_workspace": str(original)} if original else {})})
                 session._supervisor.usage()
                 for message in saved.data.transcript():
@@ -405,10 +407,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     execution_modes = ("local", "microvm")
     parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
     parser.add_argument("--list-sessions", action="store_true", help="List private session summaries")
+    parser.add_argument("--include-titles", action="store_true", help="Include local chat titles for this workspace")
     parser.add_argument("--workspace", type=Path, help="Workspace directory")
     parser.add_argument("--resume", help="Continue a local Cipher session")
     parser.add_argument("--execution", choices=execution_modes, help="Override CIPHER_EXECUTION (default: local)")
     args = parser.parse_args(argv)
+    if args.include_titles and not (args.list_sessions and args.workspace):
+        parser.error("--include-titles requires --list-sessions and --workspace")
 
     _log("Worker starting.")
     try:
@@ -420,7 +425,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
         try:
             if args.list_sessions:
-                _emit({"type": "sessions", "items": list_sessions(args.workspace)})
+                _emit({"type": "sessions", "items": list_sessions(args.workspace, include_titles=args.include_titles)})
                 return 0
             with open_session(settings, resume=args.resume, workspace=args.workspace,
                               execution=args.execution, parallel=True) as saved:

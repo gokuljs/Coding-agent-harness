@@ -123,6 +123,11 @@ class SessionWorktrees(Repository):
         rows = sessions.list_sessions(self.parent)
         self.assertEqual([row["id"] for row in rows], [child.id])
         self.assertNotIn("secret conversation", repr(rows))
+        self.assertNotIn("title", rows[0])
+        titled, = sessions.list_sessions(self.parent, include_titles=True)
+        self.assertEqual(titled, {**rows[0], "title": "secret conversation"})
+        with self.assertRaises(sessions.SessionError):
+            sessions.list_sessions(include_titles=True)
         self.assertEqual(sessions.list_sessions(self.home / "other"), [])
         self.assertEqual(sessions.project_workspace(folder), self.parent)
         with sessions.open_session({}, resume=child.id) as resumed:
@@ -143,8 +148,31 @@ class SessionWorktrees(Repository):
             child.checkpoint()
         self.sub.rename(self.parent / "old")
         self.sub.mkdir()
+        row, = sessions.list_sessions(self.sub, include_titles=True)
+        self.assertNotIn("title", row)
         with self.assertRaises(sessions.SessionError):
             sessions.project_workspace(child.data.workspace)
+
+    def test_legacy_sidebar_title_needs_no_resume_or_snapshot_rewrite(self):
+        with self.start() as saved:
+            saved.data.messages = [
+                ModelRequest(parts=[SystemPromptPart("private instructions")]),
+                ModelRequest.user_text_prompt(" \n "),
+                ModelRequest.user_text_prompt("  Fix   the\nlogin page  "),
+                ModelResponse(parts=[TextPart("private reply")]),
+                ModelRequest.user_text_prompt("private follow-up"),
+            ]
+            saved.checkpoint()
+            legacy = json.loads(saved.path.read_text())
+            del legacy["title"]
+            saved.path.write_text(json.dumps(legacy))
+            before = saved.path.stat().st_mtime_ns
+            row, = sessions.list_sessions(self.parent, include_titles=True)
+            self.assertEqual(row, {**sessions.list_sessions(self.parent)[0], "title": "Fix the login page"})
+            self.assertNotIn("messages", row)
+            self.assertEqual(saved.path.stat().st_mtime_ns, before)
+            self.assertEqual(json.loads(saved.path.read_text()), legacy)
+            self.assertEqual(sessions.list_sessions(self.sub, include_titles=True), [])
 
     def test_legacy_snapshot_resumes_in_its_original_directory(self):
         with self.start() as old:

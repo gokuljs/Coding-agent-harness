@@ -64,11 +64,12 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
 
     async def test_identity_arrives_before_restored_messages(self):
         message = {"type": "message", "role": "user", "text": "history"}
-        data = SimpleNamespace(workspace=Path("/tmp/repo"), model="example",
+        data = SimpleNamespace(workspace=Path("/tmp/repo"), model="example", title="Fix login",
                                restore=lambda _: None, transcript=lambda: [message])
         saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
         events = await self.serve({}, saved)
-        opened = {"type": "session_opened", "id": saved.id, "workspace": str(data.workspace), "model": data.model}
+        opened = {"type": "session_opened", "id": saved.id, "workspace": str(data.workspace),
+                  "model": data.model, "title": "Fix login"}
         self.assertLess(events.index(opened), events.index(message))
         self.assertIn({"type": "publication", "turn": 1, "state": "unchanged",
                        "verified": False, "files": 0}, events)

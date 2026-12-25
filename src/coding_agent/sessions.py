@@ -33,6 +33,10 @@ class Publication(BaseModel):
     verified: bool
 
 
+def _short_title(text: str) -> str:
+    return " ".join(_mask(text).split())[:70]
+
+
 class Summary(Workspace):
     version: Literal[1] = 1
     execution: Literal["local", "microvm"]
@@ -59,7 +63,7 @@ class Snapshot(Summary):
                     continue
                 if part.content.startswith(SUMMARY_HEADER) or not part.content.strip():
                     continue
-                self.title = self.title or " ".join(_mask(part.content).split())[:70]
+                self.title = _short_title(self.title or part.content)
                 return
         self.title = ""
 
@@ -115,31 +119,51 @@ def _path(session_id, workspace=None):
     return _folder(workspace) / f"{session_id}.json"
 
 
-def _read(path, schema):
+def _read(path):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise SessionError("The saved session must be a private file.")
-        return schema.model_validate_json(stream.read()), info.st_mtime
+        return stream.read(), info.st_mtime
 
 
-def list_sessions(workspace: Path | None = None) -> list[dict]:
-    """Read only public metadata, even for snapshots whose worktree is now missing."""
+def _sidebar_title(data: Summary, raw: bytes) -> str:
+    if data.title is not None:
+        return _short_title(data.title)
+    # Derive titles for older snapshots without locking a checkout or changing its timestamp.
+    try:
+        legacy = Snapshot.model_validate_json(raw)
+    except ValueError:
+        return ""
+    legacy.refresh_title()
+    return legacy.title or ""
+
+
+def list_sessions(workspace: Path | None = None, *, include_titles: bool = False) -> list[dict]:
+    """List metadata. Only the local sidebar for a matching workspace requests private titles."""
     selected = Path(workspace).resolve() if workspace is not None else None
+    if include_titles and selected is None:
+        raise SessionError("Choose a workspace to list conversation titles.")
+    selected_identity = identity(selected) if include_titles else None
     rows = []
     for path in _folder(selected).glob("*.json"):
         if not re.fullmatch(r"[0-9a-f]{32}", path.stem):
             continue
         try:
-            data, updated = _read(path, Summary)
+            raw, updated = _read(path)
+            data = Summary.model_validate_json(raw)
         except (OSError, ValueError):
             continue
         original = data.original_workspace or data.workspace
         if selected is not None and selected not in (data.workspace, original):
             continue
-        rows.append(dict(id=path.stem, workspace=str(data.workspace), original_workspace=str(original),
-                         execution=data.execution, provider=data.provider, model=data.model,
-                         integration=data.integration, updated_at=updated))
+        row = dict(id=path.stem, workspace=str(data.workspace), original_workspace=str(original),
+                   execution=data.execution, provider=data.provider, model=data.model,
+                   integration=data.integration, updated_at=updated)
+        expected = data.identity if selected == data.workspace else data.original_workspace_identity
+        if include_titles and selected_identity == expected:
+            row["title"] = _sidebar_title(data, raw)
+        rows.append(row)
     return sorted(rows, key=lambda row: row["updated_at"], reverse=True)
 
 
@@ -150,7 +174,8 @@ def project_workspace(workspace: Path) -> Path:
     match = re.fullmatch(r"worktree-([0-9a-f]{32})", tree.name)
     if match and tree.parent == _folder().resolve():
         try:
-            data, _ = _read(_path(match[1]), Summary)
+            raw, _ = _read(_path(match[1]))
+            data = Summary.model_validate_json(raw)
         except FileNotFoundError:
             return root
         validate_workspace(data)
@@ -162,7 +187,8 @@ def project_workspace(workspace: Path) -> Path:
 def read_snapshot(session_id):
     path = _path(session_id)
     try:
-        data, _ = _read(path, Snapshot)
+        raw, _ = _read(path)
+        data = Snapshot.model_validate_json(raw)
         validate_workspace(data)
         if path.resolve().is_relative_to(data.workspace):
             raise SessionError("Keep Cipher session storage outside the selected workspace.")
