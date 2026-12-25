@@ -137,10 +137,13 @@ export function SessionList({ chats, active, focused, width, height, history, se
   const rows = [...chats, ...recent]
   const current = Math.min(cursor, rows.length)
   const compact = height < 12
+  const padding = width >= 30 ? 2 : 1
+  const textWidth = width - 2 * padding - 2 // reserve a marker and space for every title
+  const gap = height >= 24 ? 1 : 0
   const footer = focused && height >= 7
   const available = height - (compact ? 2 : 4) - (footer ? 2 : 0) - (message ? 1 : 0)
   const rowHeight = compact ? 1 : 2
-  const capacity = Math.max(1, Math.floor((available - (recent.length ? 2 : 1)) / rowHeight))
+  const capacity = Math.max(1, Math.floor((available - (recent.length ? 2 : 1)) / (rowHeight + gap)))
   const anchor = focused ? current - 1 : chats.indexOf(active)
   const first = Math.max(0, Math.min(rows.length - capacity, anchor - Math.floor(capacity / 2)))
   const currentRow = rows[current - 1]
@@ -177,14 +180,14 @@ export function SessionList({ chats, active, focused, width, height, history, se
   }
 
   const newSelected = focused && current === 0
-  return <box width={width} height="100%" flexShrink={0} paddingX={1} paddingTop={compact ? 0 : 1}
+  return <box width={width} height="100%" flexShrink={0} paddingX={padding} paddingTop={compact ? 0 : 1}
     backgroundColor={colors.panel} flexDirection="column">
     <box height={compact ? 1 : 2} flexDirection="row" justifyContent="space-between">
       <text fg={colors.text}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>conversations</b></text>
       <text fg={colors.secondary}>{rows.length}</text>
     </box>
     <text height={1} selectable={false} fg={colors.text} bg={newSelected ? colors.focused : colors.panel} {...mouse(0)}>
-      <span fg={colors.accent}>{newSelected ? "▸" : "+"}</span> <b>new conversation</b>
+      <span fg={colors.accent}>{newSelected ? "▸" : "+"}</span> new conversation
     </text>
     {rows.slice(first, first + capacity).map((item, i) => {
       const index = first + i, mark = focused && index + 1 === current
@@ -192,25 +195,32 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const summary = open ? saved.find(s => s.id === item.id) : item
       const model = item.model || summary?.model || defaultModel
       const provider = summary?.model === model ? summary?.provider : model === defaultModel ? defaultProvider : ""
-      const meta = [provider, model].filter(Boolean).join(" · ")
+      const meta = singleLine([provider, model].filter(Boolean).join(" · "))
       const state = open ? chatStatus(item) : "Ready"
       const stamp = age(open ? item.updatedAt ?? summary?.updated_at : item.updated_at, now)
       const badge = state === "Ready" ? stamp : state
       const label = open ? chatName(item) : item.id.slice(0, 8)
-      const indicator = mark ? "▸ " : item === active && rows.length > 1 ? "● " : ""
-      return <box key={open ? item.key : item.id} flexDirection="column" flexShrink={0}>
+      const indicator = mark ? "▸ " : item === active ? "● " : "  "
+      const badgeWidth = badge ? badge.length + 1 : 0
+      const below = !compact && state !== "Ready" && Bun.stringWidth(meta) + badgeWidth <= textWidth
+      const name = title(label, textWidth - (below ? 0 : badgeWidth))
+      const status = badge && <text selectable={false} flexShrink={0}
+        fg={state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
+      return <box key={open ? item.key : item.id} flexDirection="column" marginTop={gap} flexShrink={0}>
         {(i === 0 || index === chats.length) && <text fg={colors.secondary} height={1}>{open ? "open now" : "recent"}</text>}
-        <box flexDirection="column" height={rowHeight} backgroundColor={mark ? colors.focused : colors.panel}
+        <box flexDirection="column" height={rowHeight}
+          backgroundColor={mark ? colors.focused : item === active ? colors.selected : colors.panel}
           {...mouse(index + 1)}>
           <box flexDirection="row" height={1} gap={1}>
-            <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={mark ? colors.text : "#cccccc"}>
-              <span fg={colors.accent}>{indicator}</span>{title(label, width - 3 - badge.length - indicator.length)}
+            <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={colors.text}>
+              <span fg={colors.accent}>{indicator}</span>{item === active ? <b>{name}</b> : name}
             </text>
-            <text selectable={false} flexShrink={0} fg={state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>
-              {badge}
-            </text>
+            {!below && status}
           </box>
-          {!compact && <text selectable={false} fg={colors.secondary} height={1} truncate wrapMode="none">{singleLine(meta)}</text>}
+          {!compact && <box flexDirection="row" height={1} paddingLeft={2} gap={1}>
+            <text selectable={false} fg={colors.secondary} flexGrow={1} truncate wrapMode="none">{meta}</text>
+            {below && status}
+          </box>}
         </box>
       </box>
     })}
