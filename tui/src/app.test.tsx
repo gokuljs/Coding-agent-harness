@@ -635,6 +635,42 @@ test("the smallest header keeps the sandbox result, timer, context and active co
   }
 })
 
+test("Ctrl+O restores tool IDs and repeat failures without sending the draft", async () => {
+  const { terminal, emit, sent } = await renderApp(88, 32)
+  const keys = terminal.mockInput
+  try {
+    const reason = "Command isolation unavailable."
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "sandbox_activity", label: "Tool requested", text: "Turn 1 · bash · call_123\npwd" })
+      emit({ type: "sandbox_activity", label: "Guest commands disabled", text: reason })
+      emit({ type: "error", message: "Tool error: " + reason })
+    })
+    const compact = await terminal.waitForFrame(f => f.includes("Ctrl+O details"))
+    expect(compact).toContain("bash  requested")
+    expect(compact).toContain("pwd")
+    expect(compact).not.toContain("call_123")
+    expect(compact).toContain("Guest commands disabled  ×2")
+    expect(compact.split(reason)).toHaveLength(2)
+    await keys.typeText("next step")
+    act(() => keys.pressKey("\x0f"))
+    const full = await terminal.waitForFrame(f => f.includes("Ctrl+O summary"))
+    expect(full).toContain("Turn 1 · bash · call_123")
+    expect(full.split(reason)).toHaveLength(3)
+    expect(full).toContain("next step")
+    act(() => keys.pressTab())
+    act(() => keys.pressKey("\x0f"))
+    const back = await terminal.waitForFrame(f => f.includes("Ctrl+O details"))
+    expect(back).toContain("▸ Transcript")
+    expect(back).not.toContain("call_123")
+    expect(back).toContain("next step")
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("only the busy indicator animates and reduced motion keeps the stage label and timer", async () => {
   const original = process.env.CIPHER_REDUCED_MOTION
   process.env.CIPHER_REDUCED_MOTION = "0"

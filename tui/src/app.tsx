@@ -9,6 +9,7 @@ import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageStarted, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 import { Changes } from "./changes"
+import { ActivityLine, transcriptRows } from "./transcript"
 import { SessionList, chatName, updateChat, type Chat, type History, type SavedChat, type WorkerFactory } from "./sessions"
 import { resolveWorkspace } from "./workspace"
 import { Setup, type SetupRequest, type SetupResult, type SetupState } from "./setup"
@@ -374,6 +375,10 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
+  const [showDetails, setShowDetails] = useState(false)
+  const summary = useMemo(() => transcriptRows(entries), [entries])
+  const rows = showDetails ? entries : summary
+  const hasDetails = summary.some(row => row.type === "activity")
   const [status, setStatus] = useState<WorkerStatus>("starting")
   const [clock, setClock] = useState<SessionClock>(() => ({ start: performance.now() }))
   const [history] = useState(() => new ActivityHistory(clock.start))
@@ -505,6 +510,7 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
           break
         case "cleared":
           setEntries([])
+          setShowDetails(false)
           resetAgents()
           setVerification(null)
           setPending(0)
@@ -850,6 +856,11 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
       }
       return
     }
+    if (key.ctrl && key.name === "o" && hasDetails && activeFocus !== "review" && !picking) {
+      key.preventDefault()
+      setShowDetails(value => !value)
+      return
+    }
     if (checking && (key.name === "escape" || key.name === "f3")) {
       key.preventDefault()
       void connection.current?.send({ type: "cancel_verification" }).catch((error: unknown) => {
@@ -947,13 +958,14 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
         : hints(lineWidth < 52 ? arrows : `${arrows} select`, "Enter confirm", "PgUp/PgDn", lineWidth < 52 ? "Esc" : "Esc compose")
       return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", nextPane)
     }
-    if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", "Ctrl+C copy/exit")
+    const details = hasDetails ? [showDetails ? "Ctrl+O summary" : "Ctrl+O details"] : []
+    if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", ...details, "Ctrl+C copy/exit")
     if (memory || approval?.name === "apply_patch") return hints("Tab review", "/context", "Ctrl+C copy/exit")
     if (approval) return hints("Tab review", "Enter send", "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
-    if (status === "model" || status === "tool") return hints("Enter send", nextPane, "/cancel", "/steer", "Shift+Enter newline")
+    if (status === "model" || status === "tool") return hints("Enter send", nextPane, "/cancel", ...details, "/steer", "Shift+Enter newline")
     return executionMode === "microvm" || (executionMode === "local" && status === "idle")
-      ? hints("Enter send", nextPane, "Ctrl+B Sessions", "/apply review patch", "Ctrl+G Changes", "/steer", "Ctrl+C exit")
-      : hints("Enter send", nextPane, "Ctrl+B Sessions", "Ctrl+G Changes", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
+      ? hints("Enter send", nextPane, ...details, "Ctrl+B Sessions", "/apply review patch", "Ctrl+G Changes", "/steer", "Ctrl+C exit")
+      : hints("Enter send", nextPane, ...details, "Ctrl+B Sessions", "Ctrl+G Changes", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
@@ -1040,12 +1052,18 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
           stickyStart="bottom"
           verticalScrollbarOptions={{ visible: false }}
         >
-          {entries.map((entry, index) => entry.type === "stage" ? (
+          {rows.map((entry, index) => entry.type === "stage" ? (
             <StageLine key={`stage:${entry.id}`} stage={entry} />
+          ) : entry.type === "activity" ? (
+            <box key={index} flexShrink={0}
+              marginTop={entry.failed && rows[index - 1]?.type === "activity" ? sectionGap : 0}
+              marginBottom={entry.failed || rows[index + 1]?.type === "message" ? sectionGap : 0}>
+              <ActivityLine entry={entry} />
+            </box>
           ) : (
             <box key={index} flexDirection="column"
-              marginBottom={upload && index === entries.length - 1 ? 0 : 1}
-              marginTop={entries[index - 1]?.type === "stage" ? sectionGap : 0}>
+              marginBottom={upload && index === rows.length - 1 ? 0 : 1}
+              marginTop={rows[index - 1]?.type === "stage" ? sectionGap : 0}>
               <text fg={entry.color}>
                 {entry.color === colors.muted ? visibleText(entry.label) : <b>{visibleText(entry.label)}</b>}
               </text>
