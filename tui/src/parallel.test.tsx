@@ -112,7 +112,6 @@ test("the opening diff leaves the parent free and two real workers show only the
     expect(readFileSync(join(child.workspace, "sample.txt"), "utf8")).toBe("original\n")
     writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
     act(() => mockInput.pressKey("\x07"))
-    act(() => mockInput.pressKey("r"))
     const updated = await wait("+ child edit", 2)
     expect(updated).toContain("● " + child.id.slice(0, 8))
     expect(updated).not.toContain("parent edit")

@@ -1,6 +1,6 @@
 import { MouseButton } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { visibleText } from "./display"
 import type { Chat } from "./sessions"
 import type { ChangedFile } from "./protocol"
@@ -98,6 +98,11 @@ export function Changes({ chat, width, height, focused, onFocus }: {
   // The first command can bind an idle preview to a different worktree
   // without replacing the connection or changing the worker status.
   useEffect(refresh, [chat.worker, chat.id, chat.folder, chat.status, chat.merged])
+  const wasFocused = useRef(focused)
+  useEffect(() => {
+    if (focused && !wasFocused.current) refresh()
+    wasFocused.current = focused
+  }, [focused])
   useKeyboard(key => {
     if (!focused) return
     if (key.name === "up" || key.name === "down") {
