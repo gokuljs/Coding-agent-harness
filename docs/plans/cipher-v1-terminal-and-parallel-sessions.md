@@ -4,6 +4,14 @@ Launch `./start.sh` in the project or use `./start.sh --workspace /path/to/proje
 
 After setup, use a terminal at least 110 columns wide to see conversations, the prompt and Git changes together. At 68–109 columns, **Ctrl+B** and **Ctrl+G** trade the space beside the prompt. Below 68 columns each panel opens full screen. **Esc** returns focus to the prompt.
 
+## Try the layout offline
+
+Run `./start.sh --preview` to try a sample Git diff and upload review without a model call or file upload. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the sample diff. **Ctrl+C** exits.
+
+Open and saved chats appear together, newest activity first. The highlighted background marks the active chat. The arrow tracks keyboard selection even when a reply moves a row. **Review** means a decision is waiting. Set `CIPHER_REDUCED_MOTION=1` to use a static box.
+
+Cipher uses bold titles and quieter model labels. Your terminal controls the font family and size. For a compact Mac setup, try SF Mono at 13 pt with bold enabled. In [cmux](https://cmux.com/docs/configuration), `font-family = SF Mono` and `font-size = 13` apply to all terminals that share the Ghostty configuration.
+
 ## Try two chats
 
 1. Use a temporary Git repository on a branch with at least one commit. Start a task in the first chat.
@@ -15,8 +23,9 @@ After setup, use a terminal at least 110 columns wide to see conversations, the 
 | Control | What it does |
 | --- | --- |
 | Ctrl+N | Create a conversation and focus its prompt. |
-| Ctrl+B or `/sessions` | Focus conversations. Use **↑/↓** and **Enter** to select a live or recent chat. Press **Ctrl+B** again to hide the panel. |
-| Ctrl+G or `/changes` | Focus Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. Press **Ctrl+G** again to hide the panel. |
+| Ctrl+B or `/sessions` | Focus conversations. Use **↑/↓** and **Enter** to select a chat. Press **Ctrl+B** again to hide the panel. |
+| Ctrl+G or `/changes` | Focus Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. A **↳** continues the preceding line. Press **Ctrl+G** again to hide the panel. |
+| Ctrl+O | In the composer or transcript, switch between compact tool summaries and the full log, including call IDs and repeated errors. |
 | `@` in the prompt | Browse workspace paths. **Tab** or **Enter** inserts the selected path. **Esc** dismisses the list and keeps the draft. Selecting a path does not send its contents. |
 | Tab, Shift+Tab, Esc | Move focus forward, move back or return from a panel to chat. |
 | `/settings`, `/model`, `/sandbox` | Change defaults, switch models or manage execution and uploads. |
