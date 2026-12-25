@@ -278,8 +278,10 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 session.on_publication = publication
                 saved.data.restore(session)
                 ready = True
+                original = getattr(saved.data, "original_workspace", None)
                 _emit({"type": "session_opened", "id": saved.id,
-                       "workspace": str(saved.data.workspace), "model": saved.data.model})
+                       "workspace": str(saved.data.workspace), "model": saved.data.model,
+                       **({"original_workspace": str(original)} if original else {})})
                 session._supervisor.usage()
                 for message in saved.data.transcript():
                     _emit(message)
@@ -330,6 +332,22 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 _stop_tracing(session)
                 if request.get("enabled") is True:
                     _emit({"type": "warning", "message": "Tracing starts in new chats. This chat stays local."})
+                continue
+            if request.get("type") == "switch_model":
+                from .switching import switch_model
+
+                if request.get("choice") == "fresh":
+                    session._trace(lambda t: t.observe("model_switch", {
+                        "choice": "fresh", "model": request.get("model"), "provider": request.get("provider"),
+                    }))
+                    continue
+                try:
+                    switch_model(session, saved, settings, request)
+                except ValueError as error:
+                    _error(str(error))
+                else:
+                    _emit({"type": "message", "role": "assistant",
+                           "text": f"Continuing this chat on {saved.data.model}."})
                 continue
             if saved and request.get("type") == "changes":
                 if preview is None or preview.done():

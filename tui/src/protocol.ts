@@ -1,6 +1,8 @@
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
+  | { type: "switch_model"; provider: string; model: string; endpoint: string; region: string; choice: "continue" | "fresh" }
+  | { type: "tracing_changed"; enabled: boolean }
   | { type: "changes" }
   | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }
@@ -100,7 +102,7 @@ const publications = ["review", "unchanged", "denied", "failed", "cancelled", "a
 export type WorkerEvent =
   | { type: "changes"; files: { path: string; text: string; owned: boolean }[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
-  | { type: "session_opened"; id: string; workspace: string; model: string }
+  | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string }
   | Agent
   | SessionUsage
   | Verification
@@ -186,7 +188,8 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     }
     case "session_opened":
       if (/^[0-9a-f]{32}$/.test(string("id")) && string("workspace")) {
-        return { type: data.type, id: string("id"), workspace: string("workspace"), model: string("model") }
+        return { type: data.type, id: string("id"), workspace: string("workspace"), model: string("model"),
+          ...(data.original_workspace !== undefined && { original_workspace: string("original_workspace") }) }
       }
       break
     case "agent": {

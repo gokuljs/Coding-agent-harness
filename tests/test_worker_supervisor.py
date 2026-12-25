@@ -18,12 +18,12 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         self.tools = [tool.name for tool in tools]
         return ModelResponse([TextPart("ready")])
 
-    async def serve(self, settings, saved=None):
+    async def serve(self, settings, saved=None, before=b""):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         read, write = os.pipe()
         reader = self.enterContext(os.fdopen(read, "rb"))
         writer = self.enterContext(os.fdopen(write, "wb", buffering=0))
-        writer.write(b'{"type":"prompt","text":"inspect"}\n')
+        writer.write(before + b'{"type":"prompt","text":"inspect"}\n')
         events = []
 
         def emit(event):
@@ -36,6 +36,20 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(5):
                 self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings, saved=saved), 0)
         return events
+
+    async def test_switch_decisions_stay_out_of_chat_and_keep_the_original_project(self):
+        data = SimpleNamespace(workspace=Path("/tmp/child"), original_workspace=Path("/tmp/project"),
+                               model="example", restore=lambda _: None, transcript=lambda: [])
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
+        with patch("coding_agent.switching.switch_model") as switch:
+            events = await self.serve({}, saved, (
+                b'{"type":"switch_model","choice":"fresh"}\n'
+                b'{"type":"switch_model","choice":"continue"}\n'))
+        switch.assert_called_once()
+        self.assertEqual(switch.call_args.args[-1]["choice"], "continue")
+        opened, = [event for event in events if event["type"] == "session_opened"]
+        self.assertEqual(opened["original_workspace"], "/tmp/project")
+        self.assertEqual([e["text"] for e in events if e.get("role") == "user"], ["inspect"])
 
     async def test_identity_arrives_before_restored_messages(self):
         message = {"type": "message", "role": "user", "text": "history"}
