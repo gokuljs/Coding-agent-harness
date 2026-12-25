@@ -43,9 +43,9 @@ test("tall terminals align panel headings and leave full model names beside shor
     const frame = await app.waitForFrame(f => f.includes("Check the project"))
     const lines = frame.split("\n")
     expect(lines[1]).toMatch(/■ conversations.*worktree-a3b7a3b7 +test-model.*■ changes.*cipher\/a3b7a3b7 · 0 files/)
-    expect(lines[5].slice(32, 100).trim()).toBe("")
-    expect(lines[6].indexOf("You")).toBe(34)
-    expect(lines[7].indexOf("Check the project")).toBe(34)
+    expect(lines[5].slice(28, 108).trim()).toBe("")
+    expect(lines[6].indexOf("You")).toBe(30)
+    expect(lines[7].indexOf("Check the project")).toBe(30)
   } finally { await app.close() }
 })
 
@@ -59,12 +59,12 @@ test("the conversation gets more space than the diff and stays put as files chan
     })
     const empty = await app.waitForFrame(f => f.includes("No local changes"))
     const heading = (frame: string) => frame.split("\n").find(row => row.includes("■ changes"))!
-    // 32 columns for conversations, 68 for chat and 56 for the diff.
-    expect(heading(empty).indexOf("■ changes")).toBe(102)
+    // 28 columns for conversations, 80 for chat and 48 for the diff.
+    expect(heading(empty).indexOf("■ changes")).toBe(110)
     act(() => app.emit({ type: "changes", branch: "main", truncated: false,
       files: [{ path: "src/app.tsx", status: "M", text: "-before\n+after", owned: true }] }))
     const patch = await app.waitForFrame(f => f.includes("+ after"))
-    expect(heading(patch).indexOf("■ changes")).toBe(102)
+    expect(heading(patch).indexOf("■ changes")).toBe(110)
     expect(patch).toContain("Verified session edit")
   } finally { await app.close() }
 })
