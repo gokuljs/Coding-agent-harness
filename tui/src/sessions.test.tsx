@@ -91,6 +91,16 @@ test("keyboard focus stays distinct from the active conversation without shiftin
   } finally { await ui.destroy() }
 })
 
+test("a timestamp moves beside the model before it clips a conversation title", async () => {
+  const finished = { ...chat, label: "Can you build a snake game", updatedAt: Date.now() / 1000 - 125 }
+  const ui = await render(32, 24, false, [finished], [])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("2m"))
+    expect(frame).toContain("● " + finished.label)
+    expect(frame).toMatch(/openai · gpt-5 +2m/)
+  } finally { await ui.destroy() }
+})
+
 test("a narrow conversations list keeps review status and the selected row visible", async () => {
   const pending = { ...chat, key: 2, label: "Fix " + "長い".repeat(20), id: "3".repeat(32), approval: "pending" }
   const many = Array.from({ length: 30 }, (_, i) => ({ ...saved, id: String(i + 40000000).padEnd(32, "0") }))

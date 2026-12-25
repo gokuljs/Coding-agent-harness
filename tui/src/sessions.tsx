@@ -202,7 +202,8 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const label = open ? chatName(item) : item.id.slice(0, 8)
       const indicator = mark ? "▸ " : item === active ? "● " : "  "
       const badgeWidth = badge ? badge.length + 1 : 0
-      const below = !compact && state !== "Ready" && Bun.stringWidth(meta) + badgeWidth <= textWidth
+      const keepTitle = state !== "Ready" || Bun.stringWidth(label) + badgeWidth > textWidth
+      const below = !compact && keepTitle && Bun.stringWidth(meta) + badgeWidth <= textWidth
       const name = title(label, textWidth - (below ? 0 : badgeWidth))
       const status = badge && <text selectable={false} flexShrink={0}
         fg={state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
