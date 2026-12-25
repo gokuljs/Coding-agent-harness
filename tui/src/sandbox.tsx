@@ -157,7 +157,7 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
         + "Use only images you trust. Project uploads require separate permission."
     } else if (missing) {
       title = "Set up an AWS sandbox"
-      description = target + "\nNo Cipher images found here. Check the account and region before creating one.\n"
+      description = target + "\nNo Cipher images found. Check the account and region before creating one.\n"
         + "You can review the Terraform plan before applying it. AWS charges may apply."
     } else if (failed) {
       title = "Could not check AWS"
@@ -199,8 +199,11 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
       + pins.map(name => `${name} · ${data.pins[name].image} · v${data.pins[name].version}`).join("\n")
       + "\nOnly trust runner images you have reviewed. Guest capabilities are checked on first use."
     if (!shell && !data.pins.single) {
-      add("Image    " + (data.override || "Auto · " + state?.preferred), () =>
-        setData({ ...data, override: cycle(["", ...pins], data.override) }))
+      const automatic = pins.includes(state?.preferred ?? "") ? state?.preferred : pins.find(p => p === "cipher-fullstack")
+      const choices = automatic ? ["", ...pins] : pins
+      add("Image    " + (data.override || (automatic ? "Auto · " + automatic : "Choose a toolchain")), () =>
+        setData({ ...data, override: cycle(choices, data.override) }))
+      if (!automatic && !data.override) description += "\nPress Space to select an available toolchain."
     }
     add(shell ? "Use shell configuration" : "Trust and use AWS", () => void send({ action: "save", data }))
   } else if (page === "manual" || page === "provision" || page === "target") {
@@ -210,7 +213,7 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     }
     if (page === "target") {
       title = "Find an AWS sandbox"
-    description = "Find Cipher images in this account and region. Nothing is uploaded."
+      description = "Find Cipher images in this account and region. Nothing is uploaded."
       add("Find existing sandbox", () => search(data))
     } else if (page === "manual") {
       title = "Use a deployed image"
@@ -297,7 +300,10 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     description = pending
   }
   const descriptionRows = page === "review" ? undefined : visibleText(description).split("\n")
-    .reduce((count, line) => count + Math.max(1, Math.ceil(Bun.stringWidth(line) / Math.max(1, width - 4))), 0)
+    .reduce((count, line) => {
+      const lines = Math.ceil(Bun.stringWidth(line) / Math.max(1, width - 4))
+      return count + (lines > 1 ? lines + 1 : 1)
+    }, 0)
   const footer = page === "review" ? (confirm ? "Enter Apply  Esc Return to review" : "↑↓ Scroll  PgUp/PgDn Page  a Approve  Esc Cancel")
     : page === "provision" || page === "choose" ? "Tab Next  Space Toggle  PgUp/PgDn Scroll  Enter Continue  Esc Back"
     : page === "manual" || page === "target" ? "Tab Next  Shift+Tab Previous  Enter Continue  Esc Back"
@@ -306,7 +312,7 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     <box flexDirection="column" flexGrow={1} backgroundColor={colors.background} paddingX={2} paddingY={1} gap={1}>
       <text fg={colors.accent} flexShrink={0}>CIPHER   /   {title}</text>
       <scrollbox key={page} ref={scroll} height={descriptionRows} flexShrink={1} flexGrow={page === "review" ? 1 : 0} minHeight={1} scrollX={false}>
-        <text fg={colors.text} wrapMode="char">{visibleText(description)}</text>
+        <text fg={colors.text} wrapMode={page === "review" ? "char" : "word"}>{visibleText(description)}</text>
       </scrollbox>
       {!searching && rows.length > 0 && <box flexDirection="column" flexShrink={0}>
         {rows.map((row, position) => {

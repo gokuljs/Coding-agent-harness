@@ -215,3 +215,35 @@ test("blank manual fields return focus to the missing ARN without sending a requ
     expect(app.sent.map(i => i.action)).toEqual(["status"])
   } finally { await app.close() }
 })
+
+test("changing region reruns discovery before offering an image", async () => {
+  const app = await display({ ...unconfigured, region: "" })
+  try {
+    await app.wait("Change AWS profile or region")
+    app.down()
+    await app.enter()
+    await app.wait("› AWS profile")
+    await app.enter()
+    await app.paste("us-west-2")
+    await app.enter()
+    await app.enter()
+    await app.wait("› Trust and use existing sandbox")
+    expect(app.sent).toEqual([{ action: "status" }, { action: "discover", profile: "work", region: "us-west-2" }])
+  } finally { await app.close() }
+})
+
+test("multiple images show the actual fallback toolchain and let the user change it", async () => {
+  const pins = { "cipher-fullstack": data.pins.single, "cipher-go": { image: image + "-go", version: "2" } }
+  const app = await display(unconfigured, false, 80, async () => ({ ...found, pins }))
+  try {
+    await app.wait("› Review existing images")
+    await app.enter()
+    await app.wait("Auto · cipher-fullstack")
+    app.press(" ")
+    app.press(" ")
+    await app.wait("› Image    cipher-go")
+    app.down()
+    await app.enter()
+    expect(app.sent.at(-1)).toEqual({ action: "save", data: { ...data, override: "cipher-go", pins } })
+  } finally { await app.close() }
+})
