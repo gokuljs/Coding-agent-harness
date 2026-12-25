@@ -1,0 +1,140 @@
+import { testRender } from "@opentui/react/test-utils"
+import { expect, test } from "bun:test"
+import { execFileSync } from "node:child_process"
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { act } from "react"
+import { App } from "./app"
+import type { WorkerEvent } from "./protocol"
+import type { WorkerFactory } from "./sessions"
+import type { SetupState } from "./setup"
+import { checkoutPreview, deferredWorker, savedChats, workerLauncher, type WorkerConnection } from "./worker"
+
+const project = resolve(import.meta.dir, "../..")
+const setup: SetupState = {
+  complete: true, provider: "self-hosted", model: "offline-test", execution: "local",
+  endpoint: "http://127.0.0.1:1/v1", region: "", tracing: false,
+  credentials: [], logfireAvailable: false, catalogs: {},
+}
+
+test("the opening diff leaves the parent free and two real workers show only their own Git changes", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "cipher-parallel-")))
+  const folder = join(home, "project")
+  const env = {
+    PATH: process.env.PATH, UV_PROJECT_ENVIRONMENT: process.env.UV_PROJECT_ENVIRONMENT,
+    HOME: home, XDG_STATE_HOME: join(home, "state"), XDG_CONFIG_HOME: join(home, "config"),
+    CIPHER_RECORDINGS_DIR: join(home, "recordings"), CIPHER_EXECUTION: "local",
+    CODING_AGENT_PROVIDER: setup.provider, CODING_AGENT_MODEL: setup.model, CODING_AGENT_API_KEY: "dummy",
+    CODING_AGENT_BASE_URL: setup.endpoint, CIPHER_CONTEXT_WINDOW: "80000", LOGFIRE_SEND_TO_LOGFIRE: "false",
+    UV_CACHE_DIR: join(home, "cache"), UV_OFFLINE: "1", UV_NO_SYNC: "1", CIPHER_BROWSER: "0", CIPHER_SOCRATICODE_ROOT: "",
+  }
+  const spawn = Bun.spawn
+  const connections: WorkerConnection[] = []
+  const opened: Extract<WorkerEvent, { type: "session_opened" }>[] = []
+  const requests: string[] = []
+  const failures: string[] = []
+  const lookups: Promise<unknown>[] = []
+  let terminal: Awaited<ReturnType<typeof testRender>> | undefined
+  try {
+    // Bun.spawn otherwise inherits the environment from process startup, including the user's HOME.
+    Bun.spawn = new Proxy(spawn, {
+      apply(target, context, args) {
+        const [options] = args
+        if (options.cwd === project) return Reflect.apply(target, context, [{ ...options, env }])
+        return Reflect.apply(target, context, args)
+      },
+    })
+    mkdirSync(folder)
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+      "-c", "core.hooksPath=/dev/null", ...args], { cwd: folder, env, stdio: "pipe" })
+    git("init", "-q", "-b", "main")
+    writeFileSync(join(folder, "sample.txt"), "original\n")
+    git("add", "sample.txt")
+    git("commit", "-qm", "Add initial text")
+    writeFileSync(join(folder, "sample.txt"), "parent edit\n")
+
+    const workerFor: WorkerFactory = (workspace, id, mode, eager) => (receive, disconnect) => {
+      const launch = workerLauncher(project, workspace, undefined, mode, id)
+      const start = id || eager ? launch : deferredWorker(launch, checkoutPreview(project, workspace))
+      const connection = start(event => {
+        if (event.type === "session_opened") opened.push(event)
+        if (event.type === "error") failures.push(event.message)
+        receive(event)
+      }, reason => { failures.push(reason); disconnect(reason) })
+      connections.push(connection)
+      return {
+        send(request) {
+          requests.push(request.type)
+          if (request.type !== "changes") return Promise.reject(new Error("Unexpected request"))
+          return connection.send(request)
+        },
+        close: () => connection.close(),
+      }
+    }
+    terminal = await testRender(<App workspace={folder} setup={setup} workerFor={workerFor}
+      history={workspace => {
+        const lookup = savedChats(project, workspace)
+        lookups.push(lookup)
+        return lookup
+      }} onExit={() => {}} />, { width: 180, height: 40, exitOnCtrlC: false })
+    const { mockInput, renderOnce, captureCharFrame } = terminal
+    async function wait(text: string, sessions: number) {
+      const until = Date.now() + 10000
+      do {
+        await act(async () => {
+          await Bun.sleep(60)
+          await renderOnce()
+        })
+        if (failures.length) throw new Error(failures.join("\n"))
+        const frame = captureCharFrame()
+        if (frame.includes(text) && opened.length === sessions) return frame
+      } while (Date.now() < until)
+      throw new Error("Expected " + text + " in session " + sessions + "\n" + captureCharFrame())
+    }
+    const welcome = await wait("+ parent edit", 0)
+    expect(welcome).toContain("■ conversations")
+    expect(welcome).toContain("■ changes")
+    expect(welcome).toContain("main · 1 file")
+
+    act(() => mockInput.pressKey("\x0e"))
+    await wait("+ parent edit", 1)
+    expect(opened[0].workspace).toBe(folder)
+    expect(opened[0].model).toBe(setup.model)
+
+    act(() => mockInput.pressKey("\x0e"))
+    const clean = await wait("No local changes", 2)
+    expect(clean).not.toContain("parent edit")
+    const child = opened[1]
+    expect(child.id).not.toBe(opened[0].id)
+    expect(child.original_workspace).toBe(folder)
+    expect(child.workspace).toBe(join(env.XDG_STATE_HOME, "cipher", "sessions", "worktree-" + child.id))
+    expect(readFileSync(join(child.workspace, "sample.txt"), "utf8")).toBe("original\n")
+    writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
+    act(() => mockInput.pressKey("\x07"))
+    act(() => mockInput.pressKey("r"))
+    const updated = await wait("+ child edit", 2)
+    expect(updated).toContain("● " + child.id.slice(0, 8))
+    expect(updated).not.toContain("parent edit")
+
+    act(() => mockInput.pressKey("\x02"))
+    act(() => mockInput.pressKey("END"))
+    act(() => mockInput.pressArrow("up"))
+    act(() => mockInput.pressEnter())
+    const back = await wait("+ parent edit", 2)
+    expect(back).toContain("● " + opened[0].id.slice(0, 8))
+    expect(back).not.toContain("child edit")
+    expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")
+    expect(requests.every(type => type === "changes")).toBe(true)
+    expect(failures).toEqual([])
+  } finally {
+    Bun.spawn = spawn
+    if (terminal) {
+      const { renderer } = terminal
+      act(() => renderer.destroy())
+      await renderer.closed
+    }
+    await Promise.allSettled([...lookups, ...connections.map(c => c.close())])
+    rmSync(home, { recursive: true, force: true })
+  }
+}, 45000)
