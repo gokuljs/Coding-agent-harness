@@ -13,7 +13,7 @@ from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RequestUsage
 
 from .context.limits import ModelLimits
-from .trace_payloads import _price
+from .trace_payloads import _price, model_label
 
 if TYPE_CHECKING:
     from .microvm import MicroVMTools
@@ -63,6 +63,9 @@ class Spending:
         self._guest_start = self._guest_stop = None
         self._start = monotonic()
         self._total = _Usage()
+        self._input = self._output = self._completed = 0
+        self._partial = False
+        self._models: dict[tuple[str, str], tuple[Decimal | None, str]] = {}
         self._prior_infra = Decimal(0)
         self._reserved = Decimal(0)
         self._released = asyncio.Event()
@@ -71,6 +74,7 @@ class Spending:
             remote.spending = self
 
     def begin_prompt(self):
+        self._finished: set[str] = set()
         self._prompt_start = monotonic()
         self._prompt = _Usage()
         self._tasks: dict[str, _Usage] = {}
@@ -86,7 +90,32 @@ class Spending:
         return {"tokens": entry.tokens, "cost": _dollars(entry.cost)}
 
     def totals(self) -> dict:
-        return self._totals(self._total, self._start, self._prior_infra)
+        return {
+            **self._totals(self._total, self._start, self._prior_infra),
+            "input_tokens": None if self._partial else self._input,
+            "output_tokens": None if self._partial else self._output,
+            "completed_agents": self._completed,
+            "partial": self._partial,
+            "models": [{"provider": provider, "model": model, "cost": _dollars(amount), "source": source}
+                       for (provider, model), (amount, source) in self._models.items()],
+        }
+
+    def completed(self, key: str):
+        if key not in self._finished:
+            self._finished.add(key)
+            self._completed += 1
+
+    def response(self, response: ModelResponse, fallback: str, price):
+        self._input += response.usage.input_tokens
+        self._output += response.usage.output_tokens
+        key = (model_label(response.provider_name or self._provider) or "unknown",
+               model_label(response.model_name or fallback) or "unknown")
+        prior, source = self._models.get(key, (Decimal(0), "usage"))
+        if prior is None or price is None:
+            self._models[key] = (None, "unknown")
+        else:
+            self._models[key] = (prior + Decimal(str(price[0])),
+                                 "estimate" if "estimate" in (source, price[1]) else "usage")
 
     def prompt_totals(self) -> dict:
         return self._totals(self._prompt, self._prompt_start, -self._previous_infra
@@ -110,6 +139,10 @@ class Spending:
             "tokens": self._total.tokens,
             "model": str(self._total.cost) if self._total.cost is not None else None,
             "infrastructure": str(total) if total is not None else None,
+            "input": self._input, "output": self._output, "completed": self._completed,
+            "partial": self._partial,
+            "models": [[provider, model, str(cost) if cost is not None else None, source]
+                       for (provider, model), (cost, source) in self._models.items()],
         }
 
     def restore(self, checkpoint: dict) -> None:
@@ -126,6 +159,17 @@ class Spending:
             raise ValueError("Invalid saved token count.")
         self._total = _Usage(tokens, amount("model"))
         self._prior_infra = amount("infrastructure")
+        counts = [checkpoint.get(name, 0) for name in ("input", "output", "completed")]
+        if any(type(value) is not int or value < 0 for value in counts):
+            raise ValueError("Invalid saved usage breakdown.")
+        self._input, self._output, self._completed = counts
+        self._partial = checkpoint.get("partial", "input" not in checkpoint) is not False
+        self._models.clear()
+        for provider, model, value, source in checkpoint.get("models", []):
+            if not model_label(provider) or not model_label(model) or source not in ("usage", "estimate", "unknown"):
+                raise ValueError("Invalid saved model breakdown.")
+            cost = _setting({"cost": value}, "cost") if value is not None else None
+            self._models[provider, model] = (cost, source)
 
     def _infrastructure(self, now):
         if self._guest_start is None:
@@ -226,6 +270,7 @@ class _Measured:
                 raise
             else:
                 price = _price(response)
+                self.spending.response(response, self.limits.model, price)
                 amount = None if price is None else Decimal(str(price[0]))
                 self.spending._record(self.task_id, response.usage.total_tokens, amount)
                 return response

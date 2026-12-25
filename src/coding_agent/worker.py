@@ -245,6 +245,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 ready = True
                 _emit({"type": "session_opened", "id": saved.id,
                        "workspace": str(saved.data.workspace), "model": saved.data.model})
+                session._supervisor.usage()
                 for message in saved.data.transcript():
                     _emit(message)
         except ValueError as error:
