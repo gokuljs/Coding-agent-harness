@@ -150,7 +150,8 @@ function cost(value: unknown): value is number | null {
 
 function breakdown(data: Record<string, unknown>) {
   if (data.models === undefined) return {}
-  if (!Array.isArray(data.models) || !limit(data.input_tokens) || !limit(data.output_tokens)
+  if (!Array.isArray(data.models) || (data.input_tokens !== null && !count(data.input_tokens))
+      || (data.output_tokens !== null && !count(data.output_tokens))
       || typeof data.partial !== "boolean" || !count(data.completed_agents)) throw new Error("Invalid usage breakdown.")
   const models = data.models.map((item): ModelCost => {
     if (!item || typeof item.provider !== "string" || typeof item.model !== "string" || !cost(item.cost)

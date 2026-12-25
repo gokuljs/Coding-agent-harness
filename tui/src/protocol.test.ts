@@ -65,6 +65,21 @@ test("usage reports preserve unknown prices and independent totals", () => {
   }
 })
 
+test("fresh workers can report zero or unknown token counts", () => {
+  const usage = {
+    type: "usage", prompt_id: "", tokens: 0, model_cost: null, infrastructure_cost: 0, elapsed_ms: 0,
+    models: [], input_tokens: 0, output_tokens: 0, partial: false, completed_agents: 0,
+  } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(usage))).toEqual(usage)
+  for (const field of ["input_tokens", "output_tokens"]) {
+    const unknown = { ...usage, [field]: null }
+    expect(parseWorkerEvent(JSON.stringify(unknown))).toEqual(unknown)
+    for (const value of [-1, 0.5, "0", undefined]) {
+      expect(() => parseWorkerEvent(JSON.stringify({ ...usage, [field]: value }))).toThrow("Invalid usage breakdown")
+    }
+  }
+})
+
 test("worker events survive fragmented lines and UTF-8 across chunks", async () => {
   const events: WorkerEvent[] = []
   const bytes = new TextEncoder().encode(
