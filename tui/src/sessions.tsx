@@ -2,6 +2,7 @@ import { MouseButton, type MouseEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { colors, visibleText } from "./display"
+import { BoxLoader } from "./loader"
 import type { ExecutionMode, WorkerEvent } from "./protocol"
 import type { WorkerStatus } from "./header"
 import type { StartWorker, WorkerConnection } from "./worker"
@@ -65,7 +66,7 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
   }
 }
 
-const statusText = { idle: "Ready", starting: "Starting", approval: "Review", model: "Busy", tool: "Busy", disconnected: "Offline" }
+const statusText = { idle: "Ready", starting: "Starting", approval: "Review", model: "Running", tool: "Running", disconnected: "Offline" }
 const mergeText = { waiting: "Waiting", checking: "Checking", blocked: "Blocked", denied: "Declined", integrated: "Merged" }
 
 function chatStatus(c: Chat) {
@@ -227,19 +228,22 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const stamp = age(updatedAt(item), now)
       const badge = state === "Ready" ? stamp : state
       const label = open ? chatName(item) : item.id.slice(0, 8)
-      const indicator = mark ? "▸ " : item === active ? "● " : "  "
+      const loading = state === "Running" || state === "Starting"
+      const indicator = mark ? "▸" : item === active ? "▏" : " "
       const badgeWidth = badge ? badge.length + 1 : 0
       const keepTitle = state !== "Ready" || Bun.stringWidth(label) + badgeWidth > textWidth
       const below = !compact && keepTitle && Bun.stringWidth(meta) + badgeWidth <= textWidth
       const name = title(label, textWidth - (below ? 0 : badgeWidth))
       const status = badge && <text selectable={false} flexShrink={0}
-        fg={state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
+        fg={loading || state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
       return <box key={rowKey(item)} flexDirection="column" marginTop={gap} flexShrink={0} height={rowHeight}
         backgroundColor={mark ? colors.focused : item === active ? colors.selected : colors.panel}
         {...mouse(index + 1)}>
         <box flexDirection="row" height={1} gap={1}>
+          {loading && !mark ? <BoxLoader /> :
+            <text selectable={false} fg={colors.accent} width={1}>{indicator}</text>}
           <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={colors.text}>
-            <span fg={colors.accent}>{indicator}</span>{item === active ? <b>{name}</b> : name}
+            {item === active ? <b>{name}</b> : name}
           </text>
           {!below && status}
         </box>

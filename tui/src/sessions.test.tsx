@@ -43,7 +43,7 @@ test("the flat sidebar shows a count, open conversations and dated history witho
     expect(rows[1]).toMatch(/^  ■ conversations +2  $/)
     expect(rows[3]).toStartWith("  + new conversation")
     expect(rows[4].trim()).toBe("")
-    expect(rows[5]).toStartWith("  ● " + chat.label)
+    expect(rows[5]).toStartWith("  ▏ " + chat.label)
     expect(rows[6]).toStartWith("    openai · gpt-5")
     expect(rows[7].trim()).toBe("")
     expect(rows[8]).toMatch(/^    22222222 +2m/)
@@ -119,6 +119,21 @@ test("a disconnected chat reopens from its single saved row", async () => {
   } finally { await ui.destroy() }
 })
 
+test("running chats use a box until the agent needs a decision", async () => {
+  const working: Chat = { ...chat, status: "tool", label: "Run tests" }
+  const review = { ...working, key: 2, id: "4".repeat(32), label: "Check access", approval: "a" }
+  const ui = await render(28, 24, true, [working, review], [])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("Running"))
+    expect(frame).toMatch(/[▛▜▟▙▣] Run tests/)
+    expect(frame).toContain("Review")
+    expect(frame).not.toMatch(/[▛▜▟▙▣] Check access/)
+    act(() => ui.terminal.mockInput.pressArrow("down"))
+    const selected = await ui.terminal.waitForFrame(f => f.includes("▸ Run tests"))
+    expect(selected).toContain("Running")
+  } finally { await ui.destroy() }
+})
+
 test("keyboard focus stays distinct from the active conversation without shifting titles", async () => {
   const pending = { ...chat, key: 2, id: "3".repeat(32), label: "Can you build a snake game", approval: "pending",
     model: "gpt-6-luna" }
@@ -133,7 +148,7 @@ test("keyboard focus stays distinct from the active conversation without shiftin
     act(() => ui.terminal.mockInput.pressArrow("down"))
     const frame = await ui.terminal.waitForFrame(f => f.includes("▸ " + pending.label))
     const rows = frame.split("\n")
-    expect(rows[5]).toStartWith("  ● " + chat.label)
+    expect(rows[5]).toStartWith("  ▏ " + chat.label)
     expect(rows[8]).toStartWith("  ▸ " + pending.label)
     expect(rows[9]).toBe("    openai · gpt-6-luna Review  ")
     const lines = ui.terminal.captureSpans().lines
@@ -149,7 +164,7 @@ test("a timestamp moves beside the model before it clips a conversation title", 
   const ui = await render(32, 24, false, [finished], [])
   try {
     const frame = await ui.terminal.waitForFrame(f => f.includes("2m"))
-    expect(frame).toContain("● " + finished.label)
+    expect(frame).toContain("▏ " + finished.label)
     expect(frame).toMatch(/openai · gpt-5 +2m/)
   } finally { await ui.destroy() }
 })
@@ -184,7 +199,7 @@ test.each([16, 24])("a new chat stays visible in a long list at %i rows", async 
   const many = Array.from({ length: 20 }, (_, key) => ({ ...chat, key, label: "Task " + key }))
   const ui = await render(26, height, false, many, [], false, many[19])
   try {
-    const frame = await ui.terminal.waitForFrame(f => f.includes("● Task 19"))
+    const frame = await ui.terminal.waitForFrame(f => f.includes("▏ Task 19"))
     expect(frame).toContain("+ new conversation")
     expect(frame).not.toContain("Task 0")
   } finally { await ui.destroy() }

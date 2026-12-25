@@ -208,7 +208,7 @@ test("the wide agent list shares the transcript row and preserves focus across r
     })
     const wide = await terminal.waitForFrame((frame) => frame.includes("Check release"))
     expect(wide).toContain("Subagents")
-    expect(wide).toMatch(/●  Implementer +working/u)
+    expect(wide).toMatch(/[▛▜▟▙▣]  Implementer +working/u)
     expect(wide).toContain("Reading tests")
     await terminal.mockInput.typeText("continue")
     act(() => terminal.mockInput.pressTab())
@@ -646,17 +646,17 @@ test("only the busy indicator animates and reduced motion keeps the stage label 
     })
     const first = await terminal.waitForFrame((frame) => frame.includes("Running read_file 00:00"))
     const phase = (frame: string) => frame.split("\n")[6].trim()
-    expect(phase(first)).toMatch(/^⠋ Running read_file 00:00/)
+    expect(phase(first)).toMatch(/^[▛▜▟▙] Running read_file 00:00/)
     expect(first).toMatch(/TOOL CALLS +1/)
-    await act(async () => { await Bun.sleep(110) })
+    await act(async () => { await Bun.sleep(145) })
     await terminal.waitForFrame((frame) => phase(frame)[0] !== phase(first)[0])
     act(() => emit({ type: "status", phase: "approval" }))
     const waiting = await terminal.waitForFrame((frame) => frame.includes("! Approval needed"))
     expect(phase(waiting)).toBe("! Approval needed")
     process.env.CIPHER_REDUCED_MOTION = "1"
     act(() => emit({ type: "status", phase: "tool" }))
-    const reduced = await terminal.waitForFrame((frame) => phase(frame).startsWith("› Running read_file"))
-    expect(phase(reduced)).toMatch(/^› Running read_file 00:\d{2}/)
+    const reduced = await terminal.waitForFrame((frame) => phase(frame).startsWith("▣ Running read_file"))
+    expect(phase(reduced)).toMatch(/^▣ Running read_file 00:\d{2}/)
   } finally {
     if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
     else process.env.CIPHER_REDUCED_MOTION = original

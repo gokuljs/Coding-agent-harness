@@ -3,6 +3,7 @@ import { useEffect, useState } from "react"
 import type { ActivityHistory } from "./activity"
 import { contextMeter } from "./context"
 import { colors, sessionHeading, visibleText } from "./display"
+import { BoxLoader } from "./loader"
 import { SessionMetrics } from "./metrics"
 import type { Agent, ContextUsage, ExecutionMode, Phase, SandboxStatus } from "./protocol"
 
@@ -50,25 +51,13 @@ function duration(ms: number, hours = true) {
   return parts.map((part) => String(part).padStart(2, "0")).join(":")
 }
 
-function Spinner({ color }: { color: string }) {
-  const frames = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
-  const [frame, setFrame] = useState(0)
-  const reduce = process.env.CIPHER_REDUCED_MOTION === "1"
-  useEffect(() => {
-    if (reduce) return
-    const timer = setInterval(() => setFrame((index) => (index + 1) % frames.length), 100)
-    return () => clearInterval(timer)
-  }, [reduce])
-  return <text fg={color} flexShrink={0}>{reduce ? "›" : frames[frame]}</text>
-}
-
 function PhaseLine({ status, stage, now, width }: Pick<HeaderProps, "status" | "stage" | "width"> & { now: number }) {
   const [label, color] = phases[status]
   const busy = status === "model" || status === "tool"
   const name = busy && stage ? visibleText(stage.label).replace(/[\n\t]/g, " ") : label
   return (
     <box flexDirection="row" gap={1} flexGrow={1} flexShrink={1} minWidth={0}>
-      {busy ? <Spinner color={color} /> : <text fg={color}>{status === "approval" ? "!" : status === "disconnected" ? "×" : "·"}</text>}
+      {busy ? <BoxLoader color={color} /> : <text fg={color}>{status === "approval" ? "!" : status === "disconnected" ? "×" : "·"}</text>}
       <text fg={color} truncate wrapMode="none">{width < 44 && stage ? name.replace(/^Running /, "") : name}</text>
       {busy && stage && <text fg={colors.text} flexShrink={0}>{duration(now - stage.startedAt, false)}</text>}
     </box>

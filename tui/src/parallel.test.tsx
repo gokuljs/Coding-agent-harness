@@ -113,7 +113,7 @@ test("the opening diff leaves the parent free and two real workers show only the
     writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
     act(() => mockInput.pressKey("\x07"))
     const updated = await wait("+ child edit", 2)
-    expect(updated).toContain("● " + child.id.slice(0, 8))
+    expect(updated).toContain("▏ " + child.id.slice(0, 8))
     expect(updated).not.toContain("parent edit")
 
     act(() => mockInput.pressKey("\x02"))
@@ -121,7 +121,7 @@ test("the opening diff leaves the parent free and two real workers show only the
     act(() => mockInput.pressArrow("up"))
     act(() => mockInput.pressEnter())
     const back = await wait("+ parent edit", 2)
-    expect(back).toContain("● " + opened[0].id.slice(0, 8))
+    expect(back).toContain("▏ " + opened[0].id.slice(0, 8))
     expect(back).not.toContain("child edit")
     expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")
     expect(requests.every(type => type === "changes")).toBe(true)
