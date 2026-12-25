@@ -15,10 +15,13 @@ export interface SandboxState extends Deployment {
   allowed: boolean
   destination: string
   notice?: string
+  account?: string
+  managed?: boolean
 }
 
 export type SandboxRequest =
   | { action: "status" | "local" | "revoke" | "cancel" }
+  | { action: "discover"; profile: string; region: string }
   | { action: "allow"; destination: string }
   | { action: "save"; data: Deployment }
   | { action: "plan"; profile: string; region: string; role: string; toolchain: string; namespaces: boolean }

@@ -21,6 +21,72 @@ class Controls(unittest.TestCase):
         self.pin = {"image": "arn:aws:lambda:us-west-2:123456789012:microvm-image:app", "version": "1"}
         self.data = {"profile": "", "region": "us-west-2", "pins": {"single": self.pin}}
         self.control = Sandbox(self.workspace)
+        self.search = {"action": "discover", "region": "us-west-2", "profile": ""}
+        self.plan = {"action": "plan", "region": "us-west-2", "profile": "",
+                     "toolchain": "cipher-base", "namespaces": False, "role": ""}
+
+    @patch("coding_agent.sandbox_setup.discover_deployment")
+    def test_discovery_offers_an_existing_image_without_saving_or_uploading(self, lookup):
+        lookup.return_value = {"account": "123456789012", "data": self.data}
+        self.control.handle({"action": "status"})
+        lookup.assert_not_called()
+        state = self.control.handle(self.search)
+        self.assertEqual(state["source"], "Discovered")
+        self.assertEqual(state["pins"], self.data["pins"])
+        self.assertEqual(state["account"], "123456789012")
+        self.assertFalse(state["allowed"])
+        self.assertFalse(read_profile())
+        with self.assertRaisesRegex(ValueError, "existing sandbox"):
+            self.control.handle(self.plan)
+        self.control.handle({"action": "save", "data": self.data})
+        saved = self.control.handle({"action": "status"})
+        self.assertEqual(saved["source"], "Saved")
+        self.assertFalse(saved["allowed"])
+        self.assertFalse(saved["managed"])
+        lookup.assert_called_once()
+
+    @patch("coding_agent.sandbox_setup.Deployment")
+    @patch("coding_agent.sandbox_setup.discover_deployment")
+    def test_a_failed_or_changed_search_never_provisions(self, lookup, deploy):
+        lookup.return_value = {"account": "123456789012", "data": None}
+        self.assertEqual(self.control.handle(self.search)["source"], "No images")
+        with self.assertRaisesRegex(ValueError, "existing sandbox"):
+            self.control.handle({**self.plan, "profile": "other"})
+        lookup.side_effect = ValueError("Check your sign-in.")
+        failed = self.control.handle(self.plan)
+        self.assertEqual(failed["source"], "Lookup failed")
+        self.assertIn("sign-in", failed["notice"])
+        with self.assertRaisesRegex(ValueError, "existing sandbox"):
+            self.control.handle(self.plan)
+        lookup.side_effect = None
+        self.control.handle(self.search)
+        lookup.return_value = {"account": "123456789012", "data": self.data}
+        self.assertEqual(self.control.handle(self.plan)["source"], "Discovered")
+        deploy.assert_not_called()
+        self.assertFalse(read_profile())
+
+    @patch("coding_agent.sandbox_setup.discover_deployment")
+    def test_shell_configuration_wins_over_network_discovery(self, lookup):
+        with patch.dict(os.environ, CIPHER_MICROVM_IMAGE_ARN=self.pin["image"], CIPHER_MICROVM_IMAGE_VERSION="1"):
+            self.assertEqual(self.control.handle(self.search)["source"], "Shell")
+        lookup.assert_not_called()
+
+    @patch("coding_agent.sandbox_setup.Deployment")
+    def test_only_the_original_terraform_target_can_be_updated(self, deploy):
+        self.control.handle({"action": "save", "data": self.data})
+        with self.assertRaisesRegex(ValueError, "existing sandbox"):
+            self.control.handle(self.plan)
+        folder = self.home / ".config/cipher/terraform-123456789012-us-west-2"
+        folder.mkdir()
+        (folder / "terraform.tfstate").write_text("{}")
+        self.assertTrue(self.control.handle({"action": "status"})["managed"])
+        deploy.return_value.account = "999999999999"
+        with self.assertRaisesRegex(ValueError, "account changed"):
+            self.control.handle(self.plan)
+        deploy.return_value.plan.assert_not_called()
+        deploy.return_value.account = "123456789012"
+        self.control.handle(self.plan)
+        deploy.return_value.plan.assert_called_once()
 
     def test_no_implicit_grants_and_explicit_revocation(self):
         self.assertEqual(self.control.handle({"action": "status"})["source"], "Unconfigured")
@@ -58,11 +124,14 @@ class Controls(unittest.TestCase):
         self.assertEqual(read_profile()["execution"], "local")
 
     def test_provisioning_alone_cannot_select_or_trust_an_image(self):
-        with patch("coding_agent.sandbox_setup.Deployment") as deploy:
+        with patch("coding_agent.sandbox_setup.Deployment") as deploy, \
+                patch("coding_agent.sandbox_setup.discover_deployment",
+                      return_value={"account": "123456789012", "data": None}):
+            self.control.handle(self.search)
+            deploy.return_value.account = "123456789012"
             deploy.return_value.plan.return_value = {"text": "show", "token": "reviewed"}
             deploy.return_value.apply.return_value = self.data
-            result = self.control.handle({"action": "plan", "region": "us-west-2", "profile": "",
-                                          "toolchain": "cipher-base", "namespaces": False, "role": ""})
+            result = self.control.handle(self.plan)
             self.assertEqual(result["token"], "reviewed")
             deploy.return_value.apply.assert_not_called()
             self.control.handle({"action": "cancel"})
