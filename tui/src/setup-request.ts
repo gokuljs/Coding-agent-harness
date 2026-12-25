@@ -40,6 +40,7 @@ export function setupRequest(projectRoot: string, workspace: string): SetupReque
     const child = Bun.spawn({
       cmd: [python, "-I", "-m", "coding_agent.setup"],
       cwd: projectRoot,
+      env: { ...process.env },
       stdin: new Blob([JSON.stringify({ ...input, workspace })]),
       stdout: "pipe",
       stderr: "ignore",
