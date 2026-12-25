@@ -2,11 +2,13 @@
 
 ## Configure AWS in the terminal
 
-Open `/sandbox` from chat or choose AWS during first launch.
+Open `/sandbox` from chat or choose AWS during first launch. Cipher checks shell settings, saved image versions and local Terraform outputs first. If none supply an image, it checks the selected AWS account and region for `cipher-microvm` and the named toolchain images. Choose **Change AWS profile or region** to look elsewhere.
 
-- **Review AWS deployment** shows the available images and pinned versions. Check the account, region, profile and toolchain. Review any values suggested from local Terraform state before trusting them.
-- **Enter an AWS image** accepts an existing image ARN and numeric version. Shell pins take precedence over private settings. Remove conflicting shell pins before switching images.
-- **Provision with Terraform** packages the runner and shows a plan for the selected account and region. Review the resources, potential charges and optional guest privileges. Applying requires a separate confirmation. A changed plan or account requires a new review. Keep the private Terraform state directory shown on screen for later updates or cleanup.
+- **Trust and use existing sandbox** saves the displayed image ARN and active version. Check the account and region before confirming. With multiple images, choose **Review existing images** to inspect the available toolchains. **Review AWS deployment** reopens a previously configured deployment.
+- **Create new sandbox** appears after a successful lookup finds no matching images. Cipher checks again before planning. Review the Terraform plan, charges and guest privileges. Press **a**, then **Enter** to apply. **Esc** cancels review. Keep the private Terraform state directory shown on screen for future updates or cleanup.
+- **Retry AWS lookup** appears if Cipher cannot verify the account or list images. Check your sign-in, region and permission to list Lambda MicroVM images. If your operator role only allows running guests, or your image has a custom name, use **Enter an image manually** with its ARN and numeric version.
+
+Shell image settings take precedence over private settings. The checkout's `.env` cannot select a trusted AWS image. After `/reset`, an existing AWS image remains deployed and can be found again in its original account and region.
 
 Selecting an image leaves project uploads off until you grant permission. Cipher checks the grant again before sending files. Linked sessions share that project permission for the approved destination. Each session uses its own guest. Unattended runs require an existing grant.
 
