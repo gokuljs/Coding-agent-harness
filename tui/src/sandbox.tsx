@@ -118,20 +118,21 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
   let title = "Sandbox"
   let description = ""
   if (page === "menu" && state) {
-    description = `${state.project}\n${state.source} · ${state.preferred} · Uploads ${state.allowed ? "on" : "off"}\n`
-      + (state.destination ? state.destination + "\n" : "")
+    const unavailable = state.source === "Unavailable"
+    description = `${state.project}\n${unavailable ? "AWS settings unavailable" : state.source + " · " + state.preferred}\n`
+      + (state.destination ? `Uploads ${state.allowed ? "on" : "off"} for ${state.destination}\n` : "")
       + (busy ? "Finish the current turn before switching modes. " : "AWS tools run in a filtered copy of this project. ")
-      + "Revocation stops new uploads. Files already sent cannot be recalled."
+      + "Revocation stops new uploads to all images. Files already sent cannot be recalled."
     if (!busy) {
       add("Use Local", () => void send({ action: "local" }))
       if (Object.keys(state.pins).length) add("Review AWS deployment", () => edit("choose"))
-      if (!shell) {
+      if (!shell && !unavailable) {
         add("Enter an AWS image", () => edit("manual"))
         add("Provision with Terraform", () => edit("provision"))
       }
     }
     if (!busy && state.destination && !state.allowed) add("Allow project uploads…", () => go("allow"))
-    if (busy || state.allowed) add("Revoke project uploads", () => void send({ action: "revoke" }))
+    add("Revoke project uploads", () => void send({ action: "revoke" }))
   } else if (page === "allow" && state) {
     title = "Allow project uploads?"
     description = `${state.project}\n${state.destination}\nAWS receives filtered files, including non-ignored new files, on first workspace use. This permission covers linked sessions and future uploads. Charges may apply.`

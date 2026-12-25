@@ -20,6 +20,7 @@ async function display(initial: SandboxState, busy = false, width = 80) {
           sent.push(input)
           switch (input.action) {
             case "status": return ready.promise
+            case "local": return { mode: "local" }
             case "revoke": return { ...initial, allowed: false }
             case "plan": return { text: "Account 123456789012\nS3 bucket\n" + "resource\n".repeat(40), token: "plan" }
             case "apply": return { data }
@@ -57,6 +58,32 @@ test("busy sessions can revoke without changing modes or recalling earlier uploa
     expect(app.sent.map(item => item.action)).toEqual(["status", "revoke"])
     await app.escape()
     expect(app.done).toEqual(["close"])
+  } finally { await app.close() }
+})
+
+test("invalid AWS settings keep Local and revocation available", async () => {
+  const app = await display({ ...state, source: "Unavailable", destination: "", allowed: false,
+    pins: {}, notice: "Check your AWS settings." })
+  try {
+    const frame = await app.wait("Check your AWS settings.")
+    expect(frame).toContain("› Use Local")
+    expect(frame).toContain("Revoke project uploads")
+    expect(frame).not.toContain("Provision with Terraform")
+    expect(frame).not.toContain("Allow project uploads")
+    await app.enter()
+    expect(app.done).toEqual(["local"])
+  } finally { await app.close() }
+})
+
+test("changing AWS images keeps project-wide revocation available", async () => {
+  const app = await display({ ...state, source: "Shell", allowed: false })
+  try {
+    await app.wait("› Use Local")
+    for (let i = 0; i < 3; i++) app.down()
+    await app.wait("› Revoke project uploads")
+    await app.enter()
+    await app.wait("Uploads off")
+    expect(app.sent.map(item => item.action)).toEqual(["status", "revoke"])
   } finally { await app.close() }
 })
 

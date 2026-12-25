@@ -26,15 +26,23 @@ class Sandbox:
         return tools.upload_access()
 
     def _status(self):
-        info = describe(self.workspace)
+        try:
+            info = describe(self.workspace)
+        except (KeyError, TypeError, ValueError, AttributeError, RecursionError, OSError):
+            # Neither switching to Local nor revoking a previous grant needs a working image.
+            return {"source": "Unavailable", "project": str(self.project), "destination": "",
+                    "allowed": False, "profile": "", "region": "", "pins": {}, "override": "",
+                    "preferred": "cipher-base",
+                    "notice": "Check CIPHER_MICROVM_* in your shell and your saved AWS settings, then refresh."}
         info.update(project=str(self.project), allowed=False, destination="")
         if info["source"] in {"Shell", "Saved"}:
             try:
                 access = self._access()
+                info.update(destination=access.destination, allowed=access.allowed)
             except ValueError as error:
                 info["notice"] = str(error)
-            else:
-                info.update(destination=access.destination, allowed=access.allowed)
+            except OSError:
+                info["notice"] = "Cannot read upload permissions. Check private settings and project access."
         return info
 
     def handle(self, request):

@@ -42,6 +42,21 @@ class Controls(unittest.TestCase):
             self.control.handle({"action": "allow", "destination": old["destination"]})
         self.assertFalse(self.control.handle({"action": "status"})["allowed"])
 
+    def test_invalid_shell_pins_do_not_block_local_or_revoking_a_saved_grant(self):
+        self.control.handle({"action": "save", "data": self.data})
+        saved = self.control.handle({"action": "status"})
+        self.control.handle({"action": "allow", "destination": saved["destination"]})
+        with patch.dict(os.environ, {"CIPHER_MICROVM_PROFILES": "invalid-secret"}):
+            state = self.control.handle({"action": "status"})
+            self.assertEqual(state["source"], "Unavailable")
+            self.assertNotIn("invalid-secret", json.dumps(state))
+            self.assertFalse(state["destination"])
+            self.assertTrue(state["notice"])
+            self.assertFalse(self.control.handle({"action": "revoke"})["allowed"])
+            self.assertEqual(self.control.handle({"action": "local"}), {"mode": "local"})
+        self.assertFalse(self.control.handle({"action": "status"})["allowed"])
+        self.assertEqual(read_profile()["execution"], "local")
+
     def test_provisioning_alone_cannot_select_or_trust_an_image(self):
         with patch("coding_agent.sandbox_setup.Deployment") as deploy:
             deploy.return_value.plan.return_value = {"text": "show", "token": "reviewed"}
