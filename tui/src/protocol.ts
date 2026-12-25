@@ -1,6 +1,7 @@
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
+  | { type: "changes" }
   | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt"; text: string }
@@ -97,6 +98,7 @@ export type SessionUsage = {
 const publications = ["review", "unchanged", "denied", "failed", "cancelled", "applied"] as const
 
 export type WorkerEvent =
+  | { type: "changes"; files: { path: string; text: string; owned: boolean }[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
   | { type: "session_opened"; id: string; workspace: string; model: string }
   | Agent
@@ -168,6 +170,13 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "changes":
+      if (!Array.isArray(data.files) || data.files.length > 100 || typeof data.truncated !== "boolean") break
+      return { type: data.type, truncated: data.truncated, error: data.error === true, files: data.files.map(file => {
+        if (!file || typeof file.path !== "string" || typeof file.text !== "string" || typeof file.owned !== "boolean")
+          throw new Error("Invalid file preview.")
+        return { path: file.path, text: file.text, owned: file.owned }
+      }) }
     case "publication": {
       const state = publications.find((s) => s === data.state)
       if (state && count(data.turn) && count(data.files) && typeof data.verified === "boolean") {

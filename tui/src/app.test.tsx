@@ -1481,3 +1481,39 @@ test("two live chats keep separate drafts and approvals through resize and disco
     await terminal.renderer.closed
   }
 })
+
+test("an open diff yields to the focused list on narrow screens and restores on resize", async () => {
+  const { terminal, emit, sent } = await renderApp(120, 40)
+  const keys = terminal.mockInput
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes("Ready"))
+    await keys.typeText("still here")
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressKey("\x07"))
+    await terminal.waitForFrame(f => f.includes("▸ Changes") && f.includes("Sessions"))
+    expect(sent).toEqual([{ type: "changes" }])
+    act(() => emit({ type: "changes", truncated: true, files: [
+      { path: "src/app.tsx", text: "-before\n+after", owned: true },
+      { path: "long/".repeat(12) + "image.png", text: "Binary file", owned: false },
+    ] }))
+    const wide = await terminal.waitForFrame(f => f.includes("+after"))
+    expect(wide).toContain("Verified session edit")
+    act(() => keys.pressArrow("down"))
+    act(() => terminal.resize(80, 24))
+    const narrow = await terminal.waitForFrame(f => f.includes("Binary file"))
+    expect(narrow).not.toContain("+ New session")
+    expect(narrow).toContain("still here")
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("▸ Sessions") && !f.includes("Binary file"))
+    act(() => terminal.resize(120, 40))
+    await terminal.waitForFrame(f => f.includes("▸ Sessions") && f.includes("Changes"))
+    await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
+    await terminal.waitForFrame(f => f.includes("▸ Message"))
+    act(() => keys.pressEnter())
+    expect(sent.at(-1)).toEqual({ type: "prompt", text: "still here" })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

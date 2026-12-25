@@ -25,6 +25,7 @@ export interface Chat {
   approval?: string
   mode?: ExecutionMode
   review?: boolean
+  changes?: Extract<WorkerEvent, { type: "changes" }>
   start: StartWorker
   worker?: WorkerConnection
 }
@@ -34,6 +35,7 @@ export type History = (workspace: string) => Promise<SavedChat[]>
 
 export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | undefined {
   switch (event.type) {
+    case "changes": return { changes: event }
     case "session_opened": return { id: event.id, folder: event.workspace }
     case "message":
       if (event.role === "user" && !chat.label) return { label: event.text.replace(/\s+/g, " ").trim().slice(0, 70) }

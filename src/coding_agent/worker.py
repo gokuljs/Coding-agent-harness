@@ -228,6 +228,16 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             except (OSError, ValueError, TypeError):
                 _emit({"type": "warning", "message": "Could not save this session for resume."})
 
+    preview = None
+
+    async def preview_changes():
+        from .session_diff import changes
+        try:
+            data = await asyncio.to_thread(changes, saved.data.model_copy(deep=True))
+        except (ValueError, OSError, RuntimeError):
+            data = {"files": [], "truncated": False, "error": True}
+        _emit({"type": "changes", **data})
+
     def publication(turn, state, changes, verified):
         if changes:
             saved.record_publication(changes, verified)
@@ -300,6 +310,10 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if not isinstance(request, dict):
                 _error("Expected one UTF-8 JSON object per line.")
                 continue
+            if saved and request.get("type") == "changes":
+                if preview is None or preview.done():
+                    preview = asyncio.create_task(preview_changes())
+                continue
             if saved and request.get("type") in ("prompt", "command", "apply_patch"):
                 try:
                     saved.set_busy(True)
@@ -310,6 +324,10 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if saved and session._task is None and not session._command:
                 saved.set_busy(False)
     finally:
+        if preview is not None:
+            preview.cancel()
+            with suppress(asyncio.CancelledError):
+                await preview
         if transport is not None:
             transport.close()
         try:

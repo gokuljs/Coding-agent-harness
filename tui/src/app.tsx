@@ -8,6 +8,7 @@ import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
 import { colors, visibleText } from "./display"
 import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageStarted, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
+import { Changes } from "./changes"
 import { SessionList, chatName, updateChat, type Chat, type History, type SavedChat, type WorkerFactory } from "./sessions"
 import { resolveWorkspace } from "./workspace"
 
@@ -50,16 +51,22 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [sessions, showSessions] = useState(false)
-  const [panel, focus] = useState<"sessions" | "chat">("chat")
+  const [diff, showDiff] = useState(false)
+  const [panel, focus] = useState<"sessions" | "changes" | "chat">("chat")
+  const [lastSide, last] = useState<"sessions" | "changes">("sessions")
   const [cursor, setCursor] = useState(0)
   const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
   const [chats, setChats] = useState<Chat[]>(() => [open(workspace, resume)])
   const [selected, setSelected] = useState(chats[0].key)
   const active = chats.find(c => c.key === selected) ?? chats[0]
   const background = chats.filter(c => c !== active && c.approval).length
-  const left = sessions ? Math.min(26, Math.max(20, width - 44), width) : 0
-  const hideChat = left > 0 && width - left < 32 && panel === "sessions"
-  const listWidth = hideChat ? width : width - left < 32 ? 0 : left
+  const two = width >= 110
+  const side = panel === "chat" ? lastSide : panel
+  const left = sessions && (!diff || two || side === "sessions")
+  const right = diff && (!sessions || two || side === "changes")
+  const full = width < 68 && panel !== "chat"
+  const listWidth = left ? (full ? width : width < 68 ? 0 : Math.min(26, width - 44)) : 0
+  const changesWidth = right ? (full ? width : width < 68 ? 0 : Math.min(40, width - 44)) : 0
   const latestExit = useRef<(ready?: number) => void>(() => {})
   latestExit.current = exit
 
@@ -105,10 +112,18 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
   }
 
   function toggleSessions() {
+    last("sessions")
     const closing = sessions && panel === "sessions"
     showSessions(!closing)
     focus(closing ? "chat" : "sessions")
     setCursor(0)
+  }
+
+  function toggleDiff() {
+    last("changes")
+    const closing = diff && panel === "changes"
+    showDiff(!closing)
+    focus(closing ? "chat" : "changes")
   }
 
   function exit(ready?: number) {
@@ -144,10 +159,16 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
     if (key.ctrl && key.name === "b") {
       key.preventDefault()
       toggleSessions()
+    } else if (key.ctrl && key.name === "g") {
+      key.preventDefault()
+      toggleDiff()
     } else if (panel !== "chat") {
       if (key.name === "escape" || key.name === "f3" || key.name === "tab") {
         key.preventDefault()
-        focus("chat")
+        if (key.name === "tab" && listWidth && changesWidth &&
+            (panel === "sessions" ? key.shift : !key.shift)) {
+          focus(panel === "sessions" ? "changes" : "sessions")
+        } else focus("chat")
       } else if (key.ctrl && key.name === "c") {
         key.preventDefault()
         exit()
@@ -162,10 +183,10 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
       {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm}
         width={listWidth} height={height} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
       {chats.map(c => (
-        <box key={c.key} visible={!hideChat && c === active} flexGrow={1} minWidth={0} height="100%">
+        <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%">
           <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath}
-            enabled={c === active && panel === "chat" && !confirm} width={Math.max(1, width - listWidth)}
-            onSessions={toggleSessions} hasList={!!listWidth} onExit={ready => latestExit.current(ready ? c.key : undefined)}
+            enabled={c === active && panel === "chat" && !confirm} width={Math.max(1, width - listWidth - changesWidth)}
+            onSessions={toggleSessions} onChanges={toggleDiff} hasList={!!listWidth} hasChanges={!!changesWidth} onExit={ready => latestExit.current(ready ? c.key : undefined)}
             onSwitch={folder => {
               const next = open(folder)
               setChats(prev => prev.map(item => item.key === c.key ? next : item))
@@ -173,6 +194,8 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
             }} />
         </box>
       ))}
+      {changesWidth > 0 && <Changes key={active.key} chat={active} width={changesWidth} height={height}
+        focused={panel === "changes" && !confirm} />}
     </box>
   </box>
 }
@@ -183,13 +206,15 @@ interface SessionProps {
   enabled: boolean
   width: number
   hasList: boolean
+  hasChanges: boolean
+  onChanges: () => void
   startWorker: StartWorker
   onSwitch: (workspace: string) => void
   onSessions: () => void
   onExit: (ready?: boolean) => void
 }
 
-function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, onSessions }: SessionProps) {
+function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, hasChanges, onSessions, onChanges }: SessionProps) {
   const renderer = useRenderer()
   const { height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
@@ -499,9 +524,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         setFocus("agents")
         return
       }
-      if (draft.trim() === "/sessions") {
+      if (draft.trim() === "/sessions" || draft.trim() === "/changes") {
         input.setText("")
-        onSessions()
+        if (draft.trim() === "/sessions") onSessions()
+        else onChanges()
         return
       }
       if (draft.trim() === "/usage") {
@@ -569,7 +595,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   }
 
   useKeyboard((key) => {
-    if (!enabled || (key.ctrl && key.name === "b")) return
+    if (!enabled || (key.ctrl && (key.name === "b" || key.name === "g"))) return
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()
@@ -606,8 +632,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     if (key.name === "tab") {
       key.preventDefault()
       const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
-      if (hasList && (next < 0 || next === surfaces.length)) {
-        onSessions()
+      if ((hasList || hasChanges) && (next < 0 || next === surfaces.length)) {
+        if (hasChanges && (!hasList || next > 0)) onChanges()
+        else onSessions()
         return
       }
       const target = surfaces[(next + surfaces.length) % surfaces.length]
@@ -707,8 +734,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     if (approval) return hints("Tab review", "Enter send", "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
     if (status === "model" || status === "tool") return hints("Enter send", nextPane, "/cancel", "/steer", "Shift+Enter newline")
     return executionMode === "microvm" || (executionMode === "local" && status === "idle")
-      ? hints("Enter send", nextPane, "Ctrl+B Sessions", "/apply review patch", "/steer", "Ctrl+C exit")
-      : hints("Enter send", nextPane, "Ctrl+B Sessions", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
+      ? hints("Enter send", nextPane, "Ctrl+B Sessions", "/apply review patch", "Ctrl+G Changes", "/steer", "Ctrl+C exit")
+      : hints("Enter send", nextPane, "Ctrl+B Sessions", "Ctrl+G Changes", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
