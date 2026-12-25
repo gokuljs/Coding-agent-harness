@@ -182,3 +182,20 @@ class Uploads(unittest.IsolatedAsyncioTestCase):
         self.project.mkdir()
         with self.assertRaises(RemoteError):
             await self.guest().ensure_started()
+
+    async def test_revocation_during_token_refresh_blocks_private_merge_writes(self):
+        guest = self.guest()
+        guest.request_upload = AsyncMock(return_value="approved")
+        await guest.ensure_started()
+        other = self.guest()
+
+        async def refresh():
+            other.upload_access().set_allowed(False)
+            return "new-token"
+
+        guest._endpoint_token = refresh
+        with self.assertRaisesRegex(PermissionError, "/sandbox"):
+            await guest._send("/workspaces/combined/prepare", {
+                "name": "write", "arguments": {"path": "code.py", "content": "private parent change"},
+            })
+        self.assertNotIn("private parent change", str(self.calls))

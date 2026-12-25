@@ -277,8 +277,11 @@ class MicroVMTools:
                 raise RemoteError("This guest workspace is closed.")
             return await self._parent._send(f"/workspaces/{self._workspace_id}{path}", data)
         token = await self._endpoint_token()
-        if path == "/initialize":
-            # A second worker can revoke access while AWS is starting the guest.
+        # Merge checks can copy local source into a guest fork. Permission
+        # may have changed while waiting for a fresh endpoint token.
+        fork_write = (path.startswith("/workspaces/") and path.endswith("/prepare")
+                      and data and data.get("name") in ("write", "edit"))
+        if path == "/initialize" or fork_write:
             if self._access is None or self._closed:
                 raise RemoteError("Sandbox upload cancelled.")
             self._access.check()
