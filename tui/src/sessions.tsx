@@ -25,6 +25,8 @@ export interface Chat {
   approval?: string
   mode?: ExecutionMode
   review?: boolean
+  merge?: Extract<WorkerEvent, { type: "merge_state" }>["state"]
+  merged?: number
   changes?: Extract<WorkerEvent, { type: "changes" }>
   start: StartWorker
   worker?: WorkerConnection
@@ -36,6 +38,7 @@ export type History = (workspace: string) => Promise<SavedChat[]>
 export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | undefined {
   switch (event.type) {
     case "changes": return { changes: event }
+    case "merge_state": return { merge: event.state }
     case "session_opened": return { id: event.id, folder: event.workspace, project: event.original_workspace || chat.project }
     case "message":
       if (event.role === "user" && !chat.label) return { label: event.text.replace(/\s+/g, " ").trim().slice(0, 70) }
@@ -53,6 +56,14 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
 }
 
 const statusText = { idle: "Ready", starting: "Starting", approval: "Review", model: "Busy", tool: "Busy", disconnected: "Offline" }
+const mergeText = { waiting: "Waiting", checking: "Checking", blocked: "Blocked", denied: "Declined", integrated: "Merged" }
+
+function chatStatus(c: Chat) {
+  if (c.approval) return "Review"
+  if (c.status !== "idle") return statusText[c.status]
+  if (c.review) return "Patch"
+  return c.merge ? mergeText[c.merge] : "Ready"
+}
 export function chatName(chat: Chat) {
   return chat.label || (chat.id ? chat.id.slice(0, 8) : "New chat")
 }
@@ -77,7 +88,7 @@ export function SessionList({ chats, active, focused, width, height, history, se
   const rows = [
     { title: "+ New session", state: "", item: undefined },
     ...chats.map(c => ({
-      title: chatName(c), state: c.approval ? "Review" : c.review ? "Patch" : statusText[c.status], item: c,
+      title: chatName(c), state: chatStatus(c), item: c,
     })),
     ...saved.filter(s => !chats.some(c => c.id === s.id && c.status !== "disconnected"))
       .map(s => ({ title: s.id.slice(0, 8) + " " + s.model, state: "Saved", item: s })),

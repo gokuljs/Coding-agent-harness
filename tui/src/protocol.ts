@@ -1,6 +1,7 @@
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
+  | { type: "merge" }
   | { type: "switch_model"; provider: string; model: string; endpoint: string; region: string; choice: "continue" | "fresh" }
   | { type: "tracing_changed"; enabled: boolean }
   | { type: "changes" }
@@ -98,8 +99,10 @@ export type SessionUsage = {
 }
 
 const publications = ["review", "unchanged", "denied", "failed", "cancelled", "applied"] as const
+const mergeStates = ["waiting", "checking", "blocked", "denied", "integrated"] as const
 
 export type WorkerEvent =
+  | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
   | { type: "changes"; files: { path: string; text: string; owned: boolean }[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
   | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string }
@@ -172,6 +175,11 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "merge_state": {
+      const state = mergeStates.find(s => s === data.state)
+      if (state) return { type: data.type, state, message: string("message") }
+      break
+    }
     case "changes":
       if (!Array.isArray(data.files) || data.files.length > 100 || typeof data.truncated !== "boolean") break
       return { type: data.type, truncated: data.truncated, error: data.error === true, files: data.files.map(file => {
@@ -320,6 +328,8 @@ function boundText(text: string, limit: number, suffix: string): string {
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
+  if (draft === "/merge") return { type: "merge" }
+  if (/^\/merge\s/u.test(draft)) throw new Error("Use /merge without arguments.")
   if (draft === "/verify cancel") return { type: "cancel_verification" }
   if (draft === "/cancel") return { type: "cancel_prompt" }
   if (draft === "/apply") return { type: "apply_patch" }

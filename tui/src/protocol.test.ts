@@ -224,3 +224,11 @@ test("a resumed worktree keeps its original project for future siblings", () => 
   expect(parseWorkerEvent(JSON.stringify(opened))).toEqual(opened)
   expect(() => parseWorkerEvent(JSON.stringify({ ...opened, original_workspace: 4 }))).toThrow()
 })
+
+test("merge retries and worker status stay separate from chat", () => {
+  expect(parseSubmission("/merge")).toEqual({ type: "merge" })
+  expect(() => parseSubmission("/merge anything")).toThrow()
+  const state = { type: "merge_state", state: "waiting", message: "Parent is busy." } as const
+  expect(parseWorkerEvent(JSON.stringify(state))).toEqual(state)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...state, state: "unknown" }))).toThrow()
+})

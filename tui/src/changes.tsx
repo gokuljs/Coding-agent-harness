@@ -21,7 +21,7 @@ export function Changes({ chat, width, height, focused }: {
     void chat.worker?.send({ type: "changes" }).catch(() => setFailed(true))
   }
 
-  useEffect(refresh, [chat.worker, chat.status])
+  useEffect(refresh, [chat.worker, chat.status, chat.merged])
   useKeyboard(key => {
     if (!focused) return
     if (key.name === "up" || key.name === "down") {

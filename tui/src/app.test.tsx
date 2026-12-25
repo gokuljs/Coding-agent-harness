@@ -1535,3 +1535,33 @@ test("finishing memory review still warns before losing an unapplied patch", asy
     await terminal.renderer.closed
   }
 })
+
+test("a verified conflict still defaults to deny and needs a separate merge approval", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "merge_state", state: "denied", message: "Declined. Use /merge to retry." })
+    })
+    await terminal.waitForFrame(frame => frame.includes("Declined. Use /merge"))
+    await terminal.mockInput.typeText("/merge")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "merge" }])
+    act(() => {
+      emit({ type: "merge_state", state: "checking", message: "Checking the combined result." })
+      emit({ type: "approval_required", approval_id: "merge", name: "merge_conflict",
+        details: "main · Verified\n-parent\n+both", allow_all: true })
+    })
+    const frame = await terminal.waitForFrame(text => text.includes("Merge locally"))
+    expect(frame).toContain("Review resolved conflict")
+    expect(frame).not.toContain("Approve all")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame(text => text.includes("▸ Deny"))
+    act(() => terminal.mockInput.pressArrow("right"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent.at(-1)).toEqual({ type: "approval", approval_id: "merge", approved: true })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

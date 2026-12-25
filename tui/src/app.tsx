@@ -99,6 +99,13 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
       start(receive, disconnect) {
         const connection = launch(event => {
           update(key, c => updateChat(c, event))
+          if (event.type === "merge_state" && event.state === "integrated") {
+            setChats(rows => {
+              const child = rows.find(row => row.key === key)
+              return rows.map(row => row !== child && row.folder === child?.project
+                ? { ...row, changes: undefined, merged: (row.merged ?? 0) + 1 } : row)
+            })
+          }
           receive(event)
         }, reason => {
           update(key, () => ({ status: "disconnected", approval: undefined, worker: undefined }))
@@ -231,7 +238,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
           width={listWidth} height={height} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%">
-            <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath}
+            <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
               enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
                 if (!preferences || !request) throw new Error("Restart Cipher to open preferences.")
@@ -255,6 +262,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
 }
 
 interface SessionProps {
+  merged?: number
   preferences?: SetupState
   onConfig: (mode: Preferences) => void
   workspace: string
@@ -271,7 +279,7 @@ interface SessionProps {
 }
 
 function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, hasChanges,
-  onSessions, onChanges, onConfig, preferences }: SessionProps) {
+  onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
   const { height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
@@ -313,7 +321,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   const [reviewFeedback, setReviewFeedback] = useState<string | null>(null)
   const [focus, setFocus] = useState<Focus>("composer")
 
-  const allowAll = approval?.allow_all && executionMode !== "microvm" && !memory && approval.name !== "apply_patch"
+  const allowAll = approval?.allow_all && executionMode !== "microvm" && !memory &&
+    approval.name !== "apply_patch" && approval.name !== "merge_conflict"
   const canTrust = approval?.name === "verification"
   const confirmingTrust = canTrust && (approvalChoice === "back" || approvalChoice === "confirmTrust")
   const choices: ReviewChoice[] = confirmingTrust
@@ -322,6 +331,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   const labels: Record<ReviewChoice, string> = {
     deny: memory?.no ?? "Deny",
     once: memory?.yes ?? (approval?.name === "upload_project" ? "Allow project"
+      : approval?.name === "merge_conflict" ? "Merge locally"
       : approval?.name === "apply_patch" ? "Apply locally" : "Approve once"),
     all: "Approve all",
     back: "Back",
@@ -345,6 +355,12 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   function addEntry(label: string, text: string, color = colors.muted) {
     setEntries((current) => [...current, { type: "message", label, text, color }])
   }
+
+  useEffect(() => {
+    if (!merged) return
+    setVerification(null)
+    addEntry("Local merge", "Another session updated this checkout. Use /verify to check the new revision.")
+  }, [merged])
 
   function showContext(snapshot: ContextUsage) {
     setEntries((current) => [...current, {
@@ -376,6 +392,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
       const now = performance.now()
       history.observe(event, now)
       switch (event.type) {
+        case "merge_state":
+          addEntry("Local merge", event.message, event.state === "integrated" ? colors.success : colors.attention)
+          if (event.state !== "checking") setVerification(null)
+          break
         case "workspace_switch_blocked":
           switchFailed(event.message)
           break
@@ -916,7 +936,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
           <text fg={colors.attention} truncate>
-            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? patchTitle : `Review ${visibleText(approval.name)}`)}
+            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? patchTitle :
+              approval.name === "merge_conflict" ? "Review resolved conflict" : `Review ${visibleText(approval.name)}`)}
           </text>
           <scrollbox
             key={approval.approval_id}
