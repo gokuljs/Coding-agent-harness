@@ -53,7 +53,7 @@ test("real unified diff headers become numbered, full-width highlighted rows", a
     expect(frame).toContain("1 + after")
     expect(frame).toContain("2   same")
     expect(frame).toContain("40 + new")
-    for (const [line, color] of [["- before", "36,18,15"], ["+ after", "18,32,24"]]) {
+    for (const [line, color] of [["- before", "30,14,12"], ["+ after", "10,25,17"]]) {
       const index = frame.split("\n").findIndex(row => row.includes(line))
       const spans = terminal.captureSpans().lines[index].spans
       const tinted = spans.filter(span => span.bg.toInts().slice(0, 3).join(",") === color)
@@ -113,6 +113,7 @@ test("a clean branch has no artificial sample changes", async () => {
   try {
     expect(panel.captureCharFrame()).toContain("feature/changes · 0 files")
     expect(panel.captureCharFrame()).toContain("No local changes")
+    expect(panel.captureSpans().lines[0].spans[0].bg.toInts()).toEqual([8, 8, 8, 255])
   } finally { await panel.close() }
 })
 

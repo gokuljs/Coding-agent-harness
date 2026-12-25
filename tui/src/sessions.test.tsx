@@ -49,7 +49,7 @@ test("the flat sidebar shows a count, open conversations and dated history witho
     expect(frame).toContain("anthropic · sonnet")
     expect(frame).not.toContain("11111111")
     expect(frame).not.toContain("Enter open")
-    expect(ui.terminal.captureSpans().lines[0].spans[0].bg.toInts()).toEqual([13, 13, 13, 255])
+    expect(ui.terminal.captureSpans().lines[0].spans[0].bg.toInts()).toEqual([8, 8, 8, 255])
     act(() => ui.terminal.mockInput.pressEnter())
     expect(ui.opened).toHaveLength(0)
     await act(async () => ui.terminal.mockMouse.click(5, 5))

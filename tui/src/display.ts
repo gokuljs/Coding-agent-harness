@@ -1,6 +1,9 @@
 export const colors = {
   background: "#000000",
-  panel: "#000000",
+  panel: "#080808",
+  selected: "#141414",
+  focused: "#202020",
+  secondary: "#909090",
   edge: "#444444",
   text: "#ededed",
   muted: "#999999",

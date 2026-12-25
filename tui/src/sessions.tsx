@@ -1,7 +1,7 @@
 import { MouseButton, type MouseEvent } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
-import { visibleText } from "./display"
+import { colors, visibleText } from "./display"
 import type { ExecutionMode, WorkerEvent } from "./protocol"
 import type { WorkerStatus } from "./header"
 import type { StartWorker, WorkerConnection } from "./worker"
@@ -76,11 +76,6 @@ function chatStatus(c: Chat) {
 }
 export function chatName(chat: Chat) {
   return chat.label || (chat.id ? chat.id.slice(0, 8) : "New chat")
-}
-
-const rail = {
-  background: "#0d0d0d", selected: "#1b1b1b", accent: "#ffcf24",
-  title: "#ededed", text: "#cccccc", muted: "#878787",
 }
 
 function age(timestamp: number | undefined, now: number) {
@@ -183,13 +178,13 @@ export function SessionList({ chats, active, focused, width, height, history, se
 
   const newSelected = focused && current === 0
   return <box width={width} height="100%" flexShrink={0} paddingX={1} paddingTop={compact ? 0 : 1}
-    backgroundColor={rail.background} flexDirection="column">
+    backgroundColor={colors.panel} flexDirection="column">
     <box height={compact ? 1 : 2} flexDirection="row" justifyContent="space-between">
-      <text fg={rail.title}><span fg={rail.accent}>{focused ? "▸" : "■"}</span> <b>conversations</b></text>
-      <text fg={rail.muted}>{rows.length}</text>
+      <text fg={colors.text}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>conversations</b></text>
+      <text fg={colors.secondary}>{rows.length}</text>
     </box>
-    <text height={1} selectable={false} fg={rail.title} bg={newSelected ? rail.selected : rail.background} {...mouse(0)}>
-      <span fg={rail.accent}>{newSelected ? "▸" : "+"}</span> <b>new conversation</b>
+    <text height={1} selectable={false} fg={colors.text} bg={newSelected ? colors.focused : colors.panel} {...mouse(0)}>
+      <span fg={colors.accent}>{newSelected ? "▸" : "+"}</span> <b>new conversation</b>
     </text>
     {rows.slice(first, first + capacity).map((item, i) => {
       const index = first + i, mark = focused && index + 1 === current
@@ -204,23 +199,23 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const label = open ? chatName(item) : item.id.slice(0, 8)
       const indicator = mark ? "▸ " : item === active && rows.length > 1 ? "● " : ""
       return <box key={open ? item.key : item.id} flexDirection="column" flexShrink={0}>
-        {(i === 0 || index === chats.length) && <text fg={rail.muted} height={1}>{open ? "open now" : "recent"}</text>}
-        <box flexDirection="column" height={rowHeight} backgroundColor={mark ? rail.selected : rail.background}
+        {(i === 0 || index === chats.length) && <text fg={colors.secondary} height={1}>{open ? "open now" : "recent"}</text>}
+        <box flexDirection="column" height={rowHeight} backgroundColor={mark ? colors.focused : colors.panel}
           {...mouse(index + 1)}>
           <box flexDirection="row" height={1} gap={1}>
-            <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={mark ? rail.title : rail.text}>
-              <span fg={rail.accent}>{indicator}</span>{title(label, width - 3 - badge.length - indicator.length)}
+            <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={mark ? colors.text : "#cccccc"}>
+              <span fg={colors.accent}>{indicator}</span>{title(label, width - 3 - badge.length - indicator.length)}
             </text>
-            <text selectable={false} flexShrink={0} fg={state === "Review" || state === "Patch" ? rail.accent : rail.muted}>
+            <text selectable={false} flexShrink={0} fg={state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>
               {badge}
             </text>
           </box>
-          {!compact && <text selectable={false} fg={rail.muted} height={1} truncate wrapMode="none">{singleLine(meta)}</text>}
+          {!compact && <text selectable={false} fg={colors.secondary} height={1} truncate wrapMode="none">{singleLine(meta)}</text>}
         </box>
       </box>
     })}
-    {message && <text fg={rail.muted} truncate>{message}</text>}
+    {message && <text fg={colors.secondary} truncate>{message}</text>}
     <box flexGrow={1} />
-    {footer && <text fg={rail.muted} height={2}>↑↓ move  Enter open{"\n"}x close  Esc chat</text>}
+    {footer && <text fg={colors.secondary} height={2}>↑↓ move  Enter open{"\n"}x close  Esc chat</text>}
   </box>
 }

@@ -1030,7 +1030,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
       </box>
       {showSummary && <AgentSummary agents={otherAgents} focused={agentsFocused} />}
       {choosingExit && (
-        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
+        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.background}>
           <text fg={colors.attention}>You have {pending} unsaved memory suggestion{pending === 1 ? "" : "s"}.</text>
           {exitChoices.map((label, index) => (
             <text key={label} fg={index === exitChoice ? colors.accent : colors.text}>
@@ -1045,7 +1045,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           flexShrink={0}
           flexDirection="column"
           paddingX={1}
-          backgroundColor={colors.panel}
+          backgroundColor={colors.background}
           border={tightReview ? [] : ["top"]}
           borderColor={reviewFocused ? colors.accent : colors.attention}
         >
@@ -1086,7 +1086,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         </text>
       )}
       {confirmWorkspace && (
-        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.panel}>
+        <box flexShrink={0} flexDirection="column" paddingX={1} backgroundColor={colors.background}>
           <text fg={colors.accent}>Start a fresh session?</text>
           <text fg={colors.text} wrapMode="none" truncate>{visibleText(confirmWorkspace).replaceAll("\n", "\\n")}</text>
           <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
@@ -1104,12 +1104,12 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         border={flatInput || tightReview ? [] : ["top"]}
         title={composerFocused && !flatInput && !tightReview ? (totals ? ` ▸ Message · ${totals} ` : " ▸ Message ") : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
-        backgroundColor={flatInput ? "#0d0d0d" : colors.panel}
+        backgroundColor={flatInput ? colors.panel : colors.background}
         marginX={flatInput && width > 48 ? 2 : 0}
         paddingX={flatInput ? 1 : inset}
         paddingY={flatInput && tallInput ? 1 : 0}
       >
-        {flatInput && <text fg={composerFocused ? colors.accent : "#777777"} flexShrink={0}>■ </text>}
+        {flatInput && <text fg={composerFocused ? colors.accent : colors.secondary} flexShrink={0}>■ </text>}
         <textarea
           ref={composer}
           focused={composerFocused}
@@ -1120,7 +1120,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           maxHeight={3}
           cursorColor={colors.accent}
           textColor={colors.text}
-          placeholderColor={flatInput ? "#888888" : colors.muted}
+          placeholderColor={colors.muted}
           placeholder={placeholder()}
           onContentChange={syncMention}
           onCursorChange={syncMention}

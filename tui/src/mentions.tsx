@@ -1,6 +1,7 @@
 import { lstat, opendir, realpath } from "node:fs/promises"
 import { join } from "node:path"
 import { useEffect, useMemo, useState } from "react"
+import { colors } from "./display"
 
 type Input = { workspace: string; draft: string; cursor: number; enabled: boolean; height: number }
 
@@ -107,9 +108,9 @@ export function Mentions({ menu }: { menu: ReturnType<typeof useMentions> }) {
     {menu.rows.map((name, index) => {
       const current = index === menu.selected
       return <box key={name} height={1} paddingX={1} flexDirection="row"
-        backgroundColor={current ? "#0d0d0d" : "#000000"}>
+        backgroundColor={current ? colors.selected : colors.background}>
         <text fg="#7394ff" flexShrink={0}>{current ? "› " : "  "}</text>
-        <text fg={current ? "#f0f0f0" : "#8f8f8f"} truncate wrapMode="none">{name}</text>
+        <text fg={current ? colors.text : colors.secondary} truncate wrapMode="none">{name}</text>
       </box>
     })}
   </box>

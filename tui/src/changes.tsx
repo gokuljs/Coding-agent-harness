@@ -1,14 +1,13 @@
 import { MouseButton } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { visibleText } from "./display"
+import { colors, visibleText } from "./display"
 import type { Chat } from "./sessions"
 import type { ChangedFile } from "./protocol"
 
 const ink = {
-  panel: "#0d0d0d", selected: "#191919", title: "#eeeeee", body: "#939393", muted: "#777777",
-  blue: "#4266ff", yellow: "#ffcf24", green: "#32cf8a", red: "#ff553e", hunk: "#7694fa",
-  added: "#a4d5bd", removed: "#f4a89d", addBg: "#122018", removeBg: "#24120f",
+  body: "#bcbcbc", blue: "#6685ff", green: "#32cf8a", red: "#ff553e", hunk: "#7694fa",
+  added: "#a4d5bd", removed: "#f4a89d", addBg: "#0a1911", removeBg: "#1e0e0c",
 }
 
 function diffLines(text: string) {
@@ -59,14 +58,14 @@ function Diff({ file, focused, width, height }: { file: ChangedFile; focused: bo
     {rows.slice(first, first + height).map(({ number, sign, text, hunk }, i) => {
       const plus = sign === "+"
       const minus = sign === "-"
-      const background = plus ? ink.addBg : minus ? ink.removeBg : ink.panel
+      const background = plus ? ink.addBg : minus ? ink.removeBg : colors.panel
       const foreground = plus ? ink.added : minus ? ink.removed : hunk ? ink.hunk : ink.body
       return <box key={i} height={1} flexDirection="row" flexShrink={0} backgroundColor={background}>
         <text height={1} flexGrow={1} minWidth={0} wrapMode="none" truncate fg={foreground}>
-          <span fg={ink.muted}>{number.padStart(width >= 60 ? 5 : 3)} </span>
+          <span fg={colors.secondary}>{number.padStart(width >= 60 ? 5 : 3)} </span>
           <span fg={plus ? ink.green : minus ? ink.red : ink.body}>{sign} </span>{text}
         </text>
-        {last > 0 && <text flexShrink={0} fg={ink.muted}>{i === thumb ? "▕" : " "}</text>}
+        {last > 0 && <text flexShrink={0} fg={colors.secondary}>{i === thumb ? "▕" : " "}</text>}
       </box>
     })}
   </box>
@@ -113,40 +112,40 @@ export function Changes({ chat, width, height, focused, onFocus }: {
     key.preventDefault()
   })
 
-  return <box width={width} flexShrink={0} height="100%" backgroundColor={ink.panel}
+  return <box width={width} flexShrink={0} height="100%" backgroundColor={colors.panel}
     paddingTop={compact ? 0 : 1} overflow="hidden"
     onMouseDown={event => { if (event.button === MouseButton.LEFT) onFocus?.() }}>
     <box height={compact ? 1 : 2} flexDirection="row" paddingX={1} gap={1}>
-      <text fg={ink.title} flexShrink={0}><span fg={ink.blue}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
-      <text fg={ink.muted} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{branch}</text>
-      <text fg={ink.muted} flexShrink={0}>{branch && "· "}{files.length} {files.length === 1 ? "file" : "files"}</text>
+      <text fg={colors.text} flexShrink={0}><span fg={ink.blue}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
+      <text fg={colors.secondary} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{branch}</text>
+      <text fg={colors.secondary} flexShrink={0}>{branch && "· "}{files.length} {files.length === 1 ? "file" : "files"}</text>
     </box>
-    {file && !compact && <text height={1} paddingX={1} truncate wrapMode="none" fg={ink.muted}>
+    {file && !compact && <text height={1} paddingX={1} truncate wrapMode="none" fg={colors.secondary}>
       <span fg={ink.green}>+{additions}</span>  <span fg={ink.red}>-{deletions}</span>  {chat.changes?.truncated
         ? "Preview limited" : files.some(f => f.text.startsWith("Merged\n")) ? "including merged edits" : "since the last commit"}
     </text>}
     {files.slice(first, first + count).map((row, i) => {
       const active = i + first === current
-      const color = row.status === "A" ? ink.green : row.status === "D" ? ink.red : ink.yellow
+      const color = row.status === "A" ? ink.green : row.status === "D" ? ink.red : colors.accent
       return <box key={row.path} height={1} flexDirection="row" paddingX={1} gap={1}
-        backgroundColor={active ? ink.selected : ink.panel}
+        backgroundColor={active ? (focused ? colors.focused : colors.selected) : colors.panel}
         onMouseDown={event => { if (event.button === MouseButton.LEFT) select(row.path) }}>
         <text flexShrink={0} fg={color}>{active ? (focused ? "▸" : "▪") : " "} {row.status ?? "?"}</text>
-        <text flexGrow={1} minWidth={0} truncate wrapMode="none" fg={active ? ink.title : ink.body}>
+        <text flexGrow={1} minWidth={0} truncate wrapMode="none" fg={active ? colors.text : ink.body}>
           {visibleText(row.path).replace(/[\t\n]/g, " ")}
         </text>
         {row.additions !== undefined && <text flexShrink={0} fg={ink.body}>+{row.additions} -{row.deletions}</text>}
       </box>
     })}
-    {unavailable ? <text paddingX={1} fg={ink.yellow}>Changes unavailable</text> :
+    {unavailable ? <text paddingX={1} fg={colors.accent}>Changes unavailable</text> :
       !file && <text paddingX={1} fg={ink.body}>{chat.changes ? "No local changes" : "Reading changes…"}</text>}
     {file && <>
-      {!compact && <text height={1} fg="#202020">{"─".repeat(width)}</text>}
+      {!compact && <text height={1} fg={colors.edge}>{"─".repeat(width)}</text>}
       <box height={1} flexDirection="row" paddingX={1} gap={1}>
-        <text flexGrow={1} minWidth={0} fg={ink.title} truncate wrapMode="none">
+        <text flexGrow={1} minWidth={0} fg={colors.text} truncate wrapMode="none">
           {visibleText(file.path).replace(/[\t\n]/g, " ")}
         </text>
-        <text fg={file.owned ? ink.green : ink.muted} flexShrink={0}>
+        <text fg={file.owned ? ink.green : colors.secondary} flexShrink={0}>
           {file.owned ? "Verified session edit" : "Checkout · unverified"}
         </text>
       </box>

@@ -1,6 +1,6 @@
 import { memo } from "react"
 import { homedir } from "node:os"
-import { visibleText } from "./display"
+import { colors, visibleText } from "./display"
 
 // Half blocks give us two square pixels per cell without terminal image protocols.
 const ink: Record<string, string> = {
@@ -83,8 +83,8 @@ export function Identity({ workspace, provider, width }: {
   const space = Math.max(1, width - 16 - provider.length)
   return <box flexDirection="row" flexShrink={0} height={1} paddingX={width > 48 ? 3 : 1} gap={2}>
     <text fg={ink.y} flexShrink={0}><b>CIPHER</b></text>
-    <text fg="#999999" flexShrink={0}>{visibleText(provider)}</text>
-    <text fg="#808080" textAlign="right" flexGrow={1} truncate wrapMode="none">
+    <text fg={colors.muted} flexShrink={0}>{visibleText(provider)}</text>
+    <text fg={colors.secondary} textAlign="right" flexGrow={1} truncate wrapMode="none">
       {path.length > space ? "…" + path.slice(path.length - space + 1) : path}
     </text>
   </box>
@@ -98,9 +98,9 @@ export function WelcomeFooter({ width, model, mode, hint }: {
     width >= 42 ? "^N new  ^B chats  ^G changes" : "^N new  ^B chats  ^G diff")
   const available = width - 2 * padding - shortcuts.length - 2
   return <box height={1} flexShrink={0} paddingX={padding} flexDirection="row" gap={2}>
-    {available >= 5 && <text fg="#999999" flexGrow={1} minWidth={0} truncate wrapMode="none">
-      {visibleText(model)}{available >= model.length + mode.length + 2 && <span fg="#808080">  {mode}</span>}
+    {available >= 5 && <text fg={colors.muted} flexGrow={1} minWidth={0} truncate wrapMode="none">
+      {visibleText(model)}{available >= model.length + mode.length + 2 && <span fg={colors.secondary}>  {mode}</span>}
     </text>}
-    <text fg="#868686" flexShrink={0} wrapMode="none">{shortcuts}</text>
+    <text fg={colors.secondary} flexShrink={0} wrapMode="none">{shortcuts}</text>
   </box>
 }
