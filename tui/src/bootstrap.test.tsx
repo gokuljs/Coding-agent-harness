@@ -140,3 +140,47 @@ test("settings errors allow a retry before starting the terminal", async () => {
     expect(app.opened).toHaveLength(1)
   } finally { await app.close() }
 })
+
+test("cancelling first-launch AWS setup keeps the worker closed and offers a retry", async () => {
+  const app = await render(async input => input.action === "status" ? { ...ready, complete: false } :
+    { ...ready, execution: input.execution ?? "local" })
+  try {
+    for (const text of ["Choose a provider", "Unverified", "API key", "billable", "Skip"]) {
+      await app.wait(text)
+      await app.enter()
+    }
+    await app.wait("Choose where tools run")
+    act(() => app.keys.pressArrow("down"))
+    await app.enter()
+    await app.wait("Use Local")
+    await app.back()
+    expect(app.opened).toHaveLength(0)
+    await app.wait("Enter retry")
+    await app.enter()
+    await app.wait("Use Local")
+    await app.enter()
+    await app.wait("Ready")
+    expect(app.opened).toHaveLength(1)
+    expect(app.requests.filter(item => item.action === "verify")).toHaveLength(1)
+  } finally { await app.close() }
+})
+
+test("relaunch after interrupted AWS setup resumes configuration unless overridden", async () => {
+  for (const mode of [undefined, "local"] as const) {
+    const app = await render(async () => ({ ...ready, execution: "microvm", sandboxPending: true }), undefined, mode)
+    try {
+      if (mode) {
+        await app.wait("Ready")
+        expect(app.sandbox).toHaveLength(0)
+      } else {
+        expect(app.opened).toHaveLength(0)
+        await app.wait("Use Local")
+        await app.back()
+        await app.wait("Enter retry")
+        await app.back()
+        expect(app.exited()).toBe(true)
+        expect(app.opened).toHaveLength(0)
+      }
+    } finally { await app.close() }
+  }
+})

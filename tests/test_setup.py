@@ -79,3 +79,11 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         self.assertIn("error", json.loads(result.stdout))
         self.assertNotIn(b"test-key-private", result.stdout)
         self.assertEqual(result.stderr, b"")
+
+    async def test_interrupted_aws_configuration_requires_a_deployment_or_explicit_local_choice(self):
+        await self.send("save", **self.candidate, tracing=False, execution="microvm")
+        self.assertTrue((await self.send("status"))["sandboxPending"])
+        with patch.dict(os.environ, CIPHER_MICROVM_IMAGE_ARN="example", CIPHER_MICROVM_IMAGE_VERSION="1"):
+            self.assertFalse((await self.send("status"))["sandboxPending"])
+        settings.save_preferences(execution="local")
+        self.assertFalse((await self.send("status"))["sandboxPending"])

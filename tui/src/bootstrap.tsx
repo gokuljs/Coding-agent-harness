@@ -42,7 +42,7 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState("")
   const [setup, setSetup] = useState<SetupState>()
-  const [sandbox, setSandbox] = useState(false)
+  const [sandbox, setSandbox] = useState<"configure" | "cancelled">()
 
   useEffect(() => {
     const controller = new AbortController()
@@ -56,6 +56,10 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
         return
       }
       if (signal.aborted) return
+      // A resume has its own saved execution mode, independent of the new-chat default.
+      if (initial.complete && initial.sandboxPending && !props.resume && execution !== "local") {
+        setSandbox("configure")
+      }
       setSetup(initial)
       if (!initial.complete) return
 
@@ -67,7 +71,7 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
     }
     void check()
     return () => controller.abort()
-  }, [request, attempt])
+  }, [request, attempt, execution, props.resume])
 
   // Without an explicit override the worker restores a saved chat's own mode
   // or reads the latest preference when a fresh chat sends its first prompt.
@@ -79,19 +83,23 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
     setAttempt(previous => previous + 1)
   }} />
 
-  if (sandbox) return <Sandbox workspace={workspace} connect={connectSandbox}
-    onClose={() => setSandbox(false)}
+  if (sandbox === "cancelled") return <Startup
+    error="Sandbox setup is unfinished. Choose Local or confirm an AWS deployment to continue."
+    retry={() => setSandbox("configure")} exit={props.onExit} />
+
+  if (sandbox === "configure") return <Sandbox workspace={workspace} connect={connectSandbox}
+    onClose={() => setSandbox("cancelled")}
     onSaved={mode => {
-      setSetup({ ...setup, execution: mode })
-      setSandbox(false)
+      setSetup({ ...setup, execution: mode, sandboxPending: false })
+      setSandbox(undefined)
     }} />
 
   if (!setup.complete) return <Setup mode="first" initial={setup} request={request}
     onDone={result => {
-      if (result.execution === "microvm") setSandbox(true)
+      if (result.execution === "microvm") setSandbox("configure")
       setSetup(result)
     }}
-    onCancel={props.onExit} onSandbox={() => setSandbox(true)} />
+    onCancel={props.onExit} onSandbox={() => setSandbox("configure")} />
 
   const options = { ...props, workspace, workerFor: launch, requestFor, setup }
   return <App {...options} />

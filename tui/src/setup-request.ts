@@ -7,6 +7,7 @@ export interface SetupState {
   endpoint: string
   region: string
   execution: "local" | "microvm"
+  sandboxPending?: boolean
   tracing: boolean
   credentials: string[]
   logfireAvailable: boolean

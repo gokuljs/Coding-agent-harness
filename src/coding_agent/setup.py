@@ -66,11 +66,14 @@ def _status(profile, env):
         endpoint = ""
     credentials = [name for name, key in KEYS.items() if env.get(key)]
     has_token = bool(env.get("LOGFIRE_TOKEN", "").strip())
+    deployment = profile.get("aws_deployment") or env.get("CIPHER_MICROVM_PROFILES") or (
+        env.get("CIPHER_MICROVM_IMAGE_ARN") and env.get("CIPHER_MICROVM_IMAGE_VERSION"))
     return {
         "complete": bool(profile.get("complete") and model and (
             endpoint if provider == "self-hosted" else provider in credentials)),
         "provider": provider, "model": model, "region": region, "endpoint": endpoint,
         "execution": "microvm" if env.get("CIPHER_EXECUTION") == "microvm" else "local",
+        "sandboxPending": env.get("CIPHER_EXECUTION") == "microvm" and not deployment,
         "tracing": bool(profile.get("tracing") and has_token
                         and env.get("LOGFIRE_SEND_TO_LOGFIRE", "").lower() not in ("false", "0", "off", "no")),
         "credentials": credentials, "logfireAvailable": has_token, "catalogs": CATALOGS.copy(),
