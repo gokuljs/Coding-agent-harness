@@ -43,7 +43,8 @@ class ModelSelection(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertNotIn("secret", err)
 
-    def test_settings_come_from_cipher_and_shell(self):
+    @patch.object(settings, "read_profile", return_value={})
+    def test_settings_come_from_cipher_and_shell(self, _profile):
         with TemporaryDirectory() as root, patch.object(settings, "CHECKOUT", Path(root)):
             (Path(root) / ".env").write_text("CODING_AGENT_PROVIDER=openai\nOPENAI_API_KEY=file\n")
             with patch.dict("os.environ", {"OPENAI_API_KEY": "shell"}, clear=True):
