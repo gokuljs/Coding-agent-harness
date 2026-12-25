@@ -133,7 +133,7 @@ for (const choice of ["continue", "fresh"] as const) {
         }])
         app.open(1)
       }
-      const frame = await app.wait(choice === "continue" ? "▸ Message" : "■ Message Cipher")
+      const frame = await app.wait("■ Message Cipher")
       expect(frame.includes("Existing transcript")).toBe(choice === "continue")
       expect(frame).not.toContain("private-credential")
       await app.submit("continue coding")

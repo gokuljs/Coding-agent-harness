@@ -840,6 +840,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     && !agents.length && !inspecting && !approval && !activeGrant && !pending && !verification
     && !choosingExit && !confirmWorkspace && !switching && !transcriptFocused
   const tallInput = height >= 14 && !approval
+  const flatInput = welcome || (!!preferences && connected && !approval && !activeGrant)
+  const totals = usage?.models && width >= 56
+    ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
+    : ""
   const contextReport = entries.at(-1)?.type === "context"
   const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
   const inset = dashboard ? 2 : 1
@@ -862,7 +866,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   function placeholder() {
     if (preferences && status === "disconnected") return "Ctrl+B Sessions · /settings · /sandbox"
     if (!connected) return "Waiting for the worker"
-    if (welcome) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
+    if (flatInput) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (lineWidth >= composerHint.length) return composerHint
     return hints("Message cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
@@ -1048,6 +1052,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
         </box>
       )}
+      {composerFocused && flatInput && !welcome && totals && <text height={1} flexShrink={0}
+        paddingX={3} truncate wrapMode="none" fg={colors.muted}>{totals}</text>}
       {picking && <box marginX={width > 48 ? 2 : 0} flexShrink={0}>
         <Mentions menu={menu} />
       </box>}
@@ -1055,26 +1061,26 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         visible={!choosingExit && !inspecting && !confirmWorkspace && !switching}
         flexDirection="row"
         flexShrink={0}
-        border={welcome || tightReview ? [] : ["top"]}
-        title={composerFocused && !welcome && !tightReview ? (usage?.models && width >= 56
-          ? ` ▸ Message · ${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some((m) => m.source === "estimate") ? " est." : ""} · /usage `
-          : " ▸ Message ") : undefined}
+        border={flatInput || tightReview ? [] : ["top"]}
+        title={composerFocused && !flatInput && !tightReview ? (totals ? ` ▸ Message · ${totals} ` : " ▸ Message ") : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
-        backgroundColor={welcome ? "#0d0d0d" : colors.panel}
-        marginX={welcome && width > 48 ? 2 : 0}
-        paddingX={welcome ? 1 : inset}
-        paddingY={welcome && tallInput ? 1 : 0}
+        backgroundColor={flatInput ? "#0d0d0d" : colors.panel}
+        marginX={flatInput && width > 48 ? 2 : 0}
+        paddingX={flatInput ? 1 : inset}
+        paddingY={flatInput && tallInput ? 1 : 0}
       >
-        {welcome && <text fg={composerFocused ? "#ffcb1f" : "#777777"} flexShrink={0}>■ </text>}
+        {flatInput && <text fg={composerFocused ? colors.accent : "#777777"} flexShrink={0}>■ </text>}
         <textarea
           ref={composer}
           focused={composerFocused}
           flexGrow={1}
           minWidth={0}
-          height={tallInput && !welcome ? 3 : 1}
-          cursorColor="#ffcb1f"
+          height={tallInput ? (flatInput ? "auto" : 3) : 1}
+          minHeight={1}
+          maxHeight={3}
+          cursorColor={colors.accent}
           textColor={colors.text}
-          placeholderColor={welcome ? "#888888" : colors.muted}
+          placeholderColor={flatInput ? "#888888" : colors.muted}
           placeholder={placeholder()}
           onContentChange={syncMention}
           onCursorChange={syncMention}

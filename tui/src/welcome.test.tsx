@@ -60,6 +60,27 @@ test("the first prompt shares the screen with live panels and yields to a transc
   } finally { await app.close() }
 })
 
+test("each conversation keeps its own multiline draft when switching from the keyboard", async () => {
+  const app = await launch("/work/cipher")
+  const keys = app.mockInput
+  try {
+    await app.waitForFrame(f => f.includes("■ Message Cipher"))
+    await act(async () => { await keys.pasteBracketedText("Check the build\nThen run tests") })
+    await app.waitForFrame(f => f.includes("Check the build") && f.includes("Then run tests"))
+    act(() => keys.pressKey("\x0e"))
+    const fresh = await app.waitForFrame(f => f.includes("■ Message Cipher"))
+    expect(fresh).not.toContain("Then run tests")
+    await keys.typeText("other draft")
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressArrow("down"))
+    act(() => keys.pressEnter())
+    const back = await app.waitForFrame(f => f.includes("Check the build"))
+    expect(back).toContain("Then run tests")
+    expect(back).not.toContain("other draft")
+    expect(app.sent).toEqual([])
+  } finally { await app.close() }
+})
+
 test("choose a path with Tab and Enter, then send the prompt once", async () => {
   const root = mkdtempSync(join(tmpdir(), "cipher-input-"))
   mkdirSync(join(root, "src"))
