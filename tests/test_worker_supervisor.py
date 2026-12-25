@@ -41,10 +41,12 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         message = {"type": "message", "role": "user", "text": "history"}
         data = SimpleNamespace(workspace=Path("/tmp/repo"), model="example",
                                restore=lambda _: None, transcript=lambda: [message])
-        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None)
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
         events = await self.serve({}, saved)
         opened = {"type": "session_opened", "id": saved.id, "workspace": str(data.workspace), "model": data.model}
         self.assertLess(events.index(opened), events.index(message))
+        self.assertIn({"type": "publication", "turn": 1, "state": "unchanged",
+                       "verified": False, "files": 0}, events)
 
     async def test_normal_worker_offers_delegation_and_reports_usage(self):
         events = await self.serve({})

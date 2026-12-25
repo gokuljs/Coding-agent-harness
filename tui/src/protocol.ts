@@ -94,7 +94,10 @@ export type SessionUsage = {
   infrastructure_cost: number | null
 }
 
+const publications = ["review", "unchanged", "denied", "failed", "cancelled", "applied"] as const
+
 export type WorkerEvent =
+  | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
   | { type: "session_opened"; id: string; workspace: string; model: string }
   | Agent
   | SessionUsage
@@ -165,6 +168,13 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "publication": {
+      const state = publications.find((s) => s === data.state)
+      if (state && count(data.turn) && count(data.files) && typeof data.verified === "boolean") {
+        return { type: data.type, turn: data.turn, state, files: data.files, verified: data.verified }
+      }
+      break
+    }
     case "session_opened":
       if (/^[0-9a-f]{32}$/.test(string("id")) && string("workspace")) {
         return { type: data.type, id: string("id"), workspace: string("workspace"), model: string("model") }

@@ -21,6 +21,8 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
                                     feedback=FeedbackEngine(self.root))
         self.session.configure_verification()
         self.addAsyncCleanup(self.session.close)
+        self.published = []
+        self.session.on_publication = lambda *event: self.published.append(event)
         self.calls = 0
         self.visible = []
         self.path = self.root / "note.md"
@@ -57,9 +59,13 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
         events = await self.send()
         self.assertFalse(self.path.exists())
         self.assertIn("/apply", str(events))
+        self.assertEqual(self.published[-1][1], "review")
         await self.send("apply_patch", approve=False)
+        self.assertEqual(self.published[-1][1], "denied")
         self.assertFalse(self.path.exists())
         await self.send("apply_patch")
+        _, state, changes, verified = self.published[-1]
+        self.assertEqual((state, changes[0].path, verified), ("applied", "module.py", False))
         self.assertEqual(self.path.read_text(), "hello")
 
     async def test_unverified_patch_cannot_overwrite_later_user_edits(self):

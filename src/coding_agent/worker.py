@@ -25,7 +25,7 @@ from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
 from coding_agent.sandbox_status import monitor_sandboxes
-from coding_agent.sessions import SessionError, open_session
+from coding_agent.sessions import SessionError, list_sessions, open_session
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import Invocation, SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
@@ -228,9 +228,17 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             except (OSError, ValueError, TypeError):
                 _emit({"type": "warning", "message": "Could not save this session for resume."})
 
+    def publication(turn, state, changes, verified):
+        if changes:
+            saved.record_publication(changes, verified)
+        _emit({"type": "publication", "turn": turn, "state": state,
+               "verified": verified, "files": len(changes)})
+
     def receive(event):
         if event.get("type") == "status" and event["phase"] == "idle":
             checkpoint()
+            if saved:
+                saved.set_busy(False)
         _emit(event)
 
     session = create_session(model, tools, receive, recording=recording, trace=trace, activity=_sandbox_activity)
@@ -241,6 +249,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
         try:
             session.enable_supervision(settings or {})
             if saved:
+                session.on_publication = publication
                 saved.data.restore(session)
                 ready = True
                 _emit({"type": "session_opened", "id": saved.id,
@@ -259,6 +268,8 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 lambda: asyncio.StreamReaderProtocol(reader), stdin
             )
 
+        if saved:
+            saved.set_busy(False)
         session.show_context(startup=True)
         _emit({"type": "status", "phase": "idle"})
         while True:
@@ -289,7 +300,15 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if not isinstance(request, dict):
                 _error("Expected one UTF-8 JSON object per line.")
                 continue
+            if saved and request.get("type") in ("prompt", "command", "apply_patch"):
+                try:
+                    saved.set_busy(True)
+                except SessionError as error:
+                    _error(str(error))
+                    continue
             await session.handle(request)
+            if saved and session._task is None and not session._command:
+                saved.set_busy(False)
     finally:
         if transport is not None:
             transport.close()
@@ -309,6 +328,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     execution_modes = ("local", "microvm")
     parser = argparse.ArgumentParser(description="Run the coding agent JSON worker.")
+    parser.add_argument("--list-sessions", action="store_true", help="List private session summaries")
     parser.add_argument("--workspace", type=Path, help="Workspace directory")
     parser.add_argument("--resume", help="Continue a local Cipher session")
     parser.add_argument("--execution", choices=execution_modes, help="Override CIPHER_EXECUTION (default: local)")
@@ -323,7 +343,11 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 1
 
         try:
-            with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution) as saved:
+            if args.list_sessions:
+                _emit({"type": "sessions", "items": list_sessions(args.workspace)})
+                return 0
+            with open_session(settings, resume=args.resume, workspace=args.workspace,
+                              execution=args.execution, parallel=True) as saved:
                 return _start_interactive(settings, saved)
         except SessionError as error:
             _error(str(error))
