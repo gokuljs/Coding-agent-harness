@@ -1,5 +1,6 @@
 """Combine attributable changes in a disposable worktree before local publication."""
 
+import asyncio
 import fcntl
 import os
 from contextlib import ExitStack
@@ -8,8 +9,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .local_actions import _blocking
+from .microvm_patch import _safe_text
 from .microvm_workspace import FileEntry, exportable, open_parent, path_parts, read_entry
 from .sessions import SessionError, fingerprint
+from .trace_payloads import _mask_text
 from .worktrees import activity_lease, branch, check_drivers, git, head, revision, validate_workspace
 
 _AUTHOR = {"GIT_AUTHOR_NAME": "Cipher", "GIT_AUTHOR_EMAIL": "cipher@localhost",
@@ -209,20 +212,80 @@ def _prepare(stack, saved, latest, index, tree):
     parent = data.original_checkout
     git(parent, "worktree", "add", "--detach", "--", str(tree), latest)
     stack.callback(git, parent, "worktree", "remove", "--force", "--", str(tree))
-    if latest != base:
-        git(tree, "merge", "--no-commit", "--no-ff", "--no-autostash", source, env=_AUTHOR)
-    else:
+    if latest == base:
         git(tree, "merge", "--ff-only", "--no-autostash", source, env=_AUTHOR)
+    elif git(tree, "merge", "--no-commit", "--no-ff", "--no-autostash", source,
+             env=_AUTHOR, check=False) is None:
+        paths = _paths(git(tree, "diff", "--name-only", "--diff-filter=U", "-z"))
+        selected = data.workspace.relative_to(data.checkout)
+        if not paths or revision(tree, "rev-parse", "--verify", "MERGE_HEAD") != source:
+            raise SessionError("Git could not combine these branches safely.")
+        if not all(Path(path).is_relative_to(selected) and path.isprintable()
+                   and exportable(path_parts(path)) for path in paths):
+            raise SessionError("A conflict is outside the selected workspace. Review it manually.")
+        _check_markers(tree, paths, resolved=False)
+        return source, sorted(paths), git(tree, "ls-files", "--stage", "-z")
+    return source, [], None
+
+
+def _check_markers(tree, paths, *, resolved):
+    folder = os.open(tree, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        for path in paths:
+            parts = path_parts(path)
+            with open_parent(folder, parts) as parent:
+                entry = read_entry(parent, parts[-1])
+            if entry is None or entry.kind != "file" or b"\0" in entry.data:
+                raise SessionError("This conflict needs manual review. Only text files can be resolved here.")
+            lines = entry.data.decode().splitlines()
+            if resolved:
+                if any(line.startswith(("<<<<<<<", "=======", ">>>>>>>", "|||||||")) for line in lines):
+                    raise SessionError("Conflict markers remain. Resolve the conflicting lines and retry.")
+            elif not all(any(line.startswith(token) for line in lines)
+                         for token in ("<<<<<<<", "=======", ">>>>>>>")):
+                raise SessionError("The conflict has no text markers. Review the files manually.")
+    finally:
+        os.close(folder)
+
+
+def _candidate(saved, latest, tree, source, conflicts, original_index):
+    data = saved.data
+    base = data.integrated_commit or data.base_commit
+    if conflicts:
+        if (head(tree) != latest or revision(tree, "rev-parse", "--verify", "MERGE_HEAD") != source
+                or git(tree, "ls-files", "--stage", "-z") != original_index
+                or _paths(git(tree, "diff", "--name-only", "--no-renames", "-z")) - set(conflicts)
+                or git(tree, "ls-files", "--others", "-z")):
+            raise SessionError("The resolution changed files outside the conflicts. Review it before retrying.")
+        _check_markers(tree, conflicts, resolved=True)
+        git(tree, "--literal-pathspecs", "add", "--pathspec-from-file=-", "--pathspec-file-nul",
+            stdin=b"".join(os.fsencode(path) + b"\0" for path in conflicts))
+        if git(tree, "ls-files", "--unmerged", "-z"):
+            raise SessionError("Some files still have conflicts. Resolve them before retrying.")
     combined = git(tree, "write-tree").decode().strip()
     tested = source if latest == base else _commit(tree, combined, [latest, source],
                                                    f"Merge session {saved.id[:8]} into {data.parent_branch}")
     selected = data.workspace.relative_to(data.checkout)
     changed = _changed(tree, latest, tested)
-    if not changed or not all(Path(p).is_relative_to(selected) for p in changed):
-        raise SessionError("The combined result has no changes or affects files outside the selected directory.")
+    if not changed or not all(Path(p).is_relative_to(selected) and p.isprintable()
+                              and exportable(path_parts(p)) for p in changed):
+        raise SessionError("The combined result has no changes or affects files outside the allowed workspace.")
     paths = sorted(str(Path(p).relative_to(selected)) for p in changed)
     _tracked_state(tree, tested)
-    return source, tested, paths
+    return tested, paths
+
+
+def _preview(saved, tree, latest, source, tested):
+    _tracked_state(tree, tested)
+    patch = git(tree, "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                "--no-renames", "--text", latest, tested, "--")
+    if len(patch) > 128 * 1024 or b"\0" in patch:
+        raise SessionError("The resolution needs a manual review because the full text diff cannot be shown.")
+    return _safe_text(_mask_text(
+        f"Merge the reviewed resolution into {saved.data.parent_branch} locally?\n"
+        f"Session {saved.id}\nParent {latest}\nChild {source}\n"
+        f"Combined verification passed for {tested}.\n\n{patch.decode()}"
+    ))
 
 
 def _publish(saved, latest, activity, index, tree, source, tested):
@@ -244,7 +307,7 @@ def _publish(saved, latest, activity, index, tree, source, tested):
     return _finish(saved, index)
 
 
-async def integrate(saved, verify, resolve=None, approve=None):
+async def _attempt(saved, verify, resolve, approve):
     """Try one integration. The caller retries waiting sessions after the parent becomes available."""
     data = saved.data
     if data.checkout == data.original_checkout:
@@ -259,10 +322,22 @@ async def integrate(saved, verify, resolve=None, approve=None):
         if isinstance(reservation, Result):
             return reservation
         latest, activity = reservation
-        source, tested, paths = await _blocking(_prepare, stack, saved, latest, index, tree)
-        workspace = tree / data.workspace.relative_to(data.checkout)
+        source, conflicts, original_index = await _blocking(_prepare, stack, saved, latest, index, tree)
+        selected = data.workspace.relative_to(data.checkout)
+        workspace = tree / selected
+        if conflicts:
+            if not resolve or not approve:
+                return Result("blocked", "A conflict needs a resolver and a separate approval before merging.")
+            relative = [str(Path(path).relative_to(selected)) for path in conflicts]
+            if await resolve(workspace, relative) is not True:
+                return Result("blocked", "The conflict was not resolved. Retry from this session.")
+        tested, paths = await _blocking(_candidate, saved, latest, tree, source, conflicts, original_index)
         if not verify or await verify(workspace, paths) is not True:
             return Result("blocked", "Combined verification did not pass. Review the checks and retry.")
+        if conflicts:
+            preview = await _blocking(_preview, saved, tree, latest, source, tested)
+            if await approve(preview) is not True:
+                return Result("denied", "Merge declined. The session branch is available for another review.")
         return await _blocking(_publish, saved, latest, activity, index, tree, source, tested)
     except _Waiting as error:
         return Result("waiting", str(error))
@@ -272,3 +347,21 @@ async def integrate(saved, verify, resolve=None, approve=None):
         return Result("blocked", "Could not verify the integration safely. Review the worktree before retrying.")
     finally:
         await _blocking(stack.close)
+
+
+async def integrate(saved, verify, resolve=None, approve=None):
+    """Persist the reason a child is waiting. No approval survives a retry."""
+    try:
+        result = await _attempt(saved, verify, resolve, approve)
+    except asyncio.CancelledError:
+        if saved.data.integration != "integrated":
+            saved.data.integration = "blocked"
+            await _blocking(saved.checkpoint)
+        raise
+    if result.status in ("waiting", "blocked", "denied") and saved.data.integration != result.status:
+        saved.data.integration = result.status
+        try:
+            await _blocking(saved.checkpoint)
+        except (OSError, ValueError, TypeError):
+            return Result(result.status, result.message + " Could not save the merge status.")
+    return result
