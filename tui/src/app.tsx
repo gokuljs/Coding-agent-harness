@@ -1,6 +1,6 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { AgentInspector, AgentRail, AgentSummary, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
 import { contextDetails } from "./context"
@@ -11,6 +11,10 @@ import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 import { Changes } from "./changes"
 import { SessionList, chatName, updateChat, type Chat, type History, type SavedChat, type WorkerFactory } from "./sessions"
 import { resolveWorkspace } from "./workspace"
+import { Setup, type SetupRequest, type SetupResult, type SetupState } from "./setup"
+import { Sandbox } from "./sandbox"
+
+type Preferences = "settings" | "model" | "sandbox"
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
@@ -39,6 +43,8 @@ type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
 type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
+  setup?: SetupState
+  requestFor?: (folder: string) => SetupRequest
   workspace: string
   workerFor: WorkerFactory
   history?: History
@@ -47,7 +53,7 @@ interface AppProps {
   devLogPath?: string
 }
 
-export function App({ workspace, resume, workerFor, history, devLogPath, onExit }: AppProps) {
+export function App({ workspace, resume, workerFor, history, devLogPath, onExit, setup, requestFor }: AppProps) {
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [sessions, showSessions] = useState(false)
@@ -56,9 +62,16 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
   const [lastSide, last] = useState<"sessions" | "changes">("sessions")
   const [cursor, setCursor] = useState(0)
   const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
+  const [execution, setExecution] = useState<ExecutionMode>()
   const [chats, setChats] = useState<Chat[]>(() => [open(workspace, resume)])
   const [selected, setSelected] = useState(chats[0].key)
   const active = chats.find(c => c.key === selected) ?? chats[0]
+  const [edited, setEdited] = useState<SetupState>()
+  const [modal, configure] = useState<Preferences>()
+  const [notice, setNotice] = useState("")
+  const preferences = edited ?? setup
+  const request = useMemo(() => requestFor?.(active.folder), [requestFor, active.folder])
+  const busy = !!active.approval || (active.status !== "idle" && active.status !== "disconnected")
   const background = chats.filter(c => c !== active && c.approval).length
   const two = width >= 110
   const side = panel === "chat" ? lastSide : panel
@@ -80,7 +93,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
 
   function open(project: string, id?: string, folder = project, mode?: ExecutionMode): Chat {
     const key = ++sequence.current
-    const launch = workerFor(folder, id, mode)
+    const launch = workerFor(folder, id, mode ?? (id ? undefined : execution))
     return {
       key, project, folder, id, label: "", status: "starting", mode,
       start(receive, disconnect) {
@@ -111,6 +124,22 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
     focus("chat")
   }
 
+  function saved({ choice, ...state }: SetupResult) {
+    setEdited(state)
+    configure(undefined)
+    const failed = () => setNotice("Worker unavailable. Saved preferences apply to new chats.")
+    if (!choice) {
+      for (const chat of chats) {
+        if (chat.id) void chat.worker?.send({ type: "tracing_changed", enabled: state.tracing }).catch(failed)
+      }
+      setNotice(state.tracing ? "Logfire starts in new chats." : "Tracing off. Usage stays local.")
+      return
+    }
+    const { provider, model, endpoint, region } = state
+    if (active.id) void active.worker?.send({ type: "switch_model", provider, model, endpoint, region, choice }).catch(failed)
+    if (choice === "fresh" || active.status === "disconnected") select()
+  }
+
   function toggleSessions() {
     last("sessions")
     const closing = sessions && panel === "sessions"
@@ -139,6 +168,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
   }
 
   useKeyboard(key => {
+    if (modal) return
     if (confirm) {
       key.preventDefault()
       if (key.name === "escape" || key.name === "n") setConfirm(null)
@@ -177,30 +207,56 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
   })
 
   return <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-    {confirm && <text fg={colors.attention}>{visibleText(confirm.text)} · y confirm · Esc cancel</text>}
-    {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
-    <box flexDirection="row" flexGrow={1} minHeight={0}>
-      {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm}
-        width={listWidth} height={height} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
-      {chats.map(c => (
-        <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%">
-          <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath}
-            enabled={c === active && panel === "chat" && !confirm} width={Math.max(1, width - listWidth - changesWidth)}
-            onSessions={toggleSessions} onChanges={toggleDiff} hasList={!!listWidth} hasChanges={!!changesWidth} onExit={ready => latestExit.current(ready ? c.key : undefined)}
-            onSwitch={folder => {
-              const next = open(folder)
-              setChats(prev => prev.map(item => item.key === c.key ? next : item))
-              setSelected(next.key)
-            }} />
-        </box>
-      ))}
-      {changesWidth > 0 && <Changes key={active.key} chat={active} width={changesWidth} height={height}
-        focused={panel === "changes" && !confirm} />}
+    {modal === "sandbox" && <Sandbox workspace={active.folder} originalWorkspace={active.project} busy={busy}
+      onClose={() => configure(undefined)} onSaved={mode => {
+        if (preferences) setEdited({ ...preferences, execution: mode })
+        setExecution(mode)
+        configure(undefined)
+        const next = open(active.project, undefined, active.project, mode)
+        if (active.id || active.status === "disconnected" || active.mode) {
+          setChats(rows => [...rows, next])
+          setNotice("Opened a new chat. The original chat and any pending patch remain in Sessions.")
+        } else setChats(rows => rows.map(row => row === active ? next : row))
+        setSelected(next.key)
+      }} />}
+    {modal && modal !== "sandbox" && preferences && request &&
+      <Setup mode={modal} initial={preferences} request={request} onDone={saved}
+        onCancel={() => configure(undefined)} onSandbox={() => configure("sandbox")} />}
+    <box visible={!modal} flexDirection="column" flexGrow={1} minHeight={0}>
+      {notice && <text fg={colors.muted} truncate>{notice}</text>}
+      {confirm && <text fg={colors.attention}>{visibleText(confirm.text)} · y confirm · Esc cancel</text>}
+      {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
+      <box flexDirection="row" flexGrow={1} minHeight={0}>
+        {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
+          width={listWidth} height={height} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
+        {chats.map(c => (
+          <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%">
+            <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath}
+              enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
+              preferences={preferences} onConfig={mode => {
+                if (!preferences || !request) throw new Error("Restart Cipher to open preferences.")
+                if (mode !== "sandbox" && busy) throw new Error("Wait until this chat is idle to change settings.")
+                setNotice("")
+                configure(mode)
+              }}
+              onSessions={toggleSessions} onChanges={toggleDiff} hasList={!!listWidth} hasChanges={!!changesWidth} onExit={ready => latestExit.current(ready ? c.key : undefined)}
+              onSwitch={folder => {
+                const next = open(folder)
+                setChats(prev => prev.map(item => item.key === c.key ? next : item))
+                setSelected(next.key)
+              }} />
+          </box>
+        ))}
+        {changesWidth > 0 && <Changes key={active.key} chat={active} width={changesWidth} height={height}
+          focused={panel === "changes" && !confirm && !modal} />}
+      </box>
     </box>
   </box>
 }
 
 interface SessionProps {
+  preferences?: SetupState
+  onConfig: (mode: Preferences) => void
   workspace: string
   devLogPath?: string
   enabled: boolean
@@ -214,7 +270,8 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, hasChanges, onSessions, onChanges }: SessionProps) {
+function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, hasChanges,
+  onSessions, onChanges, onConfig, preferences }: SessionProps) {
   const renderer = useRenderer()
   const { height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
@@ -493,9 +550,17 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   function submit() {
     const input = composer.current
     const worker = connection.current
-    if (!enabled || !input || !worker || !connected || choosingExit || confirmWorkspace || destination.current) return
+    if (!enabled || !input || choosingExit || confirmWorkspace || destination.current) return
     const draft = input.plainText
     try {
+      const local = /^\/(settings|model|sandbox)(?:\s|$)/u.exec(draft.trim())
+      if (local) {
+        input.setText("")
+        if (draft.trim() !== "/" + local[1]) throw new Error("Use /" + local[1] + " without arguments.")
+        onConfig(local[1] as Preferences)
+        return
+      }
+      if (!worker || !connected) throw new Error("Open a new chat with Ctrl+B or check /settings.")
       if (/^\/workspace(?:\s|$)/u.test(draft.trim())) {
         const path = draft.trim().slice("/workspace".length).trim()
         if (!path) {
@@ -683,7 +748,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const composerFocused = enabled && !choosingExit && !confirmWorkspace && !switching && connected && activeFocus === "composer"
+  const composerFocused = enabled && !choosingExit && !confirmWorkspace && !switching &&
+    (connected || (!!preferences && status === "disconnected")) && activeFocus === "composer"
   const reviewFocused = enabled && !choosingExit && activeFocus === "review"
   const transcriptFocused = enabled && !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
@@ -707,6 +773,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   }
 
   function placeholder() {
+    if (preferences && status === "disconnected") return "Ctrl+B Sessions · /settings · /sandbox"
     if (!connected) return "Waiting for the worker"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (lineWidth >= composerHint.length) return composerHint
@@ -811,6 +878,11 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           stickyStart="bottom"
           verticalScrollbarOptions={{ visible: false }}
         >
+          {preferences && !entries.length && !context && connected && <box flexDirection="column" marginBottom={1}>
+            <text fg={colors.accent} truncate><b>CIPHER</b>  ·  {visibleText(preferences.model)}</text>
+            <text fg={colors.muted}>/settings  /model  /sandbox  /usage</text>
+            <text fg={colors.muted}>/sessions  /changes  /agents</text>
+          </box>}
           {entries.map((entry, index) => entry.type === "stage" ? (
             <StageLine key={`stage:${entry.id}`} stage={entry} />
           ) : (

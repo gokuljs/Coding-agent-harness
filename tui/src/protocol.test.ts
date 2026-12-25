@@ -220,7 +220,7 @@ test("session identity precedes transcript replay and stays separate from chat t
 
 test("a resumed worktree keeps its original project for future siblings", () => {
   const opened = { type: "session_opened", id: "a".repeat(32), model: "example",
-    workspace: "/tmp/child", original_workspace: "/tmp/project" }
+    workspace: "/tmp/child", original_workspace: "/tmp/project" } as const
   expect(parseWorkerEvent(JSON.stringify(opened))).toEqual(opened)
   expect(() => parseWorkerEvent(JSON.stringify({ ...opened, original_workspace: 4 }))).toThrow()
 })
