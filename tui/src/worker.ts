@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import { parseWorkerEvent, type WorkerEvent, type WorkerRequest } from "./protocol"
 
 export interface WorkerConnection {
@@ -144,23 +145,54 @@ export async function savedChats(project: string, workspace: string): Promise<im
   return response.items
 }
 
-// A fresh composer must not reserve the original checkout ahead of a resume.
-export function deferredWorker(launch: StartWorker): StartWorker {
+type Preview = (signal: AbortSignal) => Promise<Extract<WorkerEvent, { type: "changes" }>>
+
+export function checkoutPreview(project: string, workspace: string): Preview {
+  const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
+  return async signal => {
+    const child = Bun.spawn({
+      cmd: [python, "-I", "-m", "coding_agent.checkout_preview", workspace],
+      cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal,
+    })
+    const [code, text] = await Promise.all([child.exited, new Response(child.stdout).text()])
+    const event = parseWorkerEvent(text)
+    if (code !== 0 || event.type !== "changes") throw new Error("Changes unavailable.")
+    return event
+  }
+}
+
+// Showing a diff on launch must never reserve a checkout ahead of a resume.
+export function deferredWorker(launch: StartWorker, preview: Preview): StartWorker {
   return (receive, disconnected) => {
     let child: WorkerConnection | undefined
+    let reading: AbortController | undefined
     let closed = false
     receive({ type: "status", phase: "idle" })
     return {
       async send(request) {
         if (closed) throw new Error("This session is closed.")
+        if (!child && request.type === "changes") {
+          if (reading) return
+          const controller = reading = new AbortController()
+          try {
+            const event = await preview(controller.signal)
+            if (!controller.signal.aborted) receive(event)
+          } catch {
+            if (!controller.signal.aborted) receive({ type: "changes", files: [], truncated: false, error: true })
+          } finally {
+            reading = undefined
+          }
+          return
+        }
         if (!child && request.type === "prepare_workspace_switch") {
           receive({ type: "workspace_switch_ready" })
           return
         }
+        reading?.abort()
         child ??= launch(receive, disconnected)
         await child.send(request)
       },
-      async close() { closed = true; await child?.close() },
+      async close() { closed = true; reading?.abort(); await child?.close() },
     }
   }
 }

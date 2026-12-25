@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { Bootstrap } from "./bootstrap"
 import { setupRequest } from "./setup"
-import { deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
+import { checkoutPreview, deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
 async function main() {
@@ -45,7 +45,7 @@ async function main() {
       resume={values.resume}
       workerFor={(folder, resume, mode) => {
         const launch = workerLauncher(projectRoot, folder, devLogPath, mode, resume)
-        return resume ? launch : deferredWorker(launch)
+        return resume ? launch : deferredWorker(launch, checkoutPreview(projectRoot, folder))
       }}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}
