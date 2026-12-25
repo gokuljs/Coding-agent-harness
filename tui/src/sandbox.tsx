@@ -1,12 +1,12 @@
 import type { ScrollBoxRenderable } from "@opentui/core"
-import { useKeyboard } from "@opentui/react"
+import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
 import { colors, visibleText } from "./display"
 import {
   sandboxConnection, type Deployment, type SandboxConnection, type SandboxRequest, type SandboxState,
 } from "./sandbox-request"
 
-type Page = "menu" | "manual" | "choose" | "provision" | "review" | "allow"
+type Page = "menu" | "target" | "manual" | "choose" | "provision" | "review" | "allow"
 
 interface SandboxProps {
   workspace: string
@@ -22,6 +22,7 @@ const empty = { profile: "", region: "", pins: {}, override: "" }
 const clean = (value: string) => visibleText(value).replace(/[\n\t]/g, " ")
 
 export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, connect = sandboxConnection }: SandboxProps) {
+  const { width } = useTerminalDimensions()
   const connection = useRef<SandboxConnection | null>(null)
   const scroll = useRef<ScrollBoxRenderable | null>(null)
   const active = useRef(false)
@@ -36,6 +37,7 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
   const [confirm, setConfirm] = useState(false)
   const [notice, setNotice] = useState("")
   const [pending, setPending] = useState("Checking settings…")
+  const [searching, setSearching] = useState(false)
   const [created, setCreated] = useState(false)
   const shell = state?.source === "Shell"
 
@@ -55,14 +57,27 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     setPending(input.action === "plan" ? "Packaging the runner and preparing a plan…"
       : input.action === "apply" ? "Applying the approved plan. Keep this terminal open…" : "Checking settings…")
     try {
-      const response = await api.request(input)
+      if (input.action === "discover") {
+        setSearching(true)
+        setPending("Looking for Cipher images in " + input.region + "…")
+      }
+      let response = await api.request(input)
+      if (connection.current !== api) return
+      if (input.action === "status" && !busy && "source" in response &&
+          response.source === "Unconfigured" && response.region) {
+        setState(response)
+        setSearching(true)
+        setPending("Looking for Cipher images in " + response.region + "…")
+        response = await api.request({ action: "discover", profile: response.profile, region: response.region })
+      }
       if (connection.current !== api) return
       if ("source" in response) {
         setState(response)
         go("menu")
         setToolchain(response.preferred)
         setNotice(input.action === "revoke" ? "Uploads off. Files already sent cannot be recalled."
-          : input.action === "allow" ? "Uploads allowed for this project." : response.notice ?? "")
+          : input.action === "allow" ? "Uploads allowed for this project."
+          : response.source === "Lookup failed" ? "" : response.notice ?? "")
       } else if ("mode" in response && (response.mode === "local" || response.mode === "microvm")) {
         onSaved(response.mode)
       } else if ("text" in response && response.token) {
@@ -71,6 +86,7 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
       } else if ("data" in response) {
         setData(response.data)
         setCreated(true)
+        setState(previous => previous && { ...previous, ...response.data, source: "Discovered" })
         go("choose")
       } else if (input.action === "cancel") go("menu")
       else throw new Error("Unexpected reply. Reopen /sandbox.")
@@ -81,6 +97,7 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     } finally {
       if (connection.current === api) {
         active.current = false
+        setSearching(false)
         setPending("")
       }
     }
@@ -109,6 +126,14 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     go(next)
   }
 
+  function search(target: Deployment) {
+    if (!target.region.trim()) {
+      setNotice("Enter the region where you want to look for Cipher images.")
+      return
+    }
+    void send({ action: "discover", profile: target.profile.trim(), region: target.region.trim() })
+  }
+
   type Row = { label: string; run?: () => void; value?: string; change?: (text: string) => void; placeholder?: string }
   const rows: Row[] = []
   const add = (label: string, run: () => void) => rows.push({ label, run })
@@ -119,16 +144,44 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
   let description = ""
   if (page === "menu" && state) {
     const unavailable = state.source === "Unavailable"
-    description = `${state.project}\n${unavailable ? "AWS settings unavailable" : state.source + " · " + state.preferred}\n`
-      + (state.destination ? `Uploads ${state.allowed ? "on" : "off"} for ${state.destination}\n` : "")
-      + (busy ? "Finish the current turn before switching modes. " : "AWS tools run in a filtered copy of this project. ")
-      + "Revocation stops new uploads to all images. Files already sent cannot be recalled."
+    const found = state.source === "Discovered"
+    const missing = state.source === "No images"
+    const failed = state.source === "Lookup failed"
+    const target = [state.account, state.profile || "Default credentials", state.region].filter(Boolean).join(" · ")
+    const single = state.pins.single
+    if (found) {
+      title = "Existing AWS sandbox"
+      description = target + "\n" + (single
+        ? `${single.image.split(":").at(-1)} · version ${single.version}\n${single.image}\n\n`
+        : `${Object.keys(state.pins).length} Cipher images found. Review the versions before choosing one.\n\n`)
+        + "Use only images you trust. Project uploads require separate permission."
+    } else if (missing) {
+      title = "Set up an AWS sandbox"
+      description = target + "\nNo Cipher images found here. Check the account and region before creating one.\n"
+        + "You can review the Terraform plan before applying it. AWS charges may apply."
+    } else if (failed) {
+      title = "Could not check AWS"
+      description = target + "\n" + (state.notice || "Retry the lookup or change your AWS profile and region.")
+    } else {
+      description = state.project + "\n" + (unavailable ? "AWS settings unavailable" :
+        state.source === "Unconfigured" ? "Choose an AWS region to look for an existing sandbox." :
+        state.source + " · " + state.preferred + " · " + target)
+        + (state.destination ? `\nUploads ${state.allowed ? "on" : "off"} for ${state.destination}` : "")
+        + (busy ? "\nFinish the current turn before switching modes." : "")
+    }
+    if (state.allowed || busy) description += "\nRevocation stops new uploads. Files already sent cannot be recalled."
     if (!busy) {
+      if (found && single) add("Trust and use existing sandbox", () => void send({ action: "save",
+        data: { profile: state.profile, region: state.region, pins: state.pins, override: state.override } }))
+      else if (found) add("Review existing images", () => edit("choose"))
+      else if (missing) add("Create new sandbox", () => edit("provision"))
+      else if (failed) add("Retry AWS lookup", () => search(state))
       add("Use Local", () => void send({ action: "local" }))
-      if (Object.keys(state.pins).length) add("Review AWS deployment", () => edit("choose"))
+      if (!found && Object.keys(state.pins).length) add("Review AWS deployment", () => edit("choose"))
       if (!shell && !unavailable) {
-        add("Enter an AWS image", () => edit("manual"))
-        add("Provision with Terraform", () => edit("provision"))
+        add("Change AWS profile or region", () => edit("target"))
+        add("Enter an image manually", () => edit("manual"))
+        if (state.managed) add("Update with Terraform", () => edit("provision"))
       }
     }
     if (!busy && state.destination && !state.allowed) add("Allow project uploads…", () => go("allow"))
@@ -150,19 +203,30 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
         setData({ ...data, override: cycle(["", ...pins], data.override) }))
     }
     add(shell ? "Use shell configuration" : "Trust and use AWS", () => void send({ action: "save", data }))
-  } else if (page === "manual" || page === "provision") {
-    field("AWS profile", data.profile, profile => setData({ ...data, profile }), "Default credentials")
-    field("Region", data.region, region => setData({ ...data, region }), "us-east-1")
-    if (page === "manual") {
+  } else if (page === "manual" || page === "provision" || page === "target") {
+    if (page !== "provision") {
+      field("AWS profile", data.profile, profile => setData({ ...data, profile }), "Default credentials")
+      field("Region", data.region, region => setData({ ...data, region }), "us-east-1")
+    }
+    if (page === "target") {
+      title = "Find an AWS sandbox"
+    description = "Find Cipher images in this account and region. Nothing is uploaded."
+      add("Find existing sandbox", () => search(data))
+    } else if (page === "manual") {
       title = "Use a deployed image"
       description = "Pin an image you trust. Cipher checks guest capabilities on first use and asks separately before uploading files."
       const pin = data.pins.single ?? { image: "", version: "" }
       field("Image ARN", pin.image, image => setData({ ...data, pins: { single: { ...pin, image } } }), "arn:aws:lambda:…")
       field("Version", pin.version, version => setData({ ...data, pins: { single: { ...pin, version } } }), "Pinned numeric version")
-      add("Trust and use AWS", () => void send({ action: "save", data }))
+      add("Trust and use AWS", () => {
+        if (!pin.image.trim()) { setIndex(2); setNotice("Enter an image ARN or go back to find an existing sandbox.") }
+        else if (!pin.version.trim()) { setIndex(3); setNotice("Enter the image version, for example 1.0.") }
+        else void send({ action: "save", data })
+      })
     } else {
       title = "Provision with Terraform"
-      description = "Package the Cipher runner, then use Terraform to plan a private S3 bucket, IAM roles and policies, and Lambda images. Builds, storage, logs and guests may cost money. No resources change until you approve the plan.\n"
+      description = [state?.account, data.profile || "Default credentials", data.region].filter(Boolean).join(" · ") + "\n"
+        + "Terraform will plan a private S3 bucket, IAM roles and policies, and Lambda images. Builds, storage, logs and guests may cost money. No resources change until you approve the plan.\n"
         + "Only enable namespaces for a reviewed runner. This grants ALL guest OS capabilities. Without verified isolation, commands stay disabled."
       field("Operator role", role, setRole, "Optional · attach the policy yourself")
       add("Toolchain    " + toolchain, () => setToolchain(cycle(profiles, toolchain)))
@@ -178,6 +242,21 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
   useKeyboard(key => {
     if (active.current) {
       key.preventDefault()
+      if (searching && (key.name === "escape" || key.ctrl && key.name === "c")) {
+        connection.current?.close()
+        connection.current = null
+        active.current = false
+        setSearching(false)
+        setPending("")
+        go("menu")
+        try {
+          connection.current = connect(originalWorkspace || workspace)
+          setState(previous => previous && { ...previous, source: "Lookup failed", notice: "AWS lookup cancelled.",
+            pins: {}, override: "", managed: false, account: undefined })
+        } catch {
+          setNotice("Reopen /sandbox to retry.")
+        }
+      }
       return
     }
     const name = key.name
@@ -199,7 +278,8 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
       else if (!key.ctrl && name.toLowerCase() === "a") setConfirm(true)
       else if (name === "return" && confirm) void send({ action: "apply", token: plan.token })
     } else if (page === "menu" && (name === "r" || name === "f5")) {
-      void send({ action: "status" })
+      if (state && ["Lookup failed", "Discovered", "No images"].includes(state.source)) search(state)
+      else void send({ action: "status" })
     } else if (rows.length) {
       if ((name === "left" || name === "right" || name === "space") && page !== "menu" && index < rows.length - 1) {
         rows[index].run?.()
@@ -212,17 +292,23 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     }
   })
 
+  if (searching) {
+    title = "Checking AWS"
+    description = pending
+  }
+  const descriptionRows = page === "review" ? undefined : visibleText(description).split("\n")
+    .reduce((count, line) => count + Math.max(1, Math.ceil(Bun.stringWidth(line) / Math.max(1, width - 4))), 0)
   const footer = page === "review" ? (confirm ? "Enter Apply  Esc Return to review" : "↑↓ Scroll  PgUp/PgDn Page  a Approve  Esc Cancel")
     : page === "provision" || page === "choose" ? "Tab Next  Space Toggle  PgUp/PgDn Scroll  Enter Continue  Esc Back"
-    : page === "manual" ? "Tab Next  Shift+Tab Previous  Enter Continue  Esc Back"
+    : page === "manual" || page === "target" ? "Tab Next  Shift+Tab Previous  Enter Continue  Esc Back"
     : "↑↓ Move  Enter Choose  " + (page === "menu" ? "r Refresh  " : "") + "Esc Back"
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={colors.background} paddingX={2} paddingY={1} gap={1}>
       <text fg={colors.accent} flexShrink={0}>CIPHER   /   {title}</text>
-      <scrollbox key={page} ref={scroll} flexGrow={1} minHeight={1} scrollX={false}>
+      <scrollbox key={page} ref={scroll} height={descriptionRows} flexShrink={1} flexGrow={page === "review" ? 1 : 0} minHeight={1} scrollX={false}>
         <text fg={colors.text} wrapMode="char">{visibleText(description)}</text>
       </scrollbox>
-      {rows.length > 0 && <box flexDirection="column" flexShrink={0}>
+      {!searching && rows.length > 0 && <box flexDirection="column" flexShrink={0}>
         {rows.map((row, position) => {
           const focused = position === index
           const tint = focused ? colors.accent : colors.text
@@ -236,8 +322,10 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
           )
         })}
       </box>}
-      {(pending || notice) && <text fg={colors.attention} flexShrink={0} maxHeight={3}>{visibleText(pending || notice)}</text>}
-      <text fg={colors.muted} flexShrink={0}>{pending ? "Please wait…" : footer}</text>
+      {page !== "review" && <box flexGrow={1} />}
+      {!searching && (pending || notice) &&
+        <text fg={colors.attention} flexShrink={0} maxHeight={3}>{visibleText(pending || notice)}</text>}
+      <text fg={colors.muted} flexShrink={0}>{searching ? "Esc cancel lookup" : pending ? "Please wait…" : footer}</text>
     </box>
   )
 }

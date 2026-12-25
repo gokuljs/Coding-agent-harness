@@ -7,8 +7,12 @@ import type { SandboxRequest, SandboxState } from "./sandbox-request"
 const image = "arn:aws:lambda:us-west-2:123456789012:microvm-image:example"
 const data = { profile: "work", region: "us-west-2", override: "", pins: { single: { image, version: "1" } } }
 const state = { ...data, source: "Saved", preferred: "cipher-python", project: "/repo", allowed: true, destination: image }
+const unconfigured = { ...state, pins: {}, source: "Unconfigured", allowed: false, destination: "" }
+const found = { ...state, source: "Discovered", account: "123456789012", allowed: false, destination: "" }
+const missing = { ...unconfigured, source: "No images", account: "123456789012" }
 
-async function display(initial: SandboxState, busy = false, width = 80) {
+async function display(initial: SandboxState, busy = false, width = 80,
+  discover: () => Promise<SandboxState> = async () => found) {
   const sent: SandboxRequest[] = []
   const done: string[] = []
   const ready = Promise.withResolvers<SandboxState>()
@@ -20,6 +24,7 @@ async function display(initial: SandboxState, busy = false, width = 80) {
           sent.push(input)
           switch (input.action) {
             case "status": return ready.promise
+            case "discover": return discover()
             case "local": return { mode: "local" }
             case "revoke": return { ...initial, allowed: false }
             case "plan": return { text: "Account 123456789012\nS3 bucket\n" + "resource\n".repeat(40), token: "plan" }
@@ -88,10 +93,10 @@ test("changing AWS images keeps project-wide revocation available", async () => 
 })
 
 test("entering an image requires explicit trust and never grants upload access", async () => {
-  const app = await display({ ...state, pins: {}, source: "Unconfigured", allowed: false, destination: "" })
+  const app = await display(unconfigured)
   try {
-    await app.wait("› Use Local")
-    app.down()
+    await app.wait("› Trust and use existing sandbox")
+    for (let i = 0; i < 3; i++) app.down()
     await app.enter()
     await app.wait("AWS profile")
     await app.enter()
@@ -101,40 +106,41 @@ test("entering an image requires explicit trust and never grants upload access",
     await app.paste("1")
     await app.enter()
     await app.wait("› Trust and use AWS")
-    expect(app.sent).toHaveLength(1)
+    expect(app.sent).toHaveLength(2)
     await app.enter()
-    expect(app.sent[1]).toEqual({ action: "save", data })
+    expect(app.sent[2]).toEqual({ action: "save", data })
     expect(app.done).toEqual(["microvm"])
   } finally { await app.close() }
 })
 
 test("Terraform plan has a persistent footer and Escape cancels without provisioning", async () => {
-  const app = await display(state, false, 120)
+  const app = await display(unconfigured, false, 120, async () => missing)
   try {
-    await app.wait("› Use Local")
-    for (let i = 0; i < 3; i++) app.down()
+    const menu = await app.wait("› Create new sandbox")
+    expect(menu).toContain("123456789012")
+    expect(menu).toContain("No Cipher images")
+    expect(menu).not.toContain("Trust and use")
     await app.enter()
-    await app.wait("AWS profile")
-    for (let i = 0; i < 5; i++) await app.enter()
+    await app.wait("Operator role")
+    for (let i = 0; i < 3; i++) await app.enter()
     await app.wait("› Build and review plan")
     await app.enter()
     const frame = await app.wait("Account 123456789012")
     expect(frame).toContain("a Approve")
     await app.enter()
-    expect(app.sent.map(item => item.action)).toEqual(["status", "plan"])
+    expect(app.sent.map(item => item.action)).toEqual(["status", "discover", "plan"])
     await app.escape()
-    await app.wait("› Use Local")
-    expect(app.sent.map(item => item.action)).toEqual(["status", "plan", "cancel"])
+    await app.wait("› Create new sandbox")
+    expect(app.sent.map(item => item.action)).toEqual(["status", "discover", "plan", "cancel"])
   } finally { await app.close() }
 })
 
 test("a separate confirmation applies the reviewed plan, then shows the output before saving", async () => {
-  const app = await display(state)
+  const app = await display(unconfigured, false, 80, async () => missing)
   try {
-    await app.wait("› Use Local")
-    for (let i = 0; i < 3; i++) app.down()
+    await app.wait("› Create new sandbox")
     await app.enter()
-    for (let i = 0; i < 6; i++) await app.enter()
+    for (let i = 0; i < 4; i++) await app.enter()
     await app.wait("Account 123456789012")
     app.press("a")
     await app.wait("Enter Apply")
@@ -142,5 +148,70 @@ test("a separate confirmation applies the reviewed plan, then shows the output b
     await app.wait("Trust and use AWS")
     expect(app.sent.at(-1)).toEqual({ action: "apply", token: "plan" })
     expect(app.done).toEqual([])
+  } finally { await app.close() }
+})
+
+test("a single existing image is ready to confirm without typing an ARN or granting uploads", async () => {
+  for (const width of [80, 150]) {
+    const app = await display(unconfigured, false, width)
+    try {
+      const frame = await app.wait("› Trust and use existing sandbox")
+      expect(frame).toContain(image)
+      expect(frame).toContain("example · version 1")
+      expect(frame).toContain("work · us-west-2")
+      expect(frame).not.toContain("Create new")
+      expect(app.sent).toEqual([{ action: "status" }, { action: "discover", profile: "work", region: "us-west-2" }])
+      expect(app.done).toEqual([])
+      await app.enter()
+      expect(app.sent.at(-1)).toEqual({ action: "save", data })
+      expect(app.done).toEqual(["microvm"])
+    } finally { await app.close() }
+  }
+})
+
+test("AWS errors offer retry and an alternate profile without suggesting creation", async () => {
+  let attempts = 0
+  const app = await display(unconfigured, false, 80, async () => ++attempts === 1 ?
+    { ...unconfigured, source: "Lookup failed", notice: "Sign in again." } : found)
+  try {
+    const frame = await app.wait("› Retry AWS lookup")
+    expect(frame).toContain("Sign in again.")
+    expect(frame).toContain("Change AWS profile or region")
+    expect(frame).not.toContain("Create new")
+    await app.enter()
+    await app.wait("› Trust and use existing sandbox")
+    expect(app.sent.map(i => i.action)).toEqual(["status", "discover", "discover"])
+    await app.escape()
+    expect(app.done).toEqual(["close"])
+  } finally { await app.close() }
+})
+
+test("a slow lookup can be cancelled without letting a stale reply change the menu", async () => {
+  const deferred = Promise.withResolvers<SandboxState>()
+  const app = await display(unconfigured, false, 80, () => deferred.promise)
+  try {
+    await app.wait("Esc cancel lookup")
+    await app.escape()
+    await app.wait("AWS lookup cancelled")
+    await act(async () => { deferred.resolve(found); await Bun.sleep(1) })
+    const menu = await app.wait("Retry AWS lookup")
+    expect(menu).not.toContain("Trust and use")
+    app.down()
+    await app.enter()
+    expect(app.done).toEqual(["local"])
+  } finally { await app.close() }
+})
+
+test("blank manual fields return focus to the missing ARN without sending a request", async () => {
+  const app = await display({ ...unconfigured, region: "" })
+  try {
+    await app.wait("Use Local")
+    app.down()
+    app.down()
+    await app.enter()
+    for (let i = 0; i < 5; i++) await app.enter()
+    const frame = await app.wait("Enter an image ARN")
+    expect(frame).toContain("› Image ARN")
+    expect(app.sent.map(i => i.action)).toEqual(["status"])
   } finally { await app.close() }
 })
