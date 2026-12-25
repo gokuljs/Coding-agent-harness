@@ -4,11 +4,12 @@ import asyncio
 import base64
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 from coding_agent.microvm import MicroVMTools, RemoteError, RemoteHTTPError
 from coding_agent.microvm_runner import Runner, RunnerHandler
@@ -44,6 +45,8 @@ class GuestCase(unittest.IsolatedAsyncioTestCase):
             return json.loads(data)
 
         self.main = MicroVMTools(self.host, "region", "arn:aws:lambda:region:image", "1", aws=self.aws, request=request)
+        self.enterContext(patch.dict(os.environ, XDG_CONFIG_HOME=self.enterContext(tempfile.TemporaryDirectory())))
+        self.main.request_upload = AsyncMock(return_value="approved")
         self.addAsyncCleanup(self.main.close)
 
 

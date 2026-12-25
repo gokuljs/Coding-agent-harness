@@ -1,3 +1,4 @@
+import { TextAttributes } from "@opentui/core"
 import { KeyCodes } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, spyOn, test } from "bun:test"
@@ -207,7 +208,7 @@ test("the wide agent list shares the transcript row and preserves focus across r
     })
     const wide = await terminal.waitForFrame((frame) => frame.includes("Check release"))
     expect(wide).toContain("Subagents")
-    expect(wide).toMatch(/●  Implementer +working/u)
+    expect(wide).toMatch(/[▛▜▟▙▣]  Implementer +working/u)
     expect(wide).toContain("Reading tests")
     await terminal.mockInput.typeText("continue")
     act(() => terminal.mockInput.pressTab())
@@ -527,8 +528,8 @@ test("the seven-row dashboard shows input usage, activity and model before the t
     const shortcuts = terminal.captureSpans().lines.at(-1)!.spans
     const enter = shortcuts.find((span) => span.text.includes("Enter"))
     const send = shortcuts.find((span) => span.text.includes("send"))
-    expect(enter?.fg.toInts()).toEqual([118, 216, 255, 255])
-    expect(send?.fg.toInts()).toEqual([166, 179, 205, 255])
+    expect(enter?.fg.toInts()).toEqual([132, 225, 206, 255])
+    expect(send?.fg.toInts()).toEqual([155, 164, 172, 255])
     act(() => {
       terminal.resize(48, 12)
       emit({ type: "approval_required", name: "edit", approval_id: "1", details: "Review this diff" })
@@ -572,7 +573,7 @@ test("long model IDs leave room for the local mode and usage in narrow terminals
     expect(usage).toContain("Local Sandbox pending")
     expect(usage).toContain("~60%")
     expect(phase).toContain("Model running")
-    expect(phase).toContain("0 active")
+    expect(phase).not.toContain("0 active")
     act(() => {
       emit({ ...context, model: "gpt-5-mini", used: 123456, capacity: 400000, input_limit: 396000 })
       emit({ type: "approval_state", active: true })
@@ -634,6 +635,42 @@ test("the smallest header keeps the sandbox result, timer, context and active co
   }
 })
 
+test("Ctrl+O restores tool IDs and repeat failures without sending the draft", async () => {
+  const { terminal, emit, sent } = await renderApp(88, 32)
+  const keys = terminal.mockInput
+  try {
+    const reason = "Command isolation unavailable."
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "sandbox_activity", label: "Tool requested", text: "Turn 1 · bash · call_123\npwd" })
+      emit({ type: "sandbox_activity", label: "Guest commands disabled", text: reason })
+      emit({ type: "error", message: "Tool error: " + reason })
+    })
+    const compact = await terminal.waitForFrame(f => f.includes("Ctrl+O details"))
+    expect(compact).toContain("bash  requested")
+    expect(compact).toContain("pwd")
+    expect(compact).not.toContain("call_123")
+    expect(compact).toContain("Guest commands disabled  ×2")
+    expect(compact.split(reason)).toHaveLength(2)
+    await keys.typeText("next step")
+    act(() => keys.pressKey("\x0f"))
+    const full = await terminal.waitForFrame(f => f.includes("Ctrl+O summary"))
+    expect(full).toContain("Turn 1 · bash · call_123")
+    expect(full.split(reason)).toHaveLength(3)
+    expect(full).toContain("next step")
+    act(() => keys.pressTab())
+    act(() => keys.pressKey("\x0f"))
+    const back = await terminal.waitForFrame(f => f.includes("Ctrl+O details"))
+    expect(back).toContain("▸ Transcript")
+    expect(back).not.toContain("call_123")
+    expect(back).toContain("next step")
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 test("only the busy indicator animates and reduced motion keeps the stage label and timer", async () => {
   const original = process.env.CIPHER_REDUCED_MOTION
   process.env.CIPHER_REDUCED_MOTION = "0"
@@ -645,17 +682,17 @@ test("only the busy indicator animates and reduced motion keeps the stage label 
     })
     const first = await terminal.waitForFrame((frame) => frame.includes("Running read_file 00:00"))
     const phase = (frame: string) => frame.split("\n")[6].trim()
-    expect(phase(first)).toMatch(/^⠋ Running read_file 00:00/)
+    expect(phase(first)).toMatch(/^[▛▜▟▙] Running read_file 00:00/)
     expect(first).toMatch(/TOOL CALLS +1/)
-    await act(async () => { await Bun.sleep(110) })
+    await act(async () => { await Bun.sleep(145) })
     await terminal.waitForFrame((frame) => phase(frame)[0] !== phase(first)[0])
     act(() => emit({ type: "status", phase: "approval" }))
     const waiting = await terminal.waitForFrame((frame) => frame.includes("! Approval needed"))
     expect(phase(waiting)).toBe("! Approval needed")
     process.env.CIPHER_REDUCED_MOTION = "1"
     act(() => emit({ type: "status", phase: "tool" }))
-    const reduced = await terminal.waitForFrame((frame) => phase(frame).startsWith("› Running read_file"))
-    expect(phase(reduced)).toMatch(/^› Running read_file 00:\d{2}/)
+    const reduced = await terminal.waitForFrame((frame) => phase(frame).startsWith("▣ Running read_file"))
+    expect(phase(reduced)).toMatch(/^▣ Running read_file 00:\d{2}/)
   } finally {
     if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
     else process.env.CIPHER_REDUCED_MOTION = original
@@ -750,6 +787,72 @@ test("unsuccessful stages have distinct symbols and text even without color", as
     expect(frame).toContain("× Running read · 30ms · Failed")
     expect(frame).toContain("! Waiting for approval · 300ms · Denied")
     expect(frame).toMatch(/– Running bash · .* · Interrupted/)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+const image = "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher-microvm"
+const upload = {
+  type: "approval_required", name: "upload_project", approval_id: "upload",
+  details: "Send filtered project files to AWS?\nProject: /work/example\n" +
+    `Destination: ${image} · version 1.0 · AWS profile default credentials\n` +
+    "This includes non-ignored new files and future sessions in this project's linked worktrees. " +
+    "AWS charges may apply. Revoke future uploads in /sandbox. Files already sent cannot be recalled.",
+} satisfies WorkerEvent
+
+test("project upload shows the full destination, consent scope and costs before the decision", async () => {
+  const { terminal, emit, sent } = await renderApp(68, 46)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(upload)
+    })
+    const frame = await terminal.waitForFrame(f => f.includes("Allow project"))
+    expect(frame).toContain("Review project upload")
+    expect(frame).toContain("Tab review")
+    expect(frame).toMatch(/Project +\/work\/example/)
+    expect(frame.replace(/\s+/g, "")).toContain(image)
+    expect(frame).toMatch(/Version +1\.0/)
+    expect(frame).toMatch(/AWS profile +default credentials/)
+    expect(frame.replace(/\s+/g, " ")).toContain("future sessions in this project's linked worktrees.")
+    expect(frame).toContain("AWS charges may apply.")
+    expect(frame).toContain("Revoke future uploads in /sandbox.")
+    expect(frame).toContain("Files already sent cannot be recalled.")
+    const question = terminal.captureSpans().lines.flatMap(l => l.spans).find(s => s.text.includes("Send filtered"))!
+    expect(question.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("narrow uploads scroll without changing the draft or the default decision", async () => {
+  const { terminal, emit, sent } = await renderApp(54, 24)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.mockInput.typeText("Save this draft")
+    act(() => emit(upload))
+    await terminal.waitForFrame(f => f.includes("Tab review"))
+    act(() => terminal.mockInput.pressTab())
+    const first = await terminal.waitForFrame(f => f.includes("▸ Deny"))
+    expect(first).toContain("Send filtered project files to AWS?")
+    expect(first).toContain("Allow project")
+    expect(first).toContain("PgUp/PgDn")
+    expect(first).toContain("/sandbox")
+    act(() => terminal.resize(34, 12))
+    const narrow = await terminal.waitForFrame(f => f.includes("▸ Deny") && !f.includes("AWS charges"))
+    expect(narrow).toContain("PgUp/PgDn")
+    expect(narrow).toContain("▸ Deny")
+    for (let i = 0; i < 24; i++) act(() => terminal.mockInput.pressKey("\x1b[6~"))
+    const bottom = await terminal.waitForFrame(f => f.includes("recalled."))
+    expect(bottom).toContain("▸ Deny")
+    expect(bottom).toContain("Save this draft")
+    expect(sent).toEqual([])
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "upload", approved: false }])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
@@ -1201,6 +1304,7 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   let closeWorker: ((reason: string) => void) | undefined
   const terminal = await testRender(
     <App
+      initialPanels={false}
       workspace={workspace}
       devLogPath={devLogPath}
       workerFor={(folder) => (handle, disconnected) => {
@@ -1407,6 +1511,195 @@ test("Escape interrupts a running verification and keeps the draft", async () =>
       { type: "cancel_verification" },
       { type: "prompt", text: "continue" },
     ])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("/usage shows the selected session breakdown without sending chat", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ ...usage, input_tokens: 980, output_tokens: 7, completed_agents: 3, partial: false,
+        models: [{ provider: "custom", model: "test", cost: 0.06, source: "estimate" }] })
+    })
+    await terminal.waitForFrame((frame) => frame.includes("987 tokens"))
+    await terminal.mockInput.typeText("/usage")
+    act(() => terminal.mockInput.pressEnter())
+    const frame = await terminal.waitForFrame((f) => f.includes("custom/test"))
+    expect(frame).toContain("980 in · 7 out")
+    expect(frame).toContain("3 subagents completed")
+    expect(frame).toContain("$0.06 estimated")
+    expect(frame).toContain("Infrastructure unknown")
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("the sidebar keeps the saved title before, during and after replay", async () => {
+  const saved = { id: "225a7f74".repeat(4), workspace: "/test", original_workspace: "/test",
+    title: "Fix the login page", model: "test", execution: "local" as const, updated_at: 100 }
+  let replay: ((event: WorkerEvent) => void) | undefined
+  const terminal = await testRender(
+    <App workspace="/test" onExit={() => {}} history={async () => [saved]}
+      workerFor={(_, id) => emit => {
+        if (id) replay = emit
+        else emit({ type: "status", phase: "idle" })
+        return { async send() {}, async close() {} }
+      }} />, { width: 156, height: 32, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    const initial = await terminal.waitForFrame(f => f.includes(saved.title))
+    expect(initial).not.toContain("225a7f74")
+    expect(replay).toBeUndefined()
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressKey("END"))
+    act(() => keys.pressEnter())
+    const opening = await terminal.waitForFrame(f => f.includes("Starting"))
+    expect(opening).toContain(saved.title)
+    expect(opening).not.toContain("225a7f74")
+    act(() => {
+      replay!({ type: "session_opened", id: saved.id, workspace: saved.workspace, model: saved.model, title: saved.title })
+      replay!({ type: "message", role: "user", text: "Latest request after compaction" })
+      replay!({ type: "status", phase: "idle" })
+    })
+    const loaded = await terminal.waitForFrame(f => f.includes("Latest request after compaction"))
+    expect(loaded).toContain("▏ " + saved.title)
+    expect(loaded).not.toContain("225a7f74")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("two live chats keep separate drafts and approvals through resize and disconnect", async () => {
+  const workers: { emit: (e: WorkerEvent) => void; disconnect: (why: string) => void; sent: WorkerRequest[]; closed: boolean }[] = []
+  const terminal = await testRender(
+    <App workspace="/test" workerFor={() => (emit, disconnect) => {
+      const item = { emit, disconnect, sent: [] as WorkerRequest[], closed: false }
+      workers.push(item)
+      return { async send(request) { item.sent.push(request) }, async close() { item.closed = true } }
+    }} onExit={() => {}} />, { width: 120, height: 40, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    act(() => workers[0].emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes("Ready"))
+    await keys.typeText("Login draft")
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations"))
+    act(() => keys.pressEnter())
+    expect(workers).toHaveLength(2)
+    act(() => workers[1].emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes("Ready") && !f.includes("Login draft"))
+    await keys.typeText("Billing draft")
+    const review = { type: "approval_required", approval_id: "same", name: "bash" } as const
+    act(() => {
+      workers[0].emit({ ...review, details: "Login request" })
+      workers[1].emit({ ...review, details: "Billing request" })
+      terminal.resize(80, 24)
+    })
+    const narrow = await terminal.waitForFrame(f => f.includes("Billing request") && f.includes("waiting for approval"))
+    expect(narrow).not.toContain("Login request")
+    expect(narrow).toContain("Billing draft")
+    act(() => keys.pressTab())
+    act(() => keys.pressEnter())
+    expect(workers[0].sent.filter(e => e.type !== "changes")).toHaveLength(0)
+    expect(workers[1].sent.filter(e => e.type !== "changes")).toEqual([{ type: "approval", approval_id: "same", approved: false }])
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressKey("END"))
+    act(() => keys.pressEnter())
+    act(() => workers[1].disconnect("gone"))
+    const restored = await terminal.waitForFrame(f => f.includes("Login request") && f.includes("Login draft"))
+    expect(restored).not.toContain("gone")
+    expect(workers[0].closed).toBe(false)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("an open diff yields to the focused list on narrow screens and restores on resize", async () => {
+  const { terminal, emit, sent } = await renderApp(120, 40)
+  const keys = terminal.mockInput
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes("Ready"))
+    await keys.typeText("still here")
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressKey("\x07"))
+    await terminal.waitForFrame(f => f.includes("▸ changes") && f.includes("conversations"))
+    expect(sent).toEqual([{ type: "changes" }])
+    act(() => emit({ type: "changes", truncated: true, files: [
+      { path: "src/app.tsx", text: "-before\n+after", owned: true },
+      { path: "long/".repeat(12) + "image.png", text: "Binary file", owned: false },
+    ] }))
+    const wide = await terminal.waitForFrame(f => f.includes("+ after"))
+    expect(wide).toContain("Verified session edit")
+    act(() => keys.pressArrow("down"))
+    act(() => terminal.resize(80, 24))
+    const narrow = await terminal.waitForFrame(f => f.includes("Binary file"))
+    expect(narrow).not.toContain("+ new conversation")
+    expect(narrow).toContain("still here")
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations") && !f.includes("Binary file"))
+    act(() => terminal.resize(120, 40))
+    await terminal.waitForFrame(f => f.includes("▸ conversations") && f.includes("changes"))
+    await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
+    await terminal.waitForFrame(f => f.includes("▸ Message"))
+    act(() => keys.pressEnter())
+    expect(sent.at(-1)).toEqual({ type: "prompt", text: "still here" })
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("finishing memory review still warns before losing an unapplied patch", async () => {
+  const { terminal, emit, exited } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "publication", state: "review", turn: 1, verified: false, files: 1 })
+    })
+    act(() => emit({ type: "exit_ready" }))
+    await terminal.waitForFrame(frame => frame.includes("unapplied changes"))
+    expect(exited()).toBe(false)
+    act(() => terminal.mockInput.pressKey("y"))
+    expect(exited()).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("a verified conflict still defaults to deny and needs a separate merge approval", async () => {
+  const { terminal, emit, sent } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "merge_state", state: "denied", message: "Declined. Use /merge to retry." })
+    })
+    await terminal.waitForFrame(frame => frame.includes("Declined. Use /merge"))
+    await terminal.mockInput.typeText("/merge")
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "merge" }])
+    act(() => {
+      emit({ type: "merge_state", state: "checking", message: "Checking the combined result." })
+      emit({ type: "approval_required", approval_id: "merge", name: "merge_conflict",
+        details: "main · Verified\n-parent\n+both", allow_all: true })
+    })
+    const frame = await terminal.waitForFrame(text => text.includes("Merge locally"))
+    expect(frame).toContain("Review resolved conflict")
+    expect(frame).not.toContain("Approve all")
+    act(() => terminal.mockInput.pressTab())
+    await terminal.waitForFrame(text => text.includes("▸ Deny"))
+    act(() => terminal.mockInput.pressArrow("right"))
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent.at(-1)).toEqual({ type: "approval", approval_id: "merge", approved: true })
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

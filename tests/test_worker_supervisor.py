@@ -18,12 +18,12 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         self.tools = [tool.name for tool in tools]
         return ModelResponse([TextPart("ready")])
 
-    async def serve(self, settings):
+    async def serve(self, settings, saved=None, before=b"", expected=0):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         read, write = os.pipe()
         reader = self.enterContext(os.fdopen(read, "rb"))
         writer = self.enterContext(os.fdopen(write, "wb", buffering=0))
-        writer.write(b'{"type":"prompt","text":"inspect"}\n')
+        writer.write(before + b'{"type":"prompt","text":"inspect"}\n')
         events = []
 
         def emit(event):
@@ -34,8 +34,45 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         with (patch.object(worker.sys, "stdin", SimpleNamespace(buffer=reader)),
               patch.object(worker, "_emit", emit)):
             async with asyncio.timeout(5):
-                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings), 0)
+                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings, saved=saved), expected)
         return events
+
+    async def test_fresh_chat_rejects_a_changed_endpoint_before_the_first_prompt(self):
+        events = await self.serve(
+            {"CODING_AGENT_PROVIDER": "self-hosted", "CODING_AGENT_MODEL": "test",
+             "CODING_AGENT_BASE_URL": "https://different.example/v1"},
+            before=b'{"type":"bind_model","provider":"self-hosted","model":"test","endpoint":"https://old.example/v1"}\n',
+            expected=1,
+        )
+        self.assertFalse(hasattr(self, "tools"))
+        self.assertIn("Review the destination", events[-1]["message"])
+        self.assertFalse(any(e.get("role") == "user" for e in events))
+
+    async def test_switch_decisions_stay_out_of_chat_and_keep_the_original_project(self):
+        data = SimpleNamespace(workspace=Path("/tmp/child"), original_workspace=Path("/tmp/project"),
+                               model="example", restore=lambda _: None, transcript=lambda: [])
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
+        with patch("coding_agent.switching.switch_model") as switch:
+            events = await self.serve({}, saved, (
+                b'{"type":"switch_model","choice":"fresh"}\n'
+                b'{"type":"switch_model","choice":"continue"}\n'))
+        switch.assert_called_once()
+        self.assertEqual(switch.call_args.args[-1]["choice"], "continue")
+        opened, = [event for event in events if event["type"] == "session_opened"]
+        self.assertEqual(opened["original_workspace"], "/tmp/project")
+        self.assertEqual([e["text"] for e in events if e.get("role") == "user"], ["inspect"])
+
+    async def test_identity_arrives_before_restored_messages(self):
+        message = {"type": "message", "role": "user", "text": "history"}
+        data = SimpleNamespace(workspace=Path("/tmp/repo"), model="example", title="Fix login",
+                               restore=lambda _: None, transcript=lambda: [message])
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
+        events = await self.serve({}, saved)
+        opened = {"type": "session_opened", "id": saved.id, "workspace": str(data.workspace),
+                  "model": data.model, "title": "Fix login"}
+        self.assertLess(events.index(opened), events.index(message))
+        self.assertIn({"type": "publication", "turn": 1, "state": "unchanged",
+                       "verified": False, "files": 0}, events)
 
     async def test_normal_worker_offers_delegation_and_reports_usage(self):
         events = await self.serve({})

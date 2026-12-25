@@ -65,6 +65,21 @@ test("usage reports preserve unknown prices and independent totals", () => {
   }
 })
 
+test("fresh workers can report zero or unknown token counts", () => {
+  const usage = {
+    type: "usage", prompt_id: "", tokens: 0, model_cost: null, infrastructure_cost: 0, elapsed_ms: 0,
+    models: [], input_tokens: 0, output_tokens: 0, partial: false, completed_agents: 0,
+  } satisfies WorkerEvent
+  expect(parseWorkerEvent(JSON.stringify(usage))).toEqual(usage)
+  for (const field of ["input_tokens", "output_tokens"]) {
+    const unknown = { ...usage, [field]: null }
+    expect(parseWorkerEvent(JSON.stringify(unknown))).toEqual(unknown)
+    for (const value of [-1, 0.5, "0", undefined]) {
+      expect(() => parseWorkerEvent(JSON.stringify({ ...usage, [field]: value }))).toThrow("Invalid usage breakdown")
+    }
+  }
+})
+
 test("worker events survive fragmented lines and UTF-8 across chunks", async () => {
   const events: WorkerEvent[] = []
   const bytes = new TextEncoder().encode(
@@ -210,4 +225,28 @@ test("verification events carry bounded counts and no raw output", () => {
   const event: WorkerEvent = { type: "verification", name: "tests", status: "passed", duration_ms: 1, existing: 0, repairs: 0 }
   expect(parseWorkerEvent(JSON.stringify({ ...event, stdout: "private" }))).toEqual(event)
   expect(() => parseWorkerEvent(JSON.stringify({ ...event, existing: -1 }))).toThrow()
+})
+
+test("session identity precedes transcript replay and stays separate from chat text", () => {
+  const event = { type: "session_opened", id: "a".repeat(32), workspace: "/tmp/repo", model: "example" } as const
+  expect(parseWorkerEvent(JSON.stringify({ ...event, secret: "hidden" }))).toEqual(event)
+  const titled = { ...event, title: "Fix the login page" }
+  expect(parseWorkerEvent(JSON.stringify(titled))).toEqual(titled)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, title: 7 }))).toThrow()
+  expect(() => parseWorkerEvent(JSON.stringify({ ...event, id: "../bad" }))).toThrow()
+})
+
+test("a resumed worktree keeps its original project for future siblings", () => {
+  const opened = { type: "session_opened", id: "a".repeat(32), model: "example",
+    workspace: "/tmp/child", original_workspace: "/tmp/project" } as const
+  expect(parseWorkerEvent(JSON.stringify(opened))).toEqual(opened)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...opened, original_workspace: 4 }))).toThrow()
+})
+
+test("merge retries and worker status stay separate from chat", () => {
+  expect(parseSubmission("/merge")).toEqual({ type: "merge" })
+  expect(() => parseSubmission("/merge anything")).toThrow()
+  const state = { type: "merge_state", state: "waiting", message: "Parent is busy." } as const
+  expect(parseWorkerEvent(JSON.stringify(state))).toEqual(state)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...state, state: "unknown" }))).toThrow()
 })

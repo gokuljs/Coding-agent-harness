@@ -1,3 +1,4 @@
+import { resolve } from "node:path"
 import { parseWorkerEvent, type WorkerEvent, type WorkerRequest } from "./protocol"
 
 export interface WorkerConnection {
@@ -102,11 +103,14 @@ export function workerLauncher(
           }
           // Let the worker finalize the tape and flush pending traces before terminating it.
           const gracePeriod = remoteExecution ? 20000 : 3000
-          for (const [timeout, signal] of [[gracePeriod, "SIGTERM"], [500, "SIGKILL"]] as const) {
-            if (await Promise.race([child.exited.then(() => true), Bun.sleep(timeout).then(() => false)])) return
-            child.kill(signal)
+          const terminate = setTimeout(() => child.kill("SIGTERM"), gracePeriod)
+          const force = setTimeout(() => child.kill("SIGKILL"), gracePeriod + 500)
+          try {
+            await child.exited
+          } finally {
+            clearTimeout(terminate)
+            clearTimeout(force)
           }
-          await child.exited
         })()
         return closing
       },
@@ -131,4 +135,68 @@ async function* decodeText(stream: ReadableStream<Uint8Array>): AsyncGenerator<s
 
 export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error."
+}
+
+export async function savedChats(project: string, workspace: string): Promise<import("./sessions").SavedChat[]> {
+  const process = Bun.spawn({
+    cmd: ["uv", "run", "--project", project, "--locked", "coding-agent-worker",
+      "--list-sessions", "--include-titles", "--workspace", workspace],
+    cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
+  })
+  const [code, text] = await Promise.all([process.exited, new Response(process.stdout).text()])
+  const response = JSON.parse(text)
+  if (code !== 0 || response.type !== "sessions" || !Array.isArray(response.items)) throw new Error("History unavailable")
+  return response.items
+}
+
+type Preview = (signal: AbortSignal) => Promise<Extract<WorkerEvent, { type: "changes" }>>
+
+export function checkoutPreview(project: string, workspace: string): Preview {
+  const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
+  return async signal => {
+    const child = Bun.spawn({
+      cmd: [python, "-I", "-m", "coding_agent.checkout_preview", workspace],
+      cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore", signal,
+    })
+    const [code, text] = await Promise.all([child.exited, new Response(child.stdout).text()])
+    const event = parseWorkerEvent(text)
+    if (code !== 0 || event.type !== "changes") throw new Error("Changes unavailable.")
+    return event
+  }
+}
+
+// Showing a diff on launch must never reserve a checkout ahead of a resume.
+export function deferredWorker(launch: StartWorker, preview: Preview): StartWorker {
+  return (receive, disconnected) => {
+    let child: WorkerConnection | undefined
+    let reading: AbortController | undefined
+    let closed = false
+    receive({ type: "status", phase: "idle" })
+    return {
+      async send(request) {
+        if (closed) throw new Error("This session is closed.")
+        if (!child && request.type === "changes") {
+          if (reading) return
+          const controller = reading = new AbortController()
+          try {
+            const event = await preview(controller.signal)
+            if (!controller.signal.aborted) receive(event)
+          } catch {
+            if (!controller.signal.aborted) receive({ type: "changes", files: [], truncated: false, error: true })
+          } finally {
+            reading = undefined
+          }
+          return
+        }
+        if (!child && request.type === "prepare_workspace_switch") {
+          receive({ type: "workspace_switch_ready" })
+          return
+        }
+        reading?.abort()
+        child ??= launch(receive, disconnected)
+        await child.send(request)
+      },
+      async close() { closed = true; reading?.abort(); await child?.close() },
+    }
+  }
 }

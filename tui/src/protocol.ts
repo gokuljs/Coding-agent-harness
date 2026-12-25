@@ -1,6 +1,11 @@
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
+  | { type: "bind_model"; provider: string; model: string; endpoint: string; region: string }
+  | { type: "merge" }
+  | { type: "switch_model"; provider: string; model: string; endpoint: string; region: string; choice: "continue" | "fresh" }
+  | { type: "tracing_changed"; enabled: boolean }
+  | { type: "changes" }
   | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }
   | { type: "prompt"; text: string }
@@ -79,7 +84,13 @@ export type Agent = {
   repairs?: number
 }
 
+export type ModelCost = { provider: string; model: string; cost: number | null; source: "usage" | "estimate" | "unknown" }
 export type SessionUsage = {
+  input_tokens?: number | null
+  output_tokens?: number | null
+  completed_agents?: number
+  partial?: boolean
+  models?: ModelCost[]
   type: "usage"
   prompt_id: string
   elapsed_ms: number
@@ -88,7 +99,23 @@ export type SessionUsage = {
   infrastructure_cost: number | null
 }
 
+const publications = ["review", "unchanged", "denied", "failed", "cancelled", "applied"] as const
+const mergeStates = ["waiting", "checking", "blocked", "denied", "integrated"] as const
+
+export type ChangedFile = {
+  path: string
+  text: string
+  owned: boolean
+  status?: "A" | "M" | "D"
+  additions?: number
+  deletions?: number
+}
+
 export type WorkerEvent =
+  | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
+  | { type: "changes"; branch?: string; files: ChangedFile[]; truncated: boolean; error?: boolean }
+  | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
+  | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string; title?: string }
   | Agent
   | SessionUsage
   | Verification
@@ -121,6 +148,20 @@ function cost(value: unknown): value is number | null {
   return value === null || (typeof value === "number" && Number.isFinite(value) && value >= 0)
 }
 
+function breakdown(data: Record<string, unknown>) {
+  if (data.models === undefined) return {}
+  if (!Array.isArray(data.models) || (data.input_tokens !== null && !count(data.input_tokens))
+      || (data.output_tokens !== null && !count(data.output_tokens))
+      || typeof data.partial !== "boolean" || !count(data.completed_agents)) throw new Error("Invalid usage breakdown.")
+  const models = data.models.map((item): ModelCost => {
+    if (!item || typeof item.provider !== "string" || typeof item.model !== "string" || !cost(item.cost)
+        || !["usage", "estimate", "unknown"].includes(item.source)) throw new Error("Invalid model cost.")
+    return { provider: item.provider, model: item.model, cost: item.cost, source: item.source }
+  })
+  return { models, input_tokens: data.input_tokens, output_tokens: data.output_tokens,
+    partial: data.partial, completed_agents: data.completed_agents }
+}
+
 function strings(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === "string")
 }
@@ -145,6 +186,40 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     return field
   }
   switch (data.type) {
+    case "merge_state": {
+      const state = mergeStates.find(s => s === data.state)
+      if (state) return { type: data.type, state, message: string("message") }
+      break
+    }
+    case "changes":
+      if (!Array.isArray(data.files) || data.files.length > 100 || typeof data.truncated !== "boolean") break
+      return {
+        type: data.type, truncated: data.truncated, error: data.error === true,
+        ...(data.branch !== undefined && { branch: string("branch") }),
+        files: data.files.map((file): ChangedFile => {
+          if (!file || typeof file.path !== "string" || typeof file.text !== "string" || typeof file.owned !== "boolean")
+            throw new Error("Invalid file preview.")
+          const preview = { path: file.path, text: file.text, owned: file.owned }
+          if (file.status === undefined && file.additions === undefined && file.deletions === undefined) return preview
+          if (!["A", "M", "D"].includes(file.status) || !count(file.additions) || !count(file.deletions))
+            throw new Error("Invalid change totals.")
+          return { ...preview, status: file.status, additions: file.additions, deletions: file.deletions }
+        }),
+      }
+    case "publication": {
+      const state = publications.find((s) => s === data.state)
+      if (state && count(data.turn) && count(data.files) && typeof data.verified === "boolean") {
+        return { type: data.type, turn: data.turn, state, files: data.files, verified: data.verified }
+      }
+      break
+    }
+    case "session_opened":
+      if (/^[0-9a-f]{32}$/.test(string("id")) && string("workspace")) {
+        return { type: data.type, id: string("id"), workspace: string("workspace"), model: string("model"),
+          ...(data.title !== undefined && { title: string("title") }),
+          ...(data.original_workspace !== undefined && { original_workspace: string("original_workspace") }) }
+      }
+      break
     case "agent": {
       const status = agentStates.find((state) => state === data.status)
       if (status && string("id") && strings(data.files) && strings(data.checks) &&
@@ -164,7 +239,7 @@ export function parseWorkerEvent(line: string): WorkerEvent {
       if (count(data.elapsed_ms) && count(data.tokens) && cost(data.model_cost) && cost(data.infrastructure_cost)) {
         return {
           type: data.type, prompt_id: string("prompt_id"), elapsed_ms: data.elapsed_ms, tokens: data.tokens,
-          model_cost: data.model_cost, infrastructure_cost: data.infrastructure_cost,
+          model_cost: data.model_cost, infrastructure_cost: data.infrastructure_cost, ...breakdown(data),
         }
       }
       break
@@ -273,6 +348,8 @@ function boundText(text: string, limit: number, suffix: string): string {
 export function parseSubmission(text: string): WorkerRequest | undefined {
   const draft = text.trim()
   if (!draft) return
+  if (draft === "/merge") return { type: "merge" }
+  if (/^\/merge\s/u.test(draft)) throw new Error("Use /merge without arguments.")
   if (draft === "/verify cancel") return { type: "cancel_verification" }
   if (draft === "/cancel") return { type: "cancel_prompt" }
   if (draft === "/apply") return { type: "apply_patch" }

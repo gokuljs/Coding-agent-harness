@@ -174,6 +174,8 @@ class Supervisor:
 
     def _event(self, data):
         key = data["id"]
+        if data["status"] == "completed":
+            self.spending.completed(key)
         self.events[key] = data
         event = {**data, "prompt_id": self.prompt_id, **self.spending.usage(key),
                  "repairs": self.repairs.get(key, 0),

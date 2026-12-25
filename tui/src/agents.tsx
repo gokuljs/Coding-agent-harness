@@ -2,6 +2,7 @@ import type { ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { useRef } from "react"
 import { colors, visibleText } from "./display"
+import { BoxLoader } from "./loader"
 import type { Agent, SessionUsage } from "./protocol"
 
 export function updateAgent(agents: Agent[], event: Agent) {
@@ -12,10 +13,10 @@ export function updateAgent(agents: Agent[], event: Agent) {
 }
 
 // Keep problems and unfinished work above completed tasks in the limited space.
-const railStates: Record<Agent["status"], [string, string, string]> = {
+const railStates: Record<Agent["status"], [string | null, string, string]> = {
   failed: ["×", "failed", colors.error],
   blocked: ["!", "blocked", colors.attention],
-  running: ["●", "working", colors.running],
+  running: [null, "working", colors.running],
   waiting: ["◌", "waiting", colors.attention],
   queued: ["·", "queued", colors.muted],
   completed: ["✓", "done", colors.success],
@@ -44,7 +45,7 @@ export function AgentRail({ agents, focused, rows }: { agents: Agent[]; focused:
         return (
           <box key={agent.id} flexDirection="column" height={2}>
             <box flexDirection="row" gap={2} height={1}>
-              <text fg={color} flexShrink={0}>{symbol}</text>
+              {symbol === null ? <BoxLoader color={color} /> : <text fg={color} flexShrink={0}>{symbol}</text>}
               <text fg={colors.text} flexGrow={1} truncate wrapMode="none">{singleLine(agent.role)}</text>
               <text fg={color} flexShrink={0}>{label}</text>
             </box>
@@ -109,6 +110,16 @@ function price(amount: number | null) {
   if (amount === null) return "unknown"
   if (amount > 0 && amount < 0.000001) return "<$0.000001"
   return `$${Number(amount.toFixed(6))}`
+}
+
+export function usageDetails(usage: SessionUsage) {
+  const estimated = usage.models?.some((m) => m.source === "estimate")
+  return [
+    usage.partial ? "Older session · partial breakdown" : `${usage.input_tokens ?? "?"} in · ${usage.output_tokens ?? "?"} out`,
+    `${usage.tokens} tokens · ${usage.completed_agents ?? "?"} subagents completed`,
+    `API ${price(usage.model_cost)}${estimated ? " estimated" : ""} · Infrastructure ${price(usage.infrastructure_cost)}${usage.infrastructure_cost ? " estimated" : ""}`,
+    ...(usage.models ?? []).map((m) => `${m.provider}/${m.model} · ${price(m.cost)}${m.source === "estimate" ? " estimated" : ""}`),
+  ].join("\n")
 }
 
 function usageLine({ elapsed_ms, tokens }: Agent | SessionUsage) {

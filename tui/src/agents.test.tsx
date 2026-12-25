@@ -35,7 +35,7 @@ test("the rail keeps problems and active work visible before completed tasks whe
   expect(frame).toContain("/agents")
   expect(frame).toMatch(/×  Tester +failed\s+.*Tests failed/)
   expect(frame).toMatch(/!  Writer +blocked/)
-  expect(frame).toMatch(/●  Explorer +working\s+.*Reading tests/)
+  expect(frame).toMatch(/[▛▜▟▙▣]  Explorer +working\s+.*Reading tests/)
   expect(frame).toContain("+2 more")
   expect(frame).not.toContain("Planner")
   expect(agents[0]?.role).toBe("Planner")

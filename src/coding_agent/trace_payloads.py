@@ -41,6 +41,7 @@ _SECRET = re.compile(
     r"|(?i:\b(?:Bearer|Basic))[ \t]+[A-Za-z0-9._~+/=-]{8,}"
     r"|\b(?:sk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
     r"|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}"
+    r"|wk-[A-Za-z0-9_-]+\.ws-[A-Za-z0-9_-]+"
     r"|AIza[A-Za-z0-9_-]{20,}|pylf_v\d+_[A-Za-z0-9_-]{12,})"
 )
 

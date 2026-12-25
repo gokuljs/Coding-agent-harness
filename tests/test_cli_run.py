@@ -101,8 +101,8 @@ class RunCommand(unittest.TestCase):
     def test_untrusted_guest_is_rejected_before_upload(self):
         self.settings.update(CIPHER_MICROVM_IMAGE_ARN="arn:aws:lambda:region:1:microvm-image:unknown",
                              CIPHER_MICROVM_IMAGE_VERSION="1")
-        with patch.dict(os.environ, {}, clear=True), patch("coding_agent.microvm.MicroVMTools._initialize") as upload:
-            os.environ["XDG_STATE_HOME"] = str(self.state)
+        env = {"XDG_STATE_HOME": str(self.state), "XDG_CONFIG_HOME": str(self.state / "config")}
+        with patch.dict(os.environ, env, clear=True), patch("coding_agent.microvm.MicroVMTools._initialize") as upload:
             code, text = self.invoke("inspect", "--execution", "microvm")
         self.assertEqual(code, 2, text)
         self.assertIn("Pin the MicroVM image", text)
@@ -232,6 +232,19 @@ class RunCommand(unittest.TestCase):
 
         self.assertEqual(launch().stdout.splitlines()[-3:], ["cipher", "--resume", "id"])
         self.assertIn("Set CIPHER_BUN", launch("--workspace", str(self.workspace)).stderr)
+
+    def test_preview_starts_the_terminal_without_running_the_backend(self):
+        bun = self.state / "bun"
+        bun.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        bun.chmod(0o700)
+        uv = self.state / "uv"
+        uv.write_text("#!/bin/sh\nexit 99\n")
+        uv.chmod(0o700)
+        env = dict(os.environ, PATH=f"{self.state}:{os.environ['PATH']}", CIPHER_BUN=str(bun))
+        preview = subprocess.run([cli.CHECKOUT / "start.sh", "--preview"], cwd=self.state,
+                                 env=env, capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(preview.stdout.splitlines()[-3:],
+                         ["--no-env-file", str(cli.CHECKOUT / "tui/src/main.tsx"), "--preview"])
 
     def test_switch_to_interactive_restores_approval_then_back_to_cli(self):
         _, output = self.invoke("first request", "--model", "chosen", "--output", "json")

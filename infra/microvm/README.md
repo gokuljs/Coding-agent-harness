@@ -1,5 +1,21 @@
 # Cipher MicroVM infrastructure
 
+## Configure AWS in the terminal
+
+Open `/sandbox` from chat or choose AWS during first launch. Cipher checks shell settings, saved image versions and local Terraform outputs first. If none supply an image, it checks the selected AWS account and region for `cipher-microvm` and the named toolchain images. Choose **Change AWS profile or region** to look elsewhere.
+
+- **Trust and use existing sandbox** saves the displayed image ARN and active version. Check the account and region before confirming. With multiple images, choose **Review existing images** to inspect the available toolchains. **Review AWS deployment** reopens a previously configured deployment.
+- **Create new sandbox** appears after a successful lookup finds no matching images. Cipher checks again before planning. Review the Terraform plan, charges and guest privileges. Press **a**, then **Enter** to apply. **Esc** cancels review. Keep the private Terraform state directory shown on screen for future updates or cleanup.
+- **Retry AWS lookup** appears if Cipher cannot verify the account or list images. Check your sign-in, region and permission to list Lambda MicroVM images. If your operator role only allows running guests, or your image has a custom name, use **Enter an image manually** with its ARN and numeric version.
+
+Shell image settings take precedence over private settings. The checkout's `.env` cannot select a trusted AWS image. After `/reset`, an existing AWS image remains deployed and can be found again in its original account and region.
+
+Selecting an image leaves project uploads off until you grant permission. Cipher checks the grant again before sending files. Linked sessions share that project permission for the approved destination. Each session uses its own guest. Unattended runs require an existing grant.
+
+Use **Revoke project uploads** to block new uploads across destinations. Files already sent stay in their guests. Before closing a chat, use `/apply` there to review any guest changes you want to keep. Resuming a conversation cannot restore an expired guest.
+
+## Deploy with the Terraform CLI
+
 This configuration provisions a private bucket for the runner ZIP, its image build role, the reusable Lambda MicroVM image, and a policy for Cipher's AWS identity. Lambda uses the ZIP to build the image. Uploading a ZIP with different contents selects a new S3 object key.
 
 Provide these values when you deploy from this directory.
@@ -17,7 +33,7 @@ Set `CIPHER_MICROVM_REGION`, `CIPHER_MICROVM_IMAGE_ARN`, and `CIPHER_MICROVM_IMA
 
 ## Isolated guest commands
 
-Pin `CIPHER_MICROVM_IMAGE_ARN` and its numeric `CIPHER_MICROVM_IMAGE_VERSION` in the launching shell or use the approved profiles below. A single image configured only in a project `.env` still requires individual approvals and receives no personal registry settings.
+Pin `CIPHER_MICROVM_IMAGE_ARN` and its numeric `CIPHER_MICROVM_IMAGE_VERSION` in the launching shell, approve the deployment in `/sandbox`, or use the approved profiles below. Cipher ignores image pins in a project `.env`.
 
 For a freshly built, reviewed runner, set `enable_runner_namespaces = true` in your Terraform inputs and pin the resulting image versions on the host. This opt-in applies to all configured profiles. The [AWS provider](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/resources/lambdamicrovms_image) offers only the `ALL` additional OS capabilities option. It gives the trusted runner broad privileges inside the guest, so a compromised runner could control the guest. The default is off. Keep project code and credentials out of the image build.
 

@@ -2,8 +2,10 @@ import { createCliRenderer } from "@opentui/core"
 import { createRoot } from "@opentui/react"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { App } from "./app"
-import { errorText, workerLauncher } from "./worker"
+import { Bootstrap } from "./bootstrap"
+import { Preview } from "./preview"
+import { setupRequest } from "./setup"
+import { checkoutPreview, deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
 async function main() {
@@ -12,33 +14,43 @@ async function main() {
       workspace: { type: "string", short: "w" },
       execution: { type: "string" },
       resume: { type: "string" },
+      preview: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
   })
   if (values.help) {
     console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--resume <id>] [--dev]")
+    console.log("Run ./start.sh --preview to try a sample chat, upload review and Git diff without an account.")
     console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
-    console.log("In Cipher, /workspace <directory> starts a fresh session in that folder.")
+    console.log("First launch connects a model. Use /settings, /model and /sandbox to change preferences.")
+    console.log("Ctrl+N creates a chat. Ctrl+B switches conversations. Ctrl+G opens the Git diff.")
+    console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
+    console.log("Use /reset to clear Cipher’s saved credentials and preferences and reopen setup.")
     return
+  }
+  if (values.execution !== undefined && values.execution !== "local" && values.execution !== "microvm") {
+    throw new Error("Choose --execution local or --execution microvm.")
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Launch the coding agent in an interactive terminal.")
   }
-  const workspace = resolveWorkspace(values.workspace)
+  const workspace = values.preview ? "" : resolveWorkspace(values.workspace)
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url))
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
-  let resume = values.resume
+  const history = (folder: string) => savedChats(projectRoot, folder)
   renderer.once("destroy", () => root.unmount())
-  root.render(
-    <App
+  root.render(values.preview ? <Preview onExit={() => renderer.destroy()} /> :
+    <Bootstrap
+      requestFor={folder => setupRequest(projectRoot, folder)}
+      execution={values.execution}
       workspace={workspace}
-      workerFor={(folder) => (receive, disconnected) => {
-        // A workspace switch always starts a new session.
-        const launch = workerLauncher(projectRoot, folder, devLogPath, values.execution, resume)
-        resume = undefined
-        return launch(receive, disconnected)
+      history={history}
+      resume={values.resume}
+      workerFor={(folder, resume, mode, eager) => {
+        const launch = workerLauncher(projectRoot, folder, devLogPath, mode, resume)
+        return resume || eager ? launch : deferredWorker(launch, checkoutPreview(projectRoot, folder))
       }}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}

@@ -5,8 +5,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
-import os
-import re
 import secrets
 from collections.abc import Callable, Mapping
 from contextlib import suppress
@@ -22,6 +20,8 @@ from uuid import uuid4
 from pydantic_ai.tools import ToolDefinition
 
 from coding_agent.feedback.execution.remote import RemoteProcesses
+from coding_agent.microvm_access import UploadAccess, UploadDenied
+from coding_agent.microvm_config import approved, selected
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, routine
 from coding_agent.microvm_registry import personal_registries
@@ -138,29 +138,6 @@ class RemotePatch:
         self.registry.baseline = self.snapshot
 
 
-def _approved_image(root: Path, raw: str):
-    from .feedback.discovery import discover
-
-    profiles = json.loads(raw)
-    if not isinstance(profiles, dict):
-        raise ValueError("Expected a map of approved MicroVM profiles.")
-    languages = {"web" if p.language in {"javascript", "typescript"} else p.language for p in discover(root)}
-    preferred = "cipher-" + next(iter(languages), "base") if len(languages) <= 1 else "cipher-fullstack"
-    name = os.environ.get("CIPHER_MICROVM_PROFILE", preferred)
-    if name not in profiles and "CIPHER_MICROVM_PROFILE" not in os.environ and "cipher-fullstack" in profiles:
-        name = "cipher-fullstack"
-    selected = profiles.get(name)
-    if not isinstance(selected, dict) or name not in {
-        "cipher-base", "cipher-python", "cipher-web", "cipher-go", "cipher-rust", "cipher-fullstack",
-    }:
-        raise ValueError(f"No approved MicroVM profile for {name}.")
-    image, version = selected.get("image"), selected.get("version")
-    if (not isinstance(image, str) or not isinstance(version, str)
-            or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version)):
-        raise ValueError("Each approved profile must identify an image and a pinned version.")
-    return name, image, version
-
-
 class MicroVMTools:
     def __init__(
         self, root: Path, region: str, image: str, version: str, *,
@@ -173,7 +150,11 @@ class MicroVMTools:
         self.region = region
         self.image = image
         self.version = version
+        self.original_workspace = self.root
+        self.request_upload = None
+        self._access: UploadAccess | None = None
         self.profile = None
+        self.aws_profile = ""
         self.vm_id: str | None = None
         self.original_upload: list[dict[str, Any]] = []
         self.baseline: list[dict[str, Any]] = []
@@ -186,6 +167,8 @@ class MicroVMTools:
         self._token_until = 0.0
         self._token_lock = asyncio.Lock()
         self._launch: asyncio.Task[None] | None = None
+        self._launch_waiters = 0
+        self._run_requested = False
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._closed = False
         self._launch_token = uuid4().hex
@@ -201,27 +184,25 @@ class MicroVMTools:
     def configured(
         cls, root: Path, settings: Mapping[str, str], *, activity: Callable[[str, str], None] | None = None,
     ) -> MicroVMTools:
+        _, deployment = approved(root)
+        if deployment:
+            name = selected(root, deployment)
+            pin = deployment["pins"][name]
+            tools = cls(root, deployment["region"], pin["image"], pin["version"], activity=activity)
+            tools.profile = None if name == "single" else name
+            tools.aws_profile = deployment["profile"]
+            return tools
+        # Older callers can provide an image for manual review, never automatic trust.
         image = settings.get("CIPHER_MICROVM_IMAGE_ARN", "")
         version = settings.get("CIPHER_MICROVM_IMAGE_VERSION", "")
-        # Project .env files may never grant trust to a profile.
-        profile = None
-        if "CIPHER_MICROVM_PROFILES" in os.environ:
-            profile, image, version = _approved_image(root, os.environ["CIPHER_MICROVM_PROFILES"])
-        elif "CIPHER_MICROVM_PROFILE" in os.environ:
-            raise ValueError("Set CIPHER_MICROVM_PROFILES to the approved image versions.")
         parts = image.split(":", 5)
         if len(parts) != 6 or parts[0] != "arn" or parts[2] != "lambda" or not parts[5].startswith("microvm-image:"):
-            raise ValueError("Set CIPHER_MICROVM_IMAGE_ARN to the deployed Lambda MicroVM image ARN.")
+            raise ValueError("Configure an AWS image in /sandbox or set CIPHER_MICROVM_IMAGE_ARN.")
         region = settings.get("CIPHER_MICROVM_REGION") or parts[3]
         if not region or region != parts[3] or not version:
             raise ValueError("Set CIPHER_MICROVM_IMAGE_VERSION and use the image's AWS region.")
         tools = cls(root, region, image, version, activity=activity)
-        tools.profile = profile
-        tools._trusted_image = profile is not None or (
-            image == os.environ.get("CIPHER_MICROVM_IMAGE_ARN")
-            and version == os.environ.get("CIPHER_MICROVM_IMAGE_VERSION")
-            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)*", version) is not None
-        )
+        tools._trusted_image = False
         return tools
 
     @property
@@ -230,11 +211,15 @@ class MicroVMTools:
 
     def require_trusted_image(self) -> None:
         if not self._trusted_image:
-            raise ValueError("Pin the MicroVM image ARN and version in the shell for unattended runs.")
+            raise ValueError("Pin the MicroVM image ARN and version in /sandbox or the shell for unattended runs.")
 
     def report(self, label: str, text: str) -> None:
         if self.activity is not None:
             self.activity(label, text)
+
+    def upload_access(self) -> UploadAccess:
+        destination = f"{self.image} · version {self.version} · AWS profile {self.aws_profile or 'default credentials'}"
+        return UploadAccess(self.original_workspace, self.root, destination)
 
     @property
     def definitions(self):
@@ -257,7 +242,8 @@ class MicroVMTools:
             import boto3
             from botocore.config import Config
 
-            self._aws = boto3.client(
+            session = boto3.Session(profile_name=self.aws_profile) if self.aws_profile else boto3
+            self._aws = session.client(
                 "lambda-microvms", region_name=self.region,
                 config=Config(connect_timeout=5, read_timeout=8, retries={"total_max_attempts": 2}),
             )
@@ -290,9 +276,16 @@ class MicroVMTools:
             if self._closed or self._parent._closed:
                 raise RemoteError("This guest workspace is closed.")
             return await self._parent._send(f"/workspaces/{self._workspace_id}{path}", data)
-        return await asyncio.to_thread(
-            self._request, self._endpoint, await self._endpoint_token(), self._control_token, path, data,
-        )
+        token = await self._endpoint_token()
+        # Merge checks can copy local source into a guest fork. Permission
+        # may have changed while waiting for a fresh endpoint token.
+        fork_write = (path.startswith("/workspaces/") and path.endswith("/prepare")
+                      and data and data.get("name") in ("write", "edit"))
+        if path == "/initialize" or fork_write:
+            if self._access is None or self._closed:
+                raise RemoteError("Sandbox upload cancelled.")
+            self._access.check()
+        return await asyncio.to_thread(self._request, self._endpoint, token, self._control_token, path, data)
 
     async def _start(self) -> None:
         sandbox_status(self, "checking")
@@ -305,14 +298,19 @@ class MicroVMTools:
     async def _initialize(self) -> None:
         from coding_agent.microvm_workspace import collect_workspace
 
+        self._access = self.upload_access()
+        await self._access.authorize(self.request_upload)
         lifetime = self.spending.guest_lifetime(_VM_LIFETIME_SECONDS) if self.spending else _VM_LIFETIME_SECONDS
         registries = await asyncio.to_thread(personal_registries, self.root) if self._trusted_image else {}
+        self._access.check()
         self.original_upload = await asyncio.to_thread(collect_workspace, self.root)
         # /apply advances the local patch baseline, never the original review snapshot.
         self.baseline = [dict(item) for item in self.original_upload]
         if self._closed:
             raise RemoteError("This MicroVM session is closed.")
+        self._access.check()
         prefix = f"arn:{self.image.split(':')[1]}:lambda:{self.region}:aws:network-connector:aws-network-connector:"
+        self._run_requested = True
         response = await self._aws_call(
             "run_microvm", imageIdentifier=self.image, imageVersion=self.version, clientToken=self._launch_token,
             ingressNetworkConnectors=[prefix + "HTTP_INGRESS"],
@@ -398,11 +396,30 @@ class MicroVMTools:
             return
         if self._launch is None:
             self._launch = asyncio.create_task(self._start())
+        launch = self._launch
+        self._launch_waiters += 1
         try:
-            await asyncio.shield(self._launch)
+            await asyncio.shield(launch)
+        except asyncio.CancelledError:
+            # Withdraw an unanswered permission request when the last caller leaves.
+            # Once AWS may have accepted a launch, retain its task for cleanup.
+            if self._launch_waiters == 1 and not self._run_requested and not launch.done():
+                launch.cancel()
+                await asyncio.gather(launch, return_exceptions=True)
+                if self._launch is launch:
+                    self._launch = None
+            raise
+        except UploadDenied as error:
+            if self.vm_id is not None:
+                await self.close()
+            elif self._launch is launch:
+                self._launch = None
+            raise RemoteError(str(error)) from None
         except Exception:
             await self.close()
             raise
+        finally:
+            self._launch_waiters -= 1
 
     async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
         await self.ensure_started()
@@ -630,8 +647,10 @@ class MicroVMTools:
         if self._heartbeat_task is not None:
             self._heartbeat_task.cancel()
             await asyncio.gather(self._heartbeat_task, return_exceptions=True)
-        if self._launch is not None and not self._launch.done():
-            with suppress(Exception):
+        if self._launch is not None and not self._launch.done() and self._launch is not asyncio.current_task():
+            if not self._run_requested:
+                self._launch.cancel()
+            with suppress(Exception, asyncio.CancelledError):
                 await asyncio.shield(self._launch)
         if self.vm_id is not None:
             await self.processes.close()

@@ -1,0 +1,74 @@
+import { testRender } from "@opentui/react/test-utils"
+import { expect, test } from "bun:test"
+import { act } from "react"
+import { Preview } from "./preview"
+
+test("the offline preview keeps the sample review and diff separate from new chats", async () => {
+  let exited = false
+  const terminal = await testRender(<Preview onExit={() => { exited = true }} />,
+    { width: 156, height: 46, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    const frame = await terminal.waitForFrame(f => f.includes("Allow project") && f.includes("src/cart.ts"))
+    expect(frame).toContain("Offline preview")
+    expect(frame).toContain("No uploads or model calls")
+    expect(frame).toContain("Tab review")
+
+    act(() => keys.pressKey("\x0e")) // Ctrl+N
+    const fresh = await terminal.waitForFrame(f => f.includes("No local changes"))
+    expect(fresh).not.toContain("Allow project")
+    await keys.typeText("Hello")
+    act(() => keys.pressEnter())
+    const running = await terminal.waitForFrame(f => f.includes("Model running"))
+    expect(running).toMatch(/[▛▜▟▙▣] Hello/)
+    expect(running).toContain("Running")
+    await act(async () => { await Bun.sleep(1550) })
+    const done = await terminal.waitForFrame(f => f.includes("No model was called."))
+    expect(done).not.toContain("Running")
+    await keys.typeText("Check again")
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("Model running"))
+    await keys.typeText("/cancel")
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("Preview cancelled."))
+
+    act(() => terminal.resize(80, 24))
+    act(() => keys.pressKey("\x02")) // Ctrl+B
+    await terminal.waitForFrame(f => f.includes("▸ conversations"))
+    act(() => keys.pressKey("END"))
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("Allow project"))
+    act(() => keys.pressKey("\x07")) // Ctrl+G
+    const restored = await terminal.waitForFrame(f => f.includes("▸ changes") && f.includes("src/cart.ts"))
+    expect(restored).toContain("Ctrl+G diff")
+    expect(restored).toContain("Allow project")
+    act(() => keys.pressCtrlC())
+    expect(exited).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+for (const allow of [false, true]) {
+  test(`the preview simulates ${allow ? "allowing" : "denying"} an upload`, async () => {
+    const terminal = await testRender(<Preview onExit={() => {}} />, { width: 80, height: 24 })
+    const keys = terminal.mockInput
+    try {
+      const frame = await terminal.waitForFrame(f => f.includes("Tab review"))
+      expect(frame.split("\n")[2]).toMatch(/■ conversations.*example.*demo/)
+      expect(frame).toContain("run the tests?")
+      expect(frame).toContain("Files already sent cannot be recalled.")
+      act(() => keys.pressTab())
+      await terminal.waitForFrame(f => f.includes("▸ Deny"))
+      if (allow) act(() => keys.pressArrow("right"))
+      act(() => keys.pressEnter())
+      const result = await terminal.waitForFrame(f => f.includes("No files were sent."))
+      expect(result).toContain(allow ? "Simulated approval" : "Upload denied")
+      expect(result).not.toContain("Allow project")
+    } finally {
+      act(() => terminal.renderer.destroy())
+      await terminal.renderer.closed
+    }
+  })
+}

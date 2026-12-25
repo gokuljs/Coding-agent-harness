@@ -175,6 +175,8 @@ class AgentSession:
         unattended: bool = False,
     ) -> None:
         self.unattended = unattended
+        self.on_publication = None
+        self._verified_guest = None
         self._blocker: ActionBlocked | BudgetExceeded | None = None
         self._project = project
         self.trust = trust or TrustStore()
@@ -783,19 +785,32 @@ class AgentSession:
                 self._status("idle")
                 self._notify_if_idle()
 
+    def _publication(self, state, changes=(), *, verified=False):
+        if self.on_publication:
+            self.on_publication(self._turn_id, state, changes, verified)
+
     async def _run_patch_review(self) -> None:
         self._status("tool")
         try:
             patch = self._pending_patch if self._pending_patch else await self._review_patch()
             if patch is None:
+                self._publication("unchanged")
                 self._message("assistant", "There are no sandbox changes to apply.")
                 return
             decision = await self._request_approval("apply_patch", patch.preview, tool_call_id=uuid4().hex)
             if decision != "approved":
+                self._publication("denied")
                 return
             self._status("tool")
             await patch.apply()
+            if self.on_publication:
+                if self._pending_patch:
+                    self._publication("applied", patch.changes._files._changes)
+                else:
+                    checked = self._verified_guest is not None and self._verified_guest == patch.snapshot
+                    self._publication("applied", patch.patch._changes, verified=checked)
         except (ValueError, RuntimeError, OSError) as error:
+            self._publication("failed")
             self._error(f"Patch could not be applied: {error}")
             return
         if self._pending_patch:
@@ -853,6 +868,11 @@ class AgentSession:
                 outcome, error_type = "failed", "CleanupFailed"
                 self.result.message = f"{self.result.message}\nCould not confirm sandbox cleanup.".strip()
             finally:
+                if outcome != "completed":
+                    self._publication("cancelled" if outcome == "interrupted" else
+                                      "review" if self._pending_patch else "failed")
+                elif not self.result.files_modified:
+                    self._publication("review" if self._verified_guest is not None else "unchanged")
                 self.result.outcome = outcome
                 self.result.error_type = error_type
                 self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
@@ -1010,7 +1030,9 @@ class AgentSession:
                     "Investigate the failed verification, correct the issue and recheck it."
                 )
                 return Verdict("retry", verdict.detail)
-        return verdict if verdict.detail else None
+        # Documentation can pass the edit policy without a check summary.
+        # Keep that decision for publication and recheck the combined tree independently.
+        return verdict
 
     def _repair_stop(self) -> bool:
         return bool(self.feedback and self.feedback.exhausted)
@@ -1018,7 +1040,7 @@ class AgentSession:
     async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
         """Finish both successful and unverified patches before sandbox teardown."""
         failed = verdict is not None and verdict.action != "pass"
-        if verdict:
+        if verdict and (failed or verdict.detail):
             self.result.verification = {"pass": "passed", "blocked": "failed",
                                         "unverified": "unverified"}[verdict.action]
         try:
@@ -1098,6 +1120,10 @@ class AgentSession:
                             continue
                     if self.unattended:
                         return await self._publish_unattended(verdict, text)
+                    self.result.verification = verdict.action if verdict else "not_required"
+                    if self._review_patch and self.verification:
+                        self._verified_guest = (self.verification.observed_files
+                                                if verdict and verdict.action == "pass" else None)
                     if verdict:
                         if verdict.action != "pass":
                             text = f"Unverified · {verdict.detail}"
@@ -1120,7 +1146,7 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(message)])
                             self._message("assistant", message)
                             return "failed", "PublicationFailed"
-                    if verdict:
+                    if verdict and verdict.detail:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
                     return "completed", None

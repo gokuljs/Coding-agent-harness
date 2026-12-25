@@ -1,0 +1,249 @@
+import { TextAttributes } from "@opentui/core"
+import { testRender } from "@opentui/react/test-utils"
+import { expect, test } from "bun:test"
+import { act, useState } from "react"
+import { SessionList, updateChat, type Chat, type SavedChat } from "./sessions"
+
+const chat: Chat = {
+  key: 1, id: "1".repeat(32), label: "Build TypeScript tools", project: "/work", folder: "/work",
+  status: "idle", updatedAt: Date.now() / 1000, start() { throw new Error("No worker needed") },
+}
+const saved: SavedChat = {
+  id: "2".repeat(32), workspace: "/saved", original_workspace: "/work", execution: "local",
+  title: "Fix the login page", model: "sonnet", provider: "anthropic", updated_at: Date.now() / 1000 - 125,
+}
+
+async function render(width: number, height: number, focused: boolean, chats: Chat[], history?: SavedChat[], disabled = false, active = chats[0]) {
+  const opened: (Chat | SavedChat | undefined)[] = []
+  const closed: Chat[] = []
+  const pending = Promise.withResolvers<SavedChat[]>()
+  const load = () => pending.promise
+  function Sidebar() {
+    const [cursor, setCursor] = useState<string>()
+    return <SessionList chats={chats} active={active} width={width} height={height}
+      focused={focused} disabled={disabled} history={load} cursor={cursor} setCursor={setCursor}
+      defaultModel="gpt-5" defaultProvider="openai" select={row => opened.push(row)} close={row => closed.push(row)} />
+  }
+  const terminal = await testRender(<Sidebar />, { width, height, useMouse: true })
+  if (history) await act(async () => pending.resolve(history))
+  return {
+    terminal, opened, closed, resolveHistory: pending.resolve,
+    async destroy() {
+      act(() => terminal.renderer.destroy())
+      await terminal.renderer.closed
+    },
+  }
+}
+
+test("the flat sidebar shows a count, open conversations and dated history without duplicates", async () => {
+  const ui = await render(32, 40, false, [chat], [saved, { ...saved, id: chat.id!, model: "gpt-5", provider: "openai" }])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("sonnet"))
+    const rows = frame.split("\n")
+    expect(rows[1]).toMatch(/^  ■ conversations +2  $/)
+    expect(rows[3]).toStartWith("  + new conversation")
+    expect(rows[4].trim()).toBe("")
+    expect(rows[5]).toStartWith("  ▏ " + chat.label)
+    expect(rows[6]).toMatch(/^    gpt-5 +now/)
+    expect(frame).not.toContain("openai ·")
+    expect(rows[7].trim()).toBe("")
+    expect(rows[8].trim()).toBe("Fix the login page")
+    expect(frame).not.toContain("22222222")
+    expect(rows[9]).toMatch(/^    anthropic · sonnet +2m/)
+    expect(frame).not.toContain("open now")
+    expect(frame).not.toContain("recent")
+    expect(frame).not.toContain("11111111")
+    expect(frame).not.toContain("Enter open")
+    const lines = ui.terminal.captureSpans().lines
+    expect(lines[0].spans[0].bg.toInts()).toEqual([8, 8, 8, 255])
+    const span = (row: number, text: string) => lines[row].spans.find(s => s.text.includes(text))!
+    expect(span(3, "new conversation").attributes & TextAttributes.BOLD).toBe(0)
+    expect(span(5, chat.label).attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
+    expect(span(6, "gpt-5").attributes & TextAttributes.BOLD).toBe(0)
+    expect(span(8, "Fix the login page").attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
+    expect(span(8, "Fix the login page").fg.toInts()).toEqual([195, 204, 210, 255])
+    act(() => ui.terminal.mockInput.pressEnter())
+    expect(ui.opened).toHaveLength(0)
+    await act(async () => ui.terminal.mockMouse.click(5, 5))
+    await act(async () => ui.terminal.mockMouse.click(4, 3))
+    expect(ui.opened).toEqual([chat, undefined])
+  } finally { await ui.destroy() }
+})
+
+test("open and saved conversations share one newest-first order", async () => {
+  const older = { ...chat, updatedAt: saved.updated_at - 90 }
+  const fresh = { ...chat, key: 2, id: undefined, label: "" }
+  const last = { ...saved, title: "Review tests", id: "3".repeat(32), updated_at: saved.updated_at - 180 }
+  const ui = await render(32, 24, true, [older, fresh], [last, saved, { ...saved, updated_at: 1 }])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("Review tests"))
+    expect(frame).toMatch(/conversations +4/)
+    expect(frame).toMatch(/new conversation.*New chat.*Fix the login page.*Build TypeScript tools.*Review tests/s)
+    await act(async () => ui.terminal.mockMouse.click(6, 8))
+    expect(ui.opened).toEqual([saved])
+  } finally { await ui.destroy() }
+})
+
+test("a saved title stays in place through replay and clears with the conversation", () => {
+  const starting: Chat = { ...chat, label: "", status: "starting" }
+  const opened = updateChat(starting, { type: "session_opened", workspace: "/work", id: saved.id,
+    model: saved.model, title: "Fix the login page" })
+  const restored = { ...starting, ...opened }
+  expect(restored.label).toBe("Fix the login page")
+  expect(updateChat(restored, { type: "message", role: "user", text: "Compacted summary" })?.label)
+    .toBe("Fix the login page")
+  const cleared = { ...restored, ...updateChat(restored, { type: "cleared" }) }
+  expect(cleared.label).toBe("")
+  expect(updateChat(cleared, { type: "message", role: "user", text: "Add tests" })?.label).toBe("Add tests")
+})
+
+test("empty conversations have a readable fallback without exposing an ID", async () => {
+  const ui = await render(24, 16, false, [{ ...chat, label: "" }], [{ ...saved, title: "" }])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("sonnet"))
+    expect(frame.match(/New chat/g)).toHaveLength(2)
+    expect(frame).not.toMatch(/11111111|22222222/)
+  } finally { await ui.destroy() }
+})
+
+test("restoring a transcript keeps its old position until a live message arrives", () => {
+  const restored = { ...chat, status: "starting" as const, updatedAt: saved.updated_at }
+  const message = { type: "message", role: "user", text: "Original request" } as const
+  expect(updateChat(restored, message)?.updatedAt).toBe(saved.updated_at)
+  expect(updateChat({ ...restored, status: "idle" }, message)?.updatedAt).toBeGreaterThan(saved.updated_at)
+})
+
+test("late history keeps keyboard focus on the same chat and cannot redirect a click", async () => {
+  const older = { ...chat, updatedAt: saved.updated_at - 90 }
+  const ui = await render(32, 24, true, [older])
+  const { mockMouse, mockInput } = ui.terminal
+  try {
+    await ui.terminal.waitForFrame(f => f.includes("Loading history"))
+    act(() => mockInput.pressArrow("down"))
+    await ui.terminal.waitForFrame(f => f.includes("▸ " + older.label))
+    await act(async () => mockMouse.pressDown(5, 5))
+    await act(async () => ui.resolveHistory([saved]))
+    const frame = await ui.terminal.waitForFrame(f => f.includes("Fix the login page"))
+    expect(frame).toMatch(/Fix the login page.*▸ Build TypeScript tools/s)
+    await act(async () => mockMouse.release(5, 5))
+    expect(ui.opened).toEqual([])
+    act(() => mockInput.pressEnter())
+    expect(ui.opened).toEqual([older])
+  } finally { await ui.destroy() }
+})
+
+test("a disconnected chat reopens from its single saved row", async () => {
+  const offline: Chat = { ...chat, id: saved.id, status: "disconnected" }
+  const ui = await render(32, 24, true, [offline], [saved])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("Offline"))
+    expect(frame).toMatch(/conversations +1/)
+    expect(frame).not.toContain("22222222")
+    act(() => ui.terminal.mockInput.pressArrow("down"))
+    act(() => ui.terminal.mockInput.pressEnter())
+    expect(ui.opened).toEqual([saved])
+  } finally { await ui.destroy() }
+})
+
+test("running chats use a box until the agent needs a decision", async () => {
+  const working: Chat = { ...chat, status: "tool", label: "Run tests" }
+  const review = { ...working, key: 2, id: "4".repeat(32), label: "Check access", approval: "a" }
+  const ui = await render(28, 24, true, [working, review], [])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("Running"))
+    expect(frame).toMatch(/[▛▜▟▙▣] Run tests/)
+    expect(frame).toContain("Review")
+    expect(frame).not.toMatch(/[▛▜▟▙▣] Check access/)
+    act(() => ui.terminal.mockInput.pressArrow("down"))
+    const selected = await ui.terminal.waitForFrame(f => f.includes("▸ Run tests"))
+    expect(selected).toContain("Running")
+  } finally { await ui.destroy() }
+})
+
+test("keyboard focus stays distinct from the active conversation without shifting titles", async () => {
+  const pending = { ...chat, key: 2, id: "3".repeat(32), label: "Can you build a snake game", approval: "pending",
+    model: "gpt-6-luna" }
+  const ui = await render(32, 24, true, [chat, pending], [
+    { ...saved, id: pending.id, model: pending.model, provider: "openai" },
+  ])
+  try {
+    const before = await ui.terminal.waitForFrame(f => f.includes("gpt-6-luna"))
+    expect(before.split("\n")[7].trim()).toBe("")
+    expect(before.split("\n")[8]).toStartWith("    " + pending.label)
+    act(() => ui.terminal.mockInput.pressArrow("down"))
+    act(() => ui.terminal.mockInput.pressArrow("down"))
+    const frame = await ui.terminal.waitForFrame(f => f.includes("▸ " + pending.label))
+    const rows = frame.split("\n")
+    expect(rows[5]).toStartWith("  ▏ " + chat.label)
+    expect(rows[8]).toStartWith("  ▸ " + pending.label)
+    expect(rows[9]).toMatch(/^    gpt-6-luna +Review  $/)
+    const lines = ui.terminal.captureSpans().lines
+    expect(lines[5].spans.find(s => s.text.includes(chat.label))!.bg.toInts()).toEqual([20, 20, 20, 255])
+    expect(lines[8].spans.find(s => s.text.includes(pending.label))!.bg.toInts()).toEqual([32, 32, 32, 255])
+    await act(async () => ui.terminal.mockMouse.click(6, 9))
+    expect(ui.opened).toEqual([pending])
+  } finally { await ui.destroy() }
+})
+
+test("a timestamp moves beside the model before it clips a conversation title", async () => {
+  const finished = { ...chat, label: "Can you build a snake game", updatedAt: Date.now() / 1000 - 125 }
+  const ui = await render(32, 24, false, [finished], [])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("2m"))
+    expect(frame).toContain("▏ " + finished.label)
+    expect(frame).toMatch(/gpt-5 +2m/)
+  } finally { await ui.destroy() }
+})
+
+test("a narrow conversations list keeps review status and the selected row visible", async () => {
+  const pending = { ...chat, key: 2, label: "Fix " + "長い".repeat(20), id: "3".repeat(32), approval: "pending" }
+  const many = Array.from({ length: 30 }, (_, i) => ({ ...saved, title: "Task " + i, id: String(i + 40000000).padEnd(32, "0") }))
+  const ui = await render(24, 16, true, [chat, pending], many)
+  const keys = ui.terminal.mockInput
+  try {
+    const focus = await ui.terminal.waitForFrame(f => f.includes("▸ conversations"))
+    expect(focus).toContain("Review")
+    expect(focus).toContain("Enter open")
+    act(() => keys.pressEnter())
+    act(() => keys.pressArrow("down"))
+    act(() => keys.pressArrow("down"))
+    const selected = await ui.terminal.waitForFrame(f => f.includes("▸ Fix"))
+    expect(selected).toMatch(/▸ Fix 長い.*… +\n +gpt-5 +Review/)
+    act(() => keys.pressKey("x"))
+    expect(ui.closed).toEqual([pending])
+    act(() => keys.pressKey("END"))
+    const last = await ui.terminal.waitForFrame(f => f.includes("▸ Task 29"))
+    expect(last).toContain("Esc chat")
+    act(() => keys.pressKey("x"))
+    act(() => keys.pressEnter())
+    expect(ui.closed).toEqual([pending])
+    expect(ui.opened).toEqual([undefined, many.at(-1)])
+  } finally { await ui.destroy() }
+})
+
+test.each([16, 24])("a new chat stays visible in a long list at %i rows", async (height) => {
+  const many = Array.from({ length: 20 }, (_, key) => ({ ...chat, key, label: "Task " + key }))
+  const ui = await render(26, height, false, many, [], false, many[19])
+  try {
+    const frame = await ui.terminal.waitForFrame(f => f.includes("▏ Task 19"))
+    expect(frame).toContain("+ new conversation")
+    expect(frame).not.toContain("Task 0")
+  } finally { await ui.destroy() }
+})
+
+test("a modal keeps sidebar keyboard and mouse input out of the live chat", async () => {
+  const ui = await render(30, 22, false, [chat], [], true)
+  try {
+    await ui.terminal.waitForFrame(f => f.includes(chat.label))
+    act(() => ui.terminal.mockInput.pressEnter())
+    await act(async () => ui.terminal.mockMouse.click(4, 3))
+    await act(async () => ui.terminal.mockMouse.click(4, 6))
+    expect(ui.opened).toHaveLength(0)
+  } finally { await ui.destroy() }
+})
+
+test("context changes update the model on the owning conversation", () => {
+  const context = { type: "context", model: "private-model", capacity: null, input_limit: null,
+    used: 0, reserved: 0, estimated: false, breakdown: {} } as const
+  expect(updateChat(chat, context)?.model).toBe("private-model")
+})

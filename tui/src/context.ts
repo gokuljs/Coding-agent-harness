@@ -46,11 +46,8 @@ export function contextMeter(context: ContextUsage, width: number): string {
   const summary = `${input} · ${percentage}%`
   if (summary.length > width) return `${estimate}${shortTokens(context.used)}/${shortTokens(limit)} ${percentage}%`
   if (summary.length + 9 > width) return summary
-  const window = context.capacity === null ? "" : ` · ${tokens(context.capacity)} window`
-  const details = `${input} input (${percentage}%)${window}`
-  const counts = details.length + 9 <= width ? details : summary
-  const cells = Math.min(20, width - counts.length - 11)
-  if (cells < 8) return `Context  ${counts}`
+  const cells = Math.min(12, width - summary.length - 11)
+  if (cells < 8) return `Context  ${summary}`
   const filled = Math.min(cells, Math.floor(percentage * cells / 100))
-  return `Context  ${"█".repeat(filled)}${"░".repeat(cells - filled)}  ${counts}`
+  return `Context  ${"━".repeat(filled)}${"─".repeat(cells - filled)}  ${summary}`
 }

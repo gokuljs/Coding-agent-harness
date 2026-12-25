@@ -102,4 +102,5 @@ class PromptWorkspace:
         # the private tree after approval or silently rebase onto user edits.
         patch.apply()
         session.result.files_modified = patch.file_count
+        session._publication("applied", patch._files._changes, verified=session.result.verification == "pass")
         return ""

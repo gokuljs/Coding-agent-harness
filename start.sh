@@ -5,12 +5,18 @@ project_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # The Python launcher resolves a saved workspace and passes it back explicitly.
 resume=false
 workspace=false
+preview=false
 for arg in "$@"; do
   case "$arg" in
+    --preview) preview=true ;;
     --resume|--resume=*) resume=true ;;
     -w*|--workspace|--workspace=*) workspace=true ;;
   esac
 done
+if [[ "$preview" == true && "$#" != 1 ]]; then
+  printf 'Run ./start.sh --preview on its own to open the offline sample.\n' >&2
+  exit 2
+fi
 if [[ "${1:-}" == run || "${1:-}" == models || ( "$resume" == true && "$workspace" == false ) ]]; then
   exec uv run --project "$project_root" --locked cipher "$@"
 fi
@@ -73,7 +79,9 @@ for arg in "$@"; do
   set -- "$@" "$arg"
 done
 
-command -v uv >/dev/null || fail "Install uv with Python 3.12 or newer to start Cipher."
+if [[ "$preview" == false ]]; then
+  command -v uv >/dev/null || fail "Install uv with Python 3.12 or newer to start Cipher."
+fi
 
 if [[ -n "${CIPHER_BUN:-}" ]]; then
   bun_binary="$CIPHER_BUN"
@@ -92,14 +100,12 @@ else
   fi
 fi
 
-if [[ ! -e "$project_root/.env" && ! -L "$project_root/.env" ]]; then
-  (umask 077; set -o noclobber; cat "$project_root/.env.example" > "$project_root/.env")
-fi
-
-if [[ "${CIPHER_BROWSER:-0}" == 1 ]]; then
-  uv sync --project "$project_root" --locked --extra browser
-else
-  uv sync --project "$project_root" --locked
+if [[ "$preview" == false ]]; then
+  if [[ "${CIPHER_BROWSER:-0}" == 1 ]]; then
+    uv sync --project "$project_root" --locked --extra browser
+  else
+    uv sync --project "$project_root" --locked
+  fi
 fi
 "$bun_binary" install --cwd "$project_root/tui" --frozen-lockfile
 dev_log_path=""
