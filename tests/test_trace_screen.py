@@ -84,3 +84,17 @@ class TranscriptScreen(unittest.TestCase):
             screen_transcript([{"binary": b"raw"}])
         with self.assertRaises(ValueError):
             screen_transcript([{"token": f"value-{i}"} for i in range(300)])
+
+    def test_screening_follows_a_label_split_across_messages_and_redacts_repeated_keys(self):
+        data = [{"content": "previously hidden-canary"}, {"content": "API key:"},
+                {"content": "hidden-canary\nretry"}, {"result": "wk-demo.ws-modal-example-canary"}]
+        result = screen_transcript(data)
+        self.assertNotIn("-canary", json.dumps(result))
+        self.assertIn("retry", result[2]["content"])
+
+    def test_configured_secrets_are_screened_even_in_separate_pieces(self):
+        data = [{"role": "user", "content": "Here is custom-canary-"},
+                {"role": "assistant", "content": "secret-canary and unlabelled-canary"}]
+        result = screen_transcript(data, credentials={"custom-canary-secret-canary", "unlabelled-canary"})
+        self.assertNotIn("-canary", json.dumps(result))
+        self.assertEqual(result[1]["content"], "[redacted] and [redacted]")

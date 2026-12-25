@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from itertools import pairwise
 from typing import Any
 
 from .trace_payloads import _CREDENTIAL_NAME, _MASKED, _SECRET, _structured_text
@@ -29,7 +30,20 @@ _COOKIE = re.compile(r"(?P<label>\bCookie:[ \t]*)(?P<value>[^\r\n]+)", re.IGNORE
 _JWT = re.compile(r"\beyJ[\w-]{6,}\.[\w-]{6,}\.[\w-]{6,}")
 
 
-def screen_transcript(data: Any) -> Any:
+def _message_text(value: Any):
+    """Walk neighboring text segments without treating roles or IDs as message text."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, list):
+        for item in value:
+            yield from _message_text(item)
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            if key in {"content", "text", "result", "prompt", "answer"} or isinstance(item, (list, dict)):
+                yield from _message_text(item)
+
+
+def screen_transcript(data: Any, *, credentials: set[str] | None = None) -> Any:
     """Return a screened JSON copy. On failure, the caller must omit the transcript."""
     secrets: set[str] = set()
 
@@ -84,6 +98,27 @@ def screen_transcript(data: Any) -> Any:
         if isinstance(value, (int, float)):
             return hide(str(value)) if sensitive else value
         raise TypeError("Expected a JSON transcript")
+
+    # A paste or a runner can split a credential across adjacent text parts.
+    # Check only the boundaries, before any per-message masking or chunking.
+    for value in credentials or ():
+        hide(value)
+    for left, right in pairwise(_message_text(data)):
+        if left.rstrip().endswith((":", "=")):
+            tail = left[-128:] + "\n" + right
+            for found in _ASSIGNMENT.finditer(tail):
+                if found.start("value") > min(128, len(left)):
+                    assignment(found)
+        for value in credentials or ():
+            n = len(value) - 1
+            if n <= 0:
+                continue
+            prefix = left[-n:]
+            start = (prefix + right[:n]).find(value)
+            if start >= 0:
+                split = len(prefix) - start
+                hide(value[:split])
+                hide(value[split:])
 
     masked = visit(data)
     if not secrets:
