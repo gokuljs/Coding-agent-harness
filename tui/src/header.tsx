@@ -108,7 +108,8 @@ export function SessionHeader(props: HeaderProps) {
   </>
   const focus = transcriptFocused && <text fg={colors.accent} flexShrink={0}>▸ Transcript</text>
   const warning = grant && <text fg={colors.attention} flexShrink={0}>Approve all active</text>
-  const phase = <PhaseLine status={status} stage={stage} now={now} width={width} />
+  const blocked = sandbox === "blocked" && status === "idle"
+  const phase = !blocked && <PhaseLine status={status} stage={stage} now={now} width={width} />
 
   if (rows === 7) return (
     <box height={rows} flexDirection="column" flexShrink={0}>
@@ -148,15 +149,17 @@ export function SessionHeader(props: HeaderProps) {
       <box height={1} flexDirection="row" gap={1}>
         {safety}
         {rows === 2 && warning}
-        {rows === 3 && <text fg={colors.muted} flexGrow={1} truncate wrapMode="none">{meter.length <= available ? meter : percent}</text>}
+        {rows === 3 && !blocked && <text fg={colors.muted} flexGrow={1} truncate wrapMode="none"
+          textAlign={width >= 56 ? "right" : "left"}>{meter.length <= available ? meter : percent}</text>}
       </box>
       {rows === 4 && <text height={1} fg={colors.muted} truncate wrapMode="none">{meter}</text>}
       <box height={1} flexDirection="row" gap={1}>
         {rows === 2 && focus}
+        {rows === 3 && blocked && <text fg={colors.muted} flexGrow={1} truncate wrapMode="none">{meter}</text>}
         {phase}
         {agentsFocused
           ? <text fg={colors.accent} flexShrink={0}>▸ Agents</text>
-          : <text fg={running ? colors.success : colors.muted} flexShrink={0}>{running} active</text>}
+          : agents.length > 0 && <text fg={running ? colors.success : colors.muted} flexShrink={0}>{running} active</text>}
       </box>
     </box>
   )

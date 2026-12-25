@@ -903,7 +903,7 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
   const upload = approval?.name === "upload_project"
   const tallInput = height >= 14 && !approval
   const flatInput = welcome || (!!preferences && connected && !activeGrant)
-  const totals = usage?.models && width >= 56
+  const totals = usage?.models && (usage.tokens || usage.model_cost) && width >= 56
     ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
     : ""
   const contextReport = entries.at(-1)?.type === "context"
@@ -977,7 +977,7 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
   const compactReview = approval && height <= 12 && controlRows >= 4
-  const shortHeader = contextReport || height < 14 || (alignPanels && height < 28 && upload)
+  const shortHeader = contextReport || height < 14 || (alignPanels && (width >= 56 || (height < 28 && upload)))
   const headerRows = dashboard ? 7 : compactReview ? 2 : shortHeader ? 3 : 4
   const showRail = width >= 120 && dashboard && !approval
   // Running agents are already counted in the header. Leave room for approval shortcuts.

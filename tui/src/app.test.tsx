@@ -573,7 +573,7 @@ test("long model IDs leave room for the local mode and usage in narrow terminals
     expect(usage).toContain("Local Sandbox pending")
     expect(usage).toContain("~60%")
     expect(phase).toContain("Model running")
-    expect(phase).toContain("0 active")
+    expect(phase).not.toContain("0 active")
     act(() => {
       emit({ ...context, model: "gpt-5-mini", used: 123456, capacity: 400000, input_limit: 396000 })
       emit({ type: "approval_state", active: true })

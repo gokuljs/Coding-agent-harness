@@ -43,9 +43,15 @@ test("tall terminals align panel headings and leave full model names beside shor
     const frame = await app.waitForFrame(f => f.includes("Check the project"))
     const lines = frame.split("\n")
     expect(lines[1]).toMatch(/■ conversations.*worktree-a3b7a3b7 +test-model.*■ changes.*cipher\/a3b7a3b7 · 0 files/)
-    expect(lines[5].slice(28, 108).trim()).toBe("")
-    expect(lines[6].indexOf("You")).toBe(30)
-    expect(lines[7].indexOf("Check the project")).toBe(30)
+    expect(lines[2]).toMatch(/Sandbox pending.*Context .*3,456/)
+    expect(lines[4].slice(28, 108).trim()).toBe("")
+    expect(lines[5].indexOf("You")).toBe(30)
+    expect(lines[6].indexOf("Check the project")).toBe(30)
+    expect(frame).not.toContain("0 active")
+    act(() => app.emit({ type: "sandbox_status", status: "blocked" }))
+    const blocked = await app.waitForFrame(f => f.includes("Commands blocked"))
+    expect(blocked).not.toContain("Ready")
+    expect(blocked).toContain("3,456")
   } finally { await app.close() }
 })
 
