@@ -103,11 +103,14 @@ export function workerLauncher(
           }
           // Let the worker finalize the tape and flush pending traces before terminating it.
           const gracePeriod = remoteExecution ? 20000 : 3000
-          for (const [timeout, signal] of [[gracePeriod, "SIGTERM"], [500, "SIGKILL"]] as const) {
-            if (await Promise.race([child.exited.then(() => true), Bun.sleep(timeout).then(() => false)])) return
-            child.kill(signal)
+          const terminate = setTimeout(() => child.kill("SIGTERM"), gracePeriod)
+          const force = setTimeout(() => child.kill("SIGKILL"), gracePeriod + 500)
+          try {
+            await child.exited
+          } finally {
+            clearTimeout(terminate)
+            clearTimeout(force)
           }
-          await child.exited
         })()
         return closing
       },
