@@ -895,6 +895,8 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
   const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
   const inset = width >= 56 ? 2 : 1
   const sectionGap = height >= 28 && !inspecting && !contextReport ? 1 : 0
+  const alignPanels = (hasList || hasChanges) && height >= 18
+  const headerTop = alignPanels ? 1 : sectionGap
   const lineWidth = width - 2 * inset
   const stage = status === "model" || status === "tool"
     ? entries.findLast((entry): entry is StageEntry => entry.type === "stage" && !entry.finished)
@@ -958,20 +960,21 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
   const compactReview = approval && height <= 12 && controlRows >= 4
-  const headerRows = dashboard ? 7 : compactReview ? 2 : contextReport || height < 14 ? 3 : 4
+  const shortHeader = contextReport || height < 14 || (alignPanels && height < 28 && upload)
+  const headerRows = dashboard ? 7 : compactReview ? 2 : shortHeader ? 3 : 4
   const showRail = width >= 120 && dashboard && !approval
   // Running agents are already counted in the header. Leave room for approval shortcuts.
   const otherAgents = agents.filter((agent) => agent.status !== "running")
   const showSummary = !dashboard && !inspecting && !choosingExit && !confirmWorkspace && !compactReview
     && (agentsFocused || otherAgents.length > 0)
-  const bodyRows = height - headerRows - sectionGap * 2
+  const bodyRows = height - headerRows - headerTop - sectionGap
   const railRows = bodyRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = bodyRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
     - (verification ? 1 : 0) - (showSummary ? 1 : 0)
   // Give consent details the available rows. Other previews leave space for the latest message.
   const uploadFields = upload && lineWidth >= 56 && reviewSpace >= 16
-  const previewLimit = uploadFields ? 14 : upload ? 12 : 10
+  const previewLimit = uploadFields ? 14 : upload ? 11 : 10
   const reviewRows = Math.max(1, Math.min(previewLimit, upload ? reviewSpace : reviewSpace - 2))
   const collapseReview = transcriptFocused && reviewSpace < 1
   const tightReview = !!approval && !collapseReview && reviewSpace <= 0
@@ -1010,7 +1013,7 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
         {warning && <text paddingX={2} marginBottom={1} fg={colors.attention}>! {visibleText(warning)}</text>}
         <Identity width={width} workspace={workspace} provider={preferences.provider} />
         <box height={1} flexShrink={0} />
-      </box> : <box marginY={sectionGap} flexShrink={0}>
+      </box> : <box marginTop={headerTop} marginBottom={sectionGap} flexShrink={0}>
         <SessionHeader width={width} inset={inset} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
           sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
           history={history} stage={stage} agents={agents} agentsFocused={!showRail && !showSummary && !inspecting && agentsFocused}
@@ -1035,7 +1038,8 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
           {entries.map((entry, index) => entry.type === "stage" ? (
             <StageLine key={`stage:${entry.id}`} stage={entry} />
           ) : (
-            <box key={index} flexDirection="column" marginBottom={1}
+            <box key={index} flexDirection="column"
+              marginBottom={upload && index === entries.length - 1 ? 0 : 1}
               marginTop={entries[index - 1]?.type === "stage" ? sectionGap : 0}>
               <text fg={entry.color}>
                 {entry.color === colors.muted ? visibleText(entry.label) : <b>{visibleText(entry.label)}</b>}

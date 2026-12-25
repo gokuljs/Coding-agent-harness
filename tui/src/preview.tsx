@@ -32,7 +32,7 @@ const offlineWorker: WorkerFactory = (workspace, id) => emit => {
     emit({ type: "context", model: setup.model, used: 1240, capacity: 16000, reserved: 4000,
       input_limit: 12000, estimated: true, breakdown: { conversation: 1240 } })
     emit({ type: "message", role: "user", text: "Fix the item count" })
-    emit({ type: "message", role: "assistant", text: "I changed the label for a single item. Can I run the tests?" })
+    emit({ type: "message", role: "assistant", text: "I fixed the label. Can I run the tests?" })
     emit({ type: "approval_required", approval_id: "sample", name: "upload_project", details })
   }
   return {

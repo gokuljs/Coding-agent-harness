@@ -44,7 +44,10 @@ for (const allow of [false, true]) {
     const terminal = await testRender(<Preview onExit={() => {}} />, { width: 80, height: 24 })
     const keys = terminal.mockInput
     try {
-      await terminal.waitForFrame(f => f.includes("Tab review"))
+      const frame = await terminal.waitForFrame(f => f.includes("Tab review"))
+      expect(frame.split("\n")[2]).toMatch(/■ conversations.*example.*demo/)
+      expect(frame).toContain("run the tests?")
+      expect(frame).toContain("Files already sent cannot be recalled.")
       act(() => keys.pressTab())
       await terminal.waitForFrame(f => f.includes("▸ Deny"))
       if (allow) act(() => keys.pressArrow("right"))
