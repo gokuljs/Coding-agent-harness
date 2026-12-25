@@ -12,17 +12,24 @@ from .providers import configured_model
 from .settings import KEYS, load_settings
 
 
+def reviewed_destination(settings, request):
+    provider = settings.get("CODING_AGENT_PROVIDER", "").strip().lower()
+    model = settings.get("CODING_AGENT_MODEL", "").strip()
+    if provider not in KEYS or request.get("provider") != provider or request.get("model") != model:
+        return False
+    if provider == "modal":
+        return request.get("region") == settings.get("MODAL_REGION", "us-west")
+    if provider == "self-hosted":
+        return request.get("endpoint") == settings.get("CODING_AGENT_BASE_URL", "").rstrip("/")
+    return True
+
+
 def _candidate(settings, request):
     # A different setup window may have saved a new destination since this review.
     latest = load_settings()
-    provider = latest.get("CODING_AGENT_PROVIDER", "").strip().lower()
-    model = latest.get("CODING_AGENT_MODEL", "").strip()
-    if provider not in KEYS or request.get("provider") != provider or request.get("model") != model:
+    if not reviewed_destination(latest, request):
         raise ValueError
-    if provider == "modal" and request.get("region") != latest.get("MODAL_REGION", "us-west"):
-        raise ValueError
-    if provider == "self-hosted" and request.get("endpoint") != latest.get("CODING_AGENT_BASE_URL", "").rstrip("/"):
-        raise ValueError
+    provider, model = request["provider"], request["model"]
     # Refresh only model inputs. Keep the execution, trust, telemetry and spending
     # policy of this worker, including the shell-only specialist allowlist.
     new = {**settings, "CODING_AGENT_PROVIDER": provider, "CODING_AGENT_MODEL": model}

@@ -336,6 +336,13 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if not isinstance(request, dict):
                 _error("Expected one UTF-8 JSON object per line.")
                 continue
+            if request.get("type") == "bind_model":
+                from .switching import reviewed_destination
+
+                if not reviewed_destination(settings or {}, request):
+                    _error("Model settings changed before this chat opened. Review the destination in /model.")
+                    return 1
+                continue
             if request.get("type") == "tracing_changed":
                 _stop_tracing(session)
                 if request.get("enabled") is True:

@@ -18,7 +18,7 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         self.tools = [tool.name for tool in tools]
         return ModelResponse([TextPart("ready")])
 
-    async def serve(self, settings, saved=None, before=b""):
+    async def serve(self, settings, saved=None, before=b"", expected=0):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         read, write = os.pipe()
         reader = self.enterContext(os.fdopen(read, "rb"))
@@ -34,8 +34,19 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         with (patch.object(worker.sys, "stdin", SimpleNamespace(buffer=reader)),
               patch.object(worker, "_emit", emit)):
             async with asyncio.timeout(5):
-                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings, saved=saved), 0)
+                self.assertEqual(await worker._serve(self, WorkspaceTools(root), settings=settings, saved=saved), expected)
         return events
+
+    async def test_fresh_chat_rejects_a_changed_endpoint_before_the_first_prompt(self):
+        events = await self.serve(
+            {"CODING_AGENT_PROVIDER": "self-hosted", "CODING_AGENT_MODEL": "test",
+             "CODING_AGENT_BASE_URL": "https://different.example/v1"},
+            before=b'{"type":"bind_model","provider":"self-hosted","model":"test","endpoint":"https://old.example/v1"}\n',
+            expected=1,
+        )
+        self.assertFalse(hasattr(self, "tools"))
+        self.assertIn("Review the destination", events[-1]["message"])
+        self.assertFalse(any(e.get("role") == "user" for e in events))
 
     async def test_switch_decisions_stay_out_of_chat_and_keep_the_original_project(self):
         data = SimpleNamespace(workspace=Path("/tmp/child"), original_workspace=Path("/tmp/project"),

@@ -1,6 +1,7 @@
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
+  | { type: "bind_model"; provider: string; model: string; endpoint: string; region: string }
   | { type: "merge" }
   | { type: "switch_model"; provider: string; model: string; endpoint: string; region: string; choice: "continue" | "fresh" }
   | { type: "tracing_changed"; enabled: boolean }

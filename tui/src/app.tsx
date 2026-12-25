@@ -91,7 +91,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
     }))
   }
 
-  function open(project: string, id?: string, folder = project, mode?: ExecutionMode): Chat {
+  function open(project: string, id?: string, folder = project, mode?: ExecutionMode, reviewed?: SetupState): Chat {
     const key = ++sequence.current
     const launch = workerFor(folder, id, mode ?? (id ? undefined : execution))
     return {
@@ -112,6 +112,11 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
           disconnect(reason)
         })
         update(key, () => ({ worker: connection }))
+        if (reviewed) {
+          const { provider, model, endpoint, region } = reviewed
+          void connection.send({ type: "bind_model", provider, model, endpoint, region })
+            .catch(() => setNotice("Could not start the new chat. Check /model."))
+        }
         return connection
       },
     }
@@ -144,7 +149,13 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
     }
     const { provider, model, endpoint, region } = state
     if (active.id) void active.worker?.send({ type: "switch_model", provider, model, endpoint, region, choice }).catch(failed)
-    if (choice === "fresh" || active.status === "disconnected") select()
+    if (choice === "fresh" || active.status === "disconnected") {
+      const next = open(active.project, undefined, active.project, execution, state)
+      setChats(rows => [...rows, next])
+      setSelected(next.key)
+    } else if (!active.id) {
+      void active.worker?.send({ type: "bind_model", provider, model, endpoint, region }).catch(failed)
+    }
   }
 
   function toggleSessions() {

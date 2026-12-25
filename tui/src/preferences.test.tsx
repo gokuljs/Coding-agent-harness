@@ -127,7 +127,12 @@ for (const choice of ["continue", "fresh"] as const) {
       }])
       expect(original.closed).toBe(false)
       expect(app.workers).toHaveLength(choice === "fresh" ? 2 : 1)
-      if (choice === "fresh") app.open(1)
+      if (choice === "fresh") {
+        expect(app.workers[1].sent).toEqual([{
+          type: "bind_model", provider: "anthropic", model: "sonnet-test", endpoint: "", region: "us-west",
+        }])
+        app.open(1)
+      }
       const frame = await app.wait("▸ Message")
       expect(frame.includes("Existing transcript")).toBe(choice === "continue")
       expect(frame).not.toContain("private-credential")
