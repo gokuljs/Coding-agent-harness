@@ -21,6 +21,7 @@ from coding_agent.context.project import ProjectContext
 from coding_agent.feedback.engine import FeedbackEngine
 from coding_agent.feedback.providers.review import ReviewProvider
 from coding_agent.feedback.state import CheckResult, Run
+from coding_agent.merge_queue import MergeQueue
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
@@ -262,13 +263,17 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                "verified": verified, "files": len(changes)})
 
     def receive(event):
-        if event.get("type") == "status" and event["phase"] == "idle":
+        idle = event.get("type") == "status" and event["phase"] == "idle"
+        if idle:
             checkpoint()
             if saved:
                 saved.set_busy(False)
         _emit(event)
+        if idle and merges:
+            merges.idle()
 
     session = create_session(model, tools, receive, recording=recording, trace=trace, activity=_sandbox_activity)
+    merges = MergeQueue(session, saved, settings, _emit, checkpoint) if saved else None
     stdin = sys.stdin.buffer
     transport = None
     reader = None
@@ -301,6 +306,8 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             saved.set_busy(False)
         session.show_context(startup=True)
         _emit({"type": "status", "phase": "idle"})
+        if merges:
+            merges.idle()
         while True:
             try:
                 if reader is None:
@@ -334,6 +341,8 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 if request.get("enabled") is True:
                     _emit({"type": "warning", "message": "Tracing starts in new chats. This chat stays local."})
                 continue
+            if merges and request.get("type") != "changes" and await merges.handle(request):
+                continue
             if request.get("type") == "switch_model":
                 from .switching import switch_model
 
@@ -364,6 +373,8 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if saved and session._task is None and not session._command:
                 saved.set_busy(False)
     finally:
+        if merges:
+            await merges.close()
         if preview is not None:
             preview.cancel()
             with suppress(asyncio.CancelledError):
