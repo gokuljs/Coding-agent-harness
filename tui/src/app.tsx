@@ -879,6 +879,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   const welcome = preferences && (!entries.length || warning) && (status === "starting" || status === "idle")
     && !agents.length && !inspecting && !approval && !activeGrant && !pending && !verification
     && !choosingExit && !confirmWorkspace && !switching && !transcriptFocused
+  const upload = approval?.name === "upload_project"
   const tallInput = height >= 14 && !approval
   const flatInput = welcome || (!!preferences && connected && !approval && !activeGrant)
   const totals = usage?.models && width >= 56
@@ -928,6 +929,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     if (reviewFocused) {
       if (reviewFeedback) return hints("Esc compose", nextPane, "PgUp/PgDn preview", "Ctrl+C exit")
       const escape = confirmingTrust ? "Esc back" : memory ? "Esc cancel" : "Esc compose"
+      if (upload) return lineWidth < 38 ? hints(arrows, "Enter", "PgUp/PgDn", "Esc")
+        : hints(lineWidth < 52 ? arrows : `${arrows} select`, "Enter confirm", "PgUp/PgDn", lineWidth < 52 ? "Esc" : "Esc compose")
       return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", nextPane)
     }
     if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", "Ctrl+C copy/exit")
@@ -959,13 +962,16 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = bodyRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
     - (verification ? 1 : 0) - (showSummary ? 1 : 0)
-  // Keep the latest message and its label above the approval preview when space permits.
-  const reviewRows = Math.max(1, Math.min(10, reviewSpace - 2))
+  // Give consent details the available rows. Other previews leave space for the latest message.
+  const uploadFields = upload && lineWidth >= 56 && reviewSpace >= 16
+  const previewLimit = uploadFields ? 14 : upload ? 12 : 10
+  const reviewRows = Math.max(1, Math.min(previewLimit, upload ? reviewSpace : reviewSpace - 2))
   const collapseReview = transcriptFocused && reviewSpace < 1
   const tightReview = !!approval && !collapseReview && reviewSpace <= 0
 
   function reviewButton(action: ReviewAction) {
     const selected = reviewFocused && approvalChoice === action
+    const label = action === "trust" ? (reviewFocused ? "t " : "") + "Trust command…" : labels[action]
     return (
       <text
         key={action}
@@ -984,7 +990,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           }
         }}
       >
-        {action === "trust" ? (reviewFocused ? "t " : "") + "Trust command…" : (selected ? "▸ " : "  ") + labels[action]}
+        {selected ? <b>▸ {label}</b> : (action === "trust" ? "" : "  ") + label}
       </text>
     )
   }
@@ -1049,22 +1055,27 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           visible={!collapseReview && !inspecting}
           flexShrink={0}
           flexDirection="column"
-          paddingX={1}
+          paddingX={inset}
           backgroundColor={colors.background}
           border={tightReview ? [] : ["top"]}
-          borderColor={reviewFocused ? colors.accent : colors.attention}
+          borderColor={colors.edge}
         >
           <text fg={colors.attention} truncate>
-            {reviewFocused ? "▸ " : ""}{memory?.title ?? (approval.name === "apply_patch" ? patchTitle :
+            {reviewFocused ? "▸ " : ""}{memory?.title ?? (upload ? "Review project upload" : approval.name === "apply_patch" ? patchTitle :
               approval.name === "merge_conflict" ? "Review resolved conflict" : `Review ${visibleText(approval.name)}`)}
           </text>
           <scrollbox
             key={approval.approval_id}
             ref={preview}
             height={reviewRows}
-            verticalScrollbarOptions={{ visible: false }}
+            scrollX={false}
+            verticalScrollbarOptions={upload ? {
+              showArrows: false,
+              trackOptions: { backgroundColor: colors.panel, foregroundColor: colors.muted },
+            } : { visible: false }}
           >
-            <text fg={colors.text} wrapMode="char">{visibleText(approval.details)}</text>
+            {upload ? <UploadDetails text={approval.details} width={lineWidth} roomy={uploadFields} />
+              : <text fg={colors.text} wrapMode="char">{visibleText(approval.details)}</text>}
           </scrollbox>
           {reviewFeedback
             ? <text fg={colors.muted}>{reviewFeedback}</text>
@@ -1148,6 +1159,35 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
       </text>}
     </box>
   )
+}
+
+function UploadDetails({ text, width, roomy }: { text: string; width: number; roomy: boolean }) {
+  const details = visibleText(text)
+  const [question, project, destination, ...scope] = details.split("\n")
+  // Only format the known worker message. Always show unexpected details in full.
+  const target = destination?.match(/^Destination: (.+) · version (\S+) · AWS profile (.+)$/)
+  if (!project?.startsWith("Project: ") || !target || !scope.length) {
+    return <text fg={colors.text} wrapMode="word">{details}</text>
+  }
+  const labelWidth = 13
+  const image = target[1]
+  const fields = [
+    ["Project", project.slice("Project: ".length)],
+    ["Destination", image.length > width - labelWidth ? image.replace(":microvm-image:", ":\nmicrovm-image:") : image],
+    ["Version", target[2]],
+    ["AWS profile", target[3]],
+  ]
+  const notice = scope.join("\n").replaceAll(". ", ".\n")
+  return <box flexShrink={0} gap={roomy ? 1 : 0}>
+    <text fg={colors.text} wrapMode="word"><b>{question}</b></text>
+    {roomy ? <box>
+      {fields.map(([label, value]) => <box key={label} flexDirection="row">
+        <text fg={colors.muted} width={labelWidth} flexShrink={0}>{label}</text>
+        <text fg={colors.text} flexGrow={1} minWidth={0} wrapMode="word">{value}</text>
+      </box>)}
+    </box> : <text fg={colors.text} wrapMode="word">{project + "\n" + destination}</text>}
+    <text fg={colors.text} wrapMode="word">{notice}</text>
+  </box>
 }
 
 const stageStyles: Record<StageEntry["kind"] | StageFinish["outcome"], [string, string, string]> = {

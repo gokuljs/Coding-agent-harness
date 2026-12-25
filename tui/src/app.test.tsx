@@ -1,3 +1,4 @@
+import { TextAttributes } from "@opentui/core"
 import { KeyCodes } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, spyOn, test } from "bun:test"
@@ -750,6 +751,72 @@ test("unsuccessful stages have distinct symbols and text even without color", as
     expect(frame).toContain("× Running read · 30ms · Failed")
     expect(frame).toContain("! Waiting for approval · 300ms · Denied")
     expect(frame).toMatch(/– Running bash · .* · Interrupted/)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+const image = "arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher-microvm"
+const upload = {
+  type: "approval_required", name: "upload_project", approval_id: "upload",
+  details: "Send filtered project files to AWS?\nProject: /work/example\n" +
+    `Destination: ${image} · version 1.0 · AWS profile default credentials\n` +
+    "This includes non-ignored new files and future sessions in this project's linked worktrees. " +
+    "AWS charges may apply. Revoke future uploads in /sandbox. Files already sent cannot be recalled.",
+} satisfies WorkerEvent
+
+test("project upload shows the full destination, consent scope and costs before the decision", async () => {
+  const { terminal, emit, sent } = await renderApp(68, 46)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit(upload)
+    })
+    const frame = await terminal.waitForFrame(f => f.includes("Allow project"))
+    expect(frame).toContain("Review project upload")
+    expect(frame).toContain("Tab review")
+    expect(frame).toMatch(/Project +\/work\/example/)
+    expect(frame.replace(/\s+/g, "")).toContain(image)
+    expect(frame).toMatch(/Version +1\.0/)
+    expect(frame).toMatch(/AWS profile +default credentials/)
+    expect(frame.replace(/\s+/g, " ")).toContain("future sessions in this project's linked worktrees.")
+    expect(frame).toContain("AWS charges may apply.")
+    expect(frame).toContain("Revoke future uploads in /sandbox.")
+    expect(frame).toContain("Files already sent cannot be recalled.")
+    const question = terminal.captureSpans().lines.flatMap(l => l.spans).find(s => s.text.includes("Send filtered"))!
+    expect(question.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("narrow uploads scroll without changing the draft or the default decision", async () => {
+  const { terminal, emit, sent } = await renderApp(54, 24)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.mockInput.typeText("Save this draft")
+    act(() => emit(upload))
+    await terminal.waitForFrame(f => f.includes("Tab review"))
+    act(() => terminal.mockInput.pressTab())
+    const first = await terminal.waitForFrame(f => f.includes("▸ Deny"))
+    expect(first).toContain("Send filtered project files to AWS?")
+    expect(first).toContain("Allow project")
+    expect(first).toContain("PgUp/PgDn")
+    expect(first).toContain("/sandbox")
+    act(() => terminal.resize(34, 12))
+    const narrow = await terminal.waitForFrame(f => f.includes("▸ Deny") && !f.includes("AWS charges"))
+    expect(narrow).toContain("PgUp/PgDn")
+    expect(narrow).toContain("▸ Deny")
+    for (let i = 0; i < 24; i++) act(() => terminal.mockInput.pressKey("\x1b[6~"))
+    const bottom = await terminal.waitForFrame(f => f.includes("recalled."))
+    expect(bottom).toContain("▸ Deny")
+    expect(bottom).toContain("Save this draft")
+    expect(sent).toEqual([])
+    act(() => terminal.mockInput.pressEnter())
+    expect(sent).toEqual([{ type: "approval", approval_id: "upload", approved: false }])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
