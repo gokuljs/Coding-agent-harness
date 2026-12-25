@@ -16,7 +16,17 @@ import { Sandbox } from "./sandbox"
 import { WelcomeArt, Identity, WelcomeFooter } from "./welcome"
 import { Mentions, useMentions } from "./mentions"
 
-type Preferences = "settings" | "model" | "sandbox"
+type Preferences = "settings" | "model" | "sandbox" | "reset"
+
+function resetBlocker(chats: Chat[]) {
+  for (const chat of chats) {
+    if (chat.approval) return "Resolve pending approvals before resetting. Use Ctrl+B to switch chats."
+    if (chat.status !== "idle" && chat.status !== "disconnected") return "Finish or cancel running tasks before resetting. Check Ctrl+B for busy chats."
+    if (chat.pending) return "Review pending suggestions with /memory before resetting. Use Ctrl+B to switch chats."
+    if (chat.review) return "Review pending patches with /apply or close the affected chat before resetting."
+    if (chat.merge && chat.merge !== "integrated") return "Finish pending merges or close the affected chat before resetting."
+  }
+}
 
 const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
@@ -53,10 +63,11 @@ interface AppProps {
   history?: History
   resume?: string
   onExit: () => void
+  onReset?: () => void
   devLogPath?: string
 }
 
-export function App({ workspace, resume, workerFor, history, devLogPath, onExit, setup, requestFor, initialPanels = true }: AppProps) {
+export function App({ workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor, initialPanels = true }: AppProps) {
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [sessions, showSessions] = useState(initialPanels)
@@ -71,6 +82,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   const active = chats.find(c => c.key === selected) ?? chats[0]
   const [edited, setEdited] = useState<SetupState>()
   const [modal, configure] = useState<Preferences>()
+  const resetBlocked = modal === "reset" && resetBlocker(chats)
   const [notice, setNotice] = useState("")
   const preferences = edited ?? setup
   const request = useMemo(() => requestFor?.(active.folder), [requestFor, active.folder])
@@ -192,6 +204,16 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   }
 
   useKeyboard(key => {
+    if (modal === "reset") {
+      key.preventDefault()
+      if (key.name === "y" && !key.ctrl && !key.meta && !key.shift && !resetBlocked) {
+        configure(undefined)
+        onReset?.()
+      } else if (["escape", "f3", "n", "return", "enter"].includes(key.name) || (key.ctrl && key.name === "c")) {
+        configure(undefined)
+      }
+      return
+    }
     if (modal) return
     if (confirm) {
       key.preventDefault()
@@ -234,6 +256,16 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   })
 
   return <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
+    {modal === "reset" && <box flexGrow={1} flexDirection="column" paddingX={2} paddingY={1} gap={1}>
+      <text fg={colors.attention}><b>Reset Cipher settings?</b></text>
+      <text fg={colors.text}>
+        {"This clears Cipher’s saved credentials and settings, then reopens setup.\n"}
+        {"All open chats stop. Unsent drafts and unapplied changes may be lost.\n"}
+        {"You keep saved chats, shell variables and .env files."}
+      </text>
+      {resetBlocked && <text fg={colors.attention}>{resetBlocked}</text>}
+      <text fg={colors.accent} flexShrink={0}>{resetBlocked ? "Esc cancel" : "Enter or Esc cancel    y reset"}</text>
+    </box>}
     {modal === "sandbox" && <Sandbox workspace={active.folder} originalWorkspace={active.project} busy={busy}
       onClose={() => configure(undefined)} onSaved={mode => {
         if (preferences) setEdited({ ...preferences, execution: mode })
@@ -246,7 +278,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
         } else setChats(rows => rows.map(row => row === active ? next : row))
         setSelected(next.key)
       }} />}
-    {modal && modal !== "sandbox" && preferences && request &&
+    {(modal === "settings" || modal === "model") && preferences && request &&
       <Setup mode={modal} initial={preferences} request={request} onDone={saved}
         onCancel={() => configure(undefined)} onSandbox={() => configure("sandbox")} />}
     <box visible={!modal} flexDirection="column" flexGrow={1} minHeight={0}>
@@ -263,6 +295,14 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
             <Session workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
               enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
+                if (mode === "reset") {
+                  if (!onReset) throw new Error("Restart Cipher to reset settings.")
+                  const blocker = resetBlocker(chats)
+                  if (blocker) throw new Error(blocker)
+                  setNotice("")
+                  configure("reset")
+                  return
+                }
                 if (!preferences || !request) throw new Error("Restart Cipher to open preferences.")
                 if (mode !== "sandbox" && busy) throw new Error("Wait until this chat is idle to change settings.")
                 setNotice("")
@@ -596,7 +636,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     if (!enabled || !input || choosingExit || confirmWorkspace || destination.current) return
     const draft = input.plainText
     try {
-      const local = /^\/(settings|model|sandbox)(?:\s|$)/u.exec(draft.trim())
+      const local = /^\/(settings|model|sandbox|reset)(?:\s|$)/u.exec(draft.trim())
       if (local) {
         input.setText("")
         if (draft.trim() !== "/" + local[1]) throw new Error("Use /" + local[1] + " without arguments.")

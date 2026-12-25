@@ -12,7 +12,7 @@ const setup: SetupState = {
   catalogs: { openai: ["original"], anthropic: ["sonnet-test"] },
 }
 
-async function render(width = 80, height = 24) {
+async function render(width = 80, height = 24, onReset?: () => void) {
   const workers: { emit: (event: WorkerEvent) => void; sent: WorkerRequest[]; closed: boolean }[] = []
   const actions: SetupInput[] = []
   const request: SetupRequest = async input => {
@@ -30,7 +30,7 @@ async function render(width = 80, height = 24) {
       async close() { worker.closed = true },
     }
   }
-  const props = { setup, requestFor: () => request, workerFor, workspace: "/repo", onExit() {} }
+  const props = { setup, requestFor: () => request, workerFor, workspace: "/repo", onReset, onExit() {} }
   const terminal = await testRender(<App {...props} />, { width, height, exitOnCtrlC: false })
   const keys = terminal.mockInput
   const wait = (text: string) => terminal.waitForFrame(frame => frame.includes(text))
@@ -144,7 +144,7 @@ for (const choice of ["continue", "fresh"] as const) {
 }
 
 test("preference commands with arguments never become user prompts", async () => {
-  for (const command of ["/model", "/settings", "/sandbox"]) {
+  for (const command of ["/model", "/settings", "/sandbox", "/reset"]) {
     const app = await render()
     try {
       await app.submit(command + " unexpected-argument")
@@ -154,4 +154,88 @@ test("preference commands with arguments never become user prompts", async () =>
       expect(app.actions).toEqual([])
     } finally { await app.close() }
   }
+})
+
+test("reset stays local even if the launcher does not provide a reset action", async () => {
+  const app = await render()
+  try {
+    await app.submit("/reset")
+    await app.wait("Restart Cipher to reset")
+    expect(app.workers[0].sent).toEqual([])
+    expect(app.actions).toEqual([])
+  } finally { await app.close() }
+})
+
+test("reset defaults to cancel, preserves drafts and requires plain y after review", async () => {
+  let resets = 0
+  const app = await render(140, 40, () => { resets++ })
+  try {
+    await app.keys.typeText("first draft")
+    act(() => app.keys.pressKey("\x0e"))
+    app.open(1)
+    await app.wait("■ Message Cipher")
+    await app.submit("/reset")
+    const wide = await app.wait("Reset Cipher settings?")
+    expect(wide).toContain("credentials")
+    expect(wide).toContain("saved chats")
+    expect(wide).toContain(".env")
+    expect(wide).not.toContain("Message Cipher")
+    await app.enter()
+    await app.wait("■ Message Cipher")
+    await app.submit("/reset")
+    app.resize(48, 14)
+    const narrow = await app.wait("Esc cancel")
+    expect(narrow).toContain("y reset")
+    expect(narrow).toContain("drafts")
+    act(() => app.keys.pressKey("\x19"))
+    await app.back()
+    await app.wait("■ Message Cipher")
+    act(() => app.keys.pressKey("\x02"))
+    app.down()
+    await app.enter()
+    await app.wait("first draft")
+    expect(resets).toBe(0)
+    expect(app.workers.every(worker => !worker.closed)).toBe(true)
+    act(() => app.keys.pressKey("\x02"))
+    app.down()
+    app.down()
+    await app.enter()
+    await app.wait("■ Message Cipher")
+    await app.submit("/reset")
+    await app.wait("y reset")
+    act(() => app.keys.pressKey("y"))
+    expect(resets).toBe(1)
+    expect(app.workers.flatMap(worker => worker.sent)).toEqual([])
+    expect(app.actions).toEqual([])
+  } finally { await app.close() }
+})
+
+test("reset checks every worker before review and again on confirmation", async () => {
+  let resets = 0
+  const app = await render(100, 24, () => { resets++ })
+  try {
+    const first = app.workers[0]
+    act(() => app.keys.pressKey("\x0e"))
+    app.open(1)
+    await app.wait("■ Message Cipher")
+    act(() => first.emit({ type: "status", phase: "tool" }))
+    await app.submit("/reset")
+    await app.wait("Finish or cancel")
+    act(() => first.emit({ type: "status", phase: "idle" }))
+    act(() => first.emit({ type: "memory_pending", count: 1 }))
+    await app.submit("/reset")
+    await app.wait("/memory")
+    act(() => first.emit({ type: "memory_pending", count: 0 }))
+    act(() => first.emit({ type: "publication", turn: 1, state: "review", verified: false, files: 1 }))
+    await app.submit("/reset")
+    await app.wait("Review pending patches")
+    act(() => first.emit({ type: "publication", turn: 1, state: "applied", verified: true, files: 1 }))
+    await app.submit("/reset")
+    await app.wait("Reset Cipher settings?")
+    act(() => first.emit({ type: "approval_required", name: "upload_project", details: "Upload?", approval_id: "a" }))
+    await app.wait("pending approvals")
+    act(() => app.keys.pressKey("y"))
+    expect(resets).toBe(0)
+    expect(app.workers.flatMap(worker => worker.sent)).toEqual([])
+  } finally { await app.close() }
 })
