@@ -35,12 +35,23 @@ const offlineWorker: WorkerFactory = (workspace, id) => emit => {
     emit({ type: "message", role: "assistant", text: "I fixed the label. Can I run the tests?" })
     emit({ type: "approval_required", approval_id: "sample", name: "upload_project", details })
   }
+  let reviewing = !!id
+  let pending: ReturnType<typeof setTimeout> | undefined
+  function finish(cancelled = false) {
+    clearTimeout(pending)
+    pending = undefined
+    if (!reviewing) emit({ type: "status", phase: "idle" })
+    emit({ type: "message", role: "assistant", text: cancelled
+      ? "Preview cancelled." : "This chat is local to the preview. No model was called." })
+  }
+
   return {
-    async close() {},
+    async close() { clearTimeout(pending) },
     async send(request) {
       if (request.type === "changes") {
         emit({ type: "changes", branch: "preview", files: id ? [patch] : [], truncated: false })
       } else if (request.type === "approval") {
+        reviewing = false
         emit({ type: "approval_resolved", approval_id: request.approval_id })
         emit({ type: "status", phase: "idle" })
         emit({ type: "sandbox_status", status: "pending" })
@@ -48,7 +59,13 @@ const offlineWorker: WorkerFactory = (workspace, id) => emit => {
           ? "Simulated approval. No files were sent." : "Upload denied. No files were sent." })
       } else if (request.type === "prompt") {
         emit({ type: "message", role: "user", text: request.text })
-        emit({ type: "message", role: "assistant", text: "This chat is local to the preview. No model was called." })
+        if (reviewing) return finish()
+        // Give the offline chat time to show the same running state as a live worker.
+        clearTimeout(pending)
+        emit({ type: "status", phase: "model" })
+        pending = setTimeout(finish, 1500)
+      } else if (request.type === "cancel_prompt" && pending) {
+        finish(true)
       } else if (request.type === "command" && request.name === "exit") {
         emit({ type: "exit_ready" })
       } else {
