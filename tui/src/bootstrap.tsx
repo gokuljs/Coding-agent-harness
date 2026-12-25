@@ -1,0 +1,98 @@
+import { useKeyboard } from "@opentui/react"
+import { useCallback, useEffect, useMemo, useState } from "react"
+import { App } from "./app"
+import { colors, visibleText } from "./display"
+import type { ExecutionMode } from "./protocol"
+import { Sandbox } from "./sandbox"
+import type { SandboxConnection } from "./sandbox-request"
+import type { History, WorkerFactory } from "./sessions"
+import { Setup, type SetupRequest, type SetupState } from "./setup"
+
+interface BootstrapProps {
+  workspace: string
+  workerFor: WorkerFactory
+  requestFor: (workspace: string) => SetupRequest
+  connectSandbox?: (workspace: string) => SandboxConnection
+  history?: History
+  resume?: string
+  execution?: ExecutionMode
+  onExit: () => void
+  devLogPath?: string
+}
+
+function Startup({ error, retry, exit }: { error: string; retry: () => void; exit: () => void }) {
+  useKeyboard(key => {
+    key.preventDefault()
+    if (key.name === "escape" || key.ctrl && key.name === "c") exit()
+    if (error && key.name === "return") retry()
+  })
+  return (
+    <box flexGrow={1} flexDirection="column" backgroundColor={colors.background} paddingX={3} paddingY={1}>
+      <text fg={colors.accent}><b>CIPHER</b></text>
+      <box height={1} />
+      <text fg={error ? colors.attention : colors.text}>{error ? visibleText(error) : "Checking private settings…"}</text>
+      <box flexGrow={1} />
+      <text fg={colors.muted}>{error ? "Enter retry   Esc exit" : "Esc exit"}</text>
+    </box>
+  )
+}
+
+export function Bootstrap({ requestFor, workspace, workerFor, execution, connectSandbox, ...props }: BootstrapProps) {
+  const request = useMemo(() => requestFor(workspace), [workspace, requestFor])
+  const [attempt, setAttempt] = useState(0)
+  const [error, setError] = useState("")
+  const [setup, setSetup] = useState<SetupState>()
+  const [sandbox, setSandbox] = useState(false)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    async function check() {
+      let initial: SetupState
+      try {
+        initial = await request({ action: "status" }, signal)
+      } catch (cause) {
+        if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Could not read private settings.")
+        return
+      }
+      if (signal.aborted) return
+      setSetup(initial)
+      if (!initial.complete) return
+
+      // Keep chat interactive even when model discovery is slow or unsupported.
+      const refreshed = await request({ action: "refresh" }, signal).catch(() => undefined)
+      if (signal.aborted || !refreshed || refreshed.notice || refreshed.provider !== initial.provider ||
+          refreshed.region !== initial.region || refreshed.endpoint !== initial.endpoint) return
+      setSetup(current => current === initial ? { ...initial, catalogs: refreshed.catalogs } : current)
+    }
+    void check()
+    return () => controller.abort()
+  }, [request, attempt])
+
+  // Without an explicit override the worker restores a saved chat's own mode
+  // or reads the latest preference when a fresh chat sends its first prompt.
+  const launch = useCallback<WorkerFactory>((folder, id, mode) =>
+    workerFor(folder, id, mode ?? execution), [workerFor, execution])
+
+  if (!setup) return <Startup error={error} exit={props.onExit} retry={() => {
+    setError("")
+    setAttempt(previous => previous + 1)
+  }} />
+
+  if (sandbox) return <Sandbox workspace={workspace} connect={connectSandbox}
+    onClose={() => setSandbox(false)}
+    onSaved={mode => {
+      setSetup({ ...setup, execution: mode })
+      setSandbox(false)
+    }} />
+
+  if (!setup.complete) return <Setup mode="first" initial={setup} request={request}
+    onDone={result => {
+      if (result.execution === "microvm") setSandbox(true)
+      setSetup(result)
+    }}
+    onCancel={props.onExit} onSandbox={() => setSandbox(true)} />
+
+  const options = { ...props, workspace, workerFor: launch, requestFor, setup }
+  return <App {...options} />
+}

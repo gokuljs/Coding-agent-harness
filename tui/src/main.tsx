@@ -2,7 +2,8 @@ import { createCliRenderer } from "@opentui/core"
 import { createRoot } from "@opentui/react"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { App } from "./app"
+import { Bootstrap } from "./bootstrap"
+import { setupRequest } from "./setup"
 import { deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
@@ -18,8 +19,12 @@ async function main() {
   if (values.help) {
     console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--resume <id>] [--dev]")
     console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
-    console.log("In Cipher, /workspace <directory> starts a fresh session in that folder.")
+    console.log("First launch connects a model. Use /settings, /model and /sandbox to change preferences.")
+    console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
     return
+  }
+  if (values.execution !== undefined && values.execution !== "local" && values.execution !== "microvm") {
+    throw new Error("Choose --execution local or --execution microvm.")
   }
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     throw new Error("Launch the coding agent in an interactive terminal.")
@@ -32,12 +37,14 @@ async function main() {
   const history = (folder: string) => savedChats(projectRoot, folder)
   renderer.once("destroy", () => root.unmount())
   root.render(
-    <App
+    <Bootstrap
+      requestFor={folder => setupRequest(projectRoot, folder)}
+      execution={values.execution}
       workspace={workspace}
       history={history}
       resume={values.resume}
       workerFor={(folder, resume, mode) => {
-        const launch = workerLauncher(projectRoot, folder, devLogPath, mode ?? values.execution, resume)
+        const launch = workerLauncher(projectRoot, folder, devLogPath, mode, resume)
         return resume ? launch : deferredWorker(launch)
       }}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
