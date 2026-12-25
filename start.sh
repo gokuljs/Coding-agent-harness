@@ -92,10 +92,6 @@ else
   fi
 fi
 
-if [[ ! -e "$project_root/.env" && ! -L "$project_root/.env" ]]; then
-  (umask 077; set -o noclobber; cat "$project_root/.env.example" > "$project_root/.env")
-fi
-
 if [[ "${CIPHER_BROWSER:-0}" == 1 ]]; then
   uv sync --project "$project_root" --locked --extra browser
 else
