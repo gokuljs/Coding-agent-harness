@@ -4,11 +4,11 @@ import { colors, visibleText } from "./display"
 
 // Draw the title in whole character cells so it also works with extra line spacing.
 const wordmark = [
-  "╭────╴  ──┬──  ╭────╮  ╷    ╷  ╭────╴  ╭────╮",
-  "│         │    │    │  │    │  │       │    │",
-  "│         │    ├────╯  ├────┤  ├───╴   ├──┬─╯",
-  "│         │    │       │    │  │       │  ╰─╮",
-  "╰────╴  ──┴──  ╵       ╵    ╵  ╰────╴  ╵    ╵",
+  "┏━━━━╸  ━━┳━━  ┏━━━━┓  ╻    ╻  ┏━━━━╸  ┏━━━━┓",
+  "┃         ┃    ┃    ┃  ┃    ┃  ┃       ┃    ┃",
+  "┃         ┃    ┣━━━━┛  ┣━━━━┫  ┣━━━╸   ┣━━┳━┛",
+  "┃         ┃    ┃       ┃    ┃  ┃       ┃  ┗━┓",
+  "┗━━━━╸  ━━┻━━  ╹       ╹    ╹  ┗━━━━╸  ╹    ╹",
 ]
 
 export const WelcomeArt = memo(function WelcomeArt({ width, height }: { width: number; height: number }) {
@@ -21,33 +21,43 @@ export const WelcomeArt = memo(function WelcomeArt({ width, height }: { width: n
   </box>
 })
 
-export function Identity({ workspace, provider, width }: {
-  workspace: string; provider: string; width: number
+export function Identity({ workspace, provider, model, width }: {
+  workspace: string; provider: string; model: string; width: number
 }) {
   const home = homedir()
   const path = visibleText(workspace.startsWith(home + "/") ? "~" + workspace.slice(home.length) : workspace)
     .replace(/[\n\t]/g, " ")
-  const space = Math.max(1, width - 16 - provider.length)
-  return <box flexDirection="row" flexShrink={0} height={1} paddingX={width > 48 ? 3 : 1} gap={2}>
-    <text fg={colors.accent} flexShrink={0}><b>CIPHER</b></text>
-    <text fg={colors.muted} flexShrink={0}>{visibleText(provider)}</text>
+  const padding = width > 48 ? 3 : 1
+  const full = visibleText(provider + " · " + model).replace(/[\n\t]/g, " ")
+  const maxLabel = Math.floor((width - 2 * padding) * 0.55)
+  const label = Bun.stringWidth(full) <= maxLabel ? full : visibleText(model).replace(/[\n\t]/g, " ")
+  const space = width - 2 * padding - 2 - Math.min(maxLabel, Bun.stringWidth(label))
+  let tail = path
+  if (Bun.stringWidth(path) > space) {
+    tail = ""
+    for (const char of Array.from(path).reverse()) {
+      if (Bun.stringWidth(char + tail) >= space) break
+      tail = char + tail
+    }
+    tail = "…" + tail
+  }
+  return <box flexDirection="row" flexShrink={0} height={1} paddingX={padding} gap={2}>
+    <text fg={colors.muted} maxWidth={maxLabel} truncate wrapMode="none">{label}</text>
     <text fg={colors.secondary} textAlign="right" flexGrow={1} truncate wrapMode="none">
-      {path.length > space ? "…" + path.slice(path.length - space + 1) : path}
+      {tail}
     </text>
   </box>
 }
 
-export function WelcomeFooter({ width, model, mode, hint }: {
-  width: number; model: string; mode: string; hint?: string
+export function WelcomeFooter({ width, mode, hint }: {
+  width: number; mode: string; hint?: string
 }) {
   const padding = width > 48 ? 3 : 1
-  const shortcuts = hint ?? (width >= 58 ? "ctrl+n new  ctrl+b chats  ctrl+g changes" :
+  const shortcuts = hint ?? (width >= 58 ? "Ctrl+N new  Ctrl+B chats  Ctrl+G changes" :
     width >= 42 ? "^N new  ^B chats  ^G changes" : "^N new  ^B chats  ^G diff")
-  const available = width - 2 * padding - shortcuts.length - 2
   return <box height={1} flexShrink={0} paddingX={padding} flexDirection="row" gap={2}>
-    {available >= 5 && <text fg={colors.muted} flexGrow={1} minWidth={0} truncate wrapMode="none">
-      {visibleText(model)}{available >= model.length + mode.length + 2 && <span fg={colors.secondary}>  {mode}</span>}
-    </text>}
+    {width - 2 * padding >= shortcuts.length + mode.length + 2 &&
+      <text fg={colors.secondary} flexGrow={1}>{mode}</text>}
     <text fg={colors.secondary} flexShrink={0} wrapMode="none">{shortcuts}</text>
   </box>
 }

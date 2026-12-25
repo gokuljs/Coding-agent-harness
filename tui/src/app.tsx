@@ -1026,9 +1026,8 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
       {welcome ? <box flexGrow={1} minHeight={0} overflow="hidden" flexDirection="column">
         <WelcomeArt width={width} height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0) - menu.rows.length} />
-        <box flexGrow={1} />
         {warning && <text paddingX={2} marginBottom={1} fg={colors.attention}>! {visibleText(warning)}</text>}
-        <Identity width={width} workspace={workspace} provider={preferences.provider} />
+        <Identity width={width} workspace={workspace} provider={preferences.provider} model={context?.model || preferences.model} />
         <box height={1} flexShrink={0} />
       </box> : <box marginTop={headerTop} marginBottom={sectionGap} flexShrink={0}>
         <SessionHeader width={width} inset={inset} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
@@ -1184,7 +1183,7 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
           ]}
         />
       </box>
-      {welcome ? <WelcomeFooter width={width} model={context?.model || preferences.model}
+      {welcome ? <WelcomeFooter width={width}
         mode={executionMode ?? preferences.execution} hint={picking ? pickerHint : undefined} /> :
       <text paddingX={inset} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {switching ? footer : footer.split(" · ").map((item, index) => {
