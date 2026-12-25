@@ -43,6 +43,7 @@ type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
 type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
+  initialPanels?: boolean
   setup?: SetupState
   requestFor?: (folder: string) => SetupRequest
   workspace: string
@@ -53,11 +54,11 @@ interface AppProps {
   devLogPath?: string
 }
 
-export function App({ workspace, resume, workerFor, history, devLogPath, onExit, setup, requestFor }: AppProps) {
+export function App({ workspace, resume, workerFor, history, devLogPath, onExit, setup, requestFor, initialPanels = true }: AppProps) {
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
-  const [sessions, showSessions] = useState(false)
-  const [diff, showDiff] = useState(false)
+  const [sessions, showSessions] = useState(initialPanels)
+  const [diff, showDiff] = useState(initialPanels)
   const [panel, focus] = useState<"sessions" | "changes" | "chat">("chat")
   const [lastSide, last] = useState<"sessions" | "changes">("sessions")
   const [cursor, setCursor] = useState(0)
@@ -78,8 +79,11 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   const left = sessions && (!diff || two || side === "sessions")
   const right = diff && (!sessions || two || side === "changes")
   const full = width < 68 && panel !== "chat"
-  const listWidth = left ? (full ? width : width < 68 ? 0 : Math.min(26, width - 44)) : 0
-  const changesWidth = right ? (full ? width : width < 68 ? 0 : Math.min(40, width - 44)) : 0
+  const listWidth = !left ? 0 : full ? width : width < 68 ? 0 :
+    Math.min(36, width - 44, Math.max(26, Math.round(width * 0.20)))
+  const changesWidth = !right ? 0 : full ? width : width < 68 ? 0 :
+    Math.min(100, width - listWidth - 44, Math.max(40, Math.round(width * 0.42)))
+  const bodyHeight = height - Number(!!notice) - Number(!!confirm || !!background)
   const latestExit = useRef<(ready?: number) => void>(() => {})
   latestExit.current = exit
 
@@ -91,9 +95,9 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
     }))
   }
 
-  function open(project: string, id?: string, folder = project, mode?: ExecutionMode, reviewed?: SetupState): Chat {
+  function open(project: string, id?: string, folder = project, mode?: ExecutionMode, reviewed?: SetupState, eager = false): Chat {
     const key = ++sequence.current
-    const launch = workerFor(folder, id, mode ?? (id ? undefined : execution))
+    const launch = workerFor(folder, id, mode ?? (id ? undefined : execution), eager)
     return {
       key, project, folder, id, label: "", status: "starting", mode,
       start(receive, disconnect) {
@@ -128,7 +132,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
     if (!target) {
       const next = item && !("key" in item)
         ? open(item.original_workspace, item.id, item.workspace)
-        : open(active.project)
+        : open(active.project, undefined, active.project, execution, undefined, true)
       setChats(prev => [...prev, next])
       target = next
     }
@@ -204,7 +208,10 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
       }
       return
     }
-    if (key.ctrl && key.name === "b") {
+    if (key.ctrl && key.name === "n") {
+      key.preventDefault()
+      select()
+    } else if (key.ctrl && key.name === "b") {
       key.preventDefault()
       toggleSessions()
     } else if (key.ctrl && key.name === "g") {
@@ -246,10 +253,12 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
       {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
       <box flexDirection="row" flexGrow={1} minHeight={0}>
         {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
-          width={listWidth} height={height} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
+          defaultProvider={preferences?.provider} defaultModel={preferences?.model} disabled={!!confirm || !!modal}
+          width={listWidth} height={bodyHeight} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
         {chats.map(c => (
-          <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%">
-            <Session workspace={c.folder} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
+          <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
+            onMouseDown={() => { if (!confirm && !modal) focus("chat") }}>
+            <Session workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
               enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
                 if (!preferences || !request) throw new Error("Restart Cipher to open preferences.")
@@ -265,7 +274,8 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
               }} />
           </box>
         ))}
-        {changesWidth > 0 && <Changes key={active.key} chat={active} width={changesWidth} height={height}
+        {changesWidth > 0 && <Changes key={active.key} chat={active} width={changesWidth} height={bodyHeight}
+          onFocus={() => { if (!confirm && !modal) { last("changes"); focus("changes") } }}
           focused={panel === "changes" && !confirm && !modal} />}
       </box>
     </box>
@@ -273,6 +283,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
 }
 
 interface SessionProps {
+  height: number
   merged?: number
   preferences?: SetupState
   onConfig: (mode: Preferences) => void
@@ -289,10 +300,9 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, hasList, hasChanges,
+function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, hasList, hasChanges,
   onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
-  const { height } = useTerminalDimensions()
   const composer = useRef<TextareaRenderable>(null)
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
@@ -691,7 +701,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   }
 
   useKeyboard((key) => {
-    if (!enabled || (key.ctrl && (key.name === "b" || key.name === "g"))) return
+    if (!enabled || (key.ctrl && (key.name === "b" || key.name === "g" || key.name === "n"))) return
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()

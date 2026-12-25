@@ -20,6 +20,7 @@ async function main() {
     console.log("Usage: ./start.sh [--workspace <directory>] [--execution local|microvm] [--resume <id>] [--dev]")
     console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
     console.log("First launch connects a model. Use /settings, /model and /sandbox to change preferences.")
+    console.log("Ctrl+N creates a chat. Ctrl+B switches conversations. Ctrl+G opens the Git diff.")
     console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
     return
   }
@@ -43,9 +44,9 @@ async function main() {
       workspace={workspace}
       history={history}
       resume={values.resume}
-      workerFor={(folder, resume, mode) => {
+      workerFor={(folder, resume, mode, eager) => {
         const launch = workerLauncher(projectRoot, folder, devLogPath, mode, resume)
-        return resume ? launch : deferredWorker(launch, checkoutPreview(projectRoot, folder))
+        return resume || eager ? launch : deferredWorker(launch, checkoutPreview(projectRoot, folder))
       }}
       devLogPath={process.env.CIPHER_DEV_LOG_FALLBACK === "1" ? devLogPath : undefined}
       onExit={() => renderer.destroy()}

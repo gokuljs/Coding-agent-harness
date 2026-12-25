@@ -36,7 +36,7 @@ export interface Chat {
   worker?: WorkerConnection
 }
 
-export type WorkerFactory = (folder: string, resume?: string, execution?: ExecutionMode) => StartWorker
+export type WorkerFactory = (folder: string, resume?: string, execution?: ExecutionMode, eager?: boolean) => StartWorker
 export type History = (workspace: string) => Promise<SavedChat[]>
 
 export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | undefined {
@@ -45,6 +45,7 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
     case "merge_state": return { merge: event.state }
     case "session_opened": return {
       id: event.id, folder: event.workspace, project: event.original_workspace || chat.project, model: event.model,
+      ...(chat.folder !== event.workspace && { changes: undefined }),
     }
     case "context": return { model: event.model }
     case "message":

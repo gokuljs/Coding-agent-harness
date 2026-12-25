@@ -100,7 +100,7 @@ test("explicit resume preserves saved execution unless a CLI override is given",
     try {
       await app.wait("Ready")
       expect(app.opened).toEqual([{ folder: "/work", resume: "saved", mode: execution }])
-      expect(app.sent).toEqual([])
+      expect(app.sent.every(item => item.type === "changes")).toBe(true)
     } finally { await app.close() }
   }
 })

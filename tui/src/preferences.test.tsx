@@ -26,7 +26,7 @@ async function render(width = 80, height = 24) {
     const worker = { emit, sent: [] as WorkerRequest[], closed: false }
     workers.push(worker)
     return {
-      async send(input) { worker.sent.push(input) },
+      async send(input) { if (input.type !== "changes") worker.sent.push(input) },
       async close() { worker.closed = true },
     }
   }
@@ -77,7 +77,7 @@ test("Skip disables Logfire on both live workers without sending a prompt", asyn
   const app = await render()
   try {
     act(() => app.keys.pressKey("\x02"))
-    await app.wait("▸ Sessions")
+    await app.wait("▸ conversations")
     await app.enter()
     app.open(1)
     await app.wait("Ready")

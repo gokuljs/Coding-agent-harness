@@ -1201,6 +1201,7 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   let closeWorker: ((reason: string) => void) | undefined
   const terminal = await testRender(
     <App
+      initialPanels={false}
       workspace={workspace}
       devLogPath={devLogPath}
       workerFor={(folder) => (handle, disconnected) => {
@@ -1450,7 +1451,7 @@ test("two live chats keep separate drafts and approvals through resize and disco
     await terminal.waitForFrame(f => f.includes("Ready"))
     await keys.typeText("Login draft")
     act(() => keys.pressKey("\x02"))
-    await terminal.waitForFrame(f => f.includes("▸ Sessions"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations"))
     act(() => keys.pressEnter())
     expect(workers).toHaveLength(2)
     act(() => workers[1].emit({ type: "status", phase: "idle" }))
@@ -1467,8 +1468,8 @@ test("two live chats keep separate drafts and approvals through resize and disco
     expect(narrow).toContain("Billing draft")
     act(() => keys.pressTab())
     act(() => keys.pressEnter())
-    expect(workers[0].sent).toHaveLength(0)
-    expect(workers[1].sent).toEqual([{ type: "approval", approval_id: "same", approved: false }])
+    expect(workers[0].sent.filter(e => e.type !== "changes")).toHaveLength(0)
+    expect(workers[1].sent.filter(e => e.type !== "changes")).toEqual([{ type: "approval", approval_id: "same", approved: false }])
     act(() => keys.pressKey("\x02"))
     act(() => keys.pressArrow("down"))
     act(() => keys.pressEnter())
@@ -1491,23 +1492,23 @@ test("an open diff yields to the focused list on narrow screens and restores on 
     await keys.typeText("still here")
     act(() => keys.pressKey("\x02"))
     act(() => keys.pressKey("\x07"))
-    await terminal.waitForFrame(f => f.includes("▸ Changes") && f.includes("Sessions"))
+    await terminal.waitForFrame(f => f.includes("▸ changes") && f.includes("conversations"))
     expect(sent).toEqual([{ type: "changes" }])
     act(() => emit({ type: "changes", truncated: true, files: [
       { path: "src/app.tsx", text: "-before\n+after", owned: true },
       { path: "long/".repeat(12) + "image.png", text: "Binary file", owned: false },
     ] }))
-    const wide = await terminal.waitForFrame(f => f.includes("+after"))
+    const wide = await terminal.waitForFrame(f => f.includes("+ after"))
     expect(wide).toContain("Verified session edit")
     act(() => keys.pressArrow("down"))
     act(() => terminal.resize(80, 24))
     const narrow = await terminal.waitForFrame(f => f.includes("Binary file"))
-    expect(narrow).not.toContain("+ New session")
+    expect(narrow).not.toContain("+ new conversation")
     expect(narrow).toContain("still here")
     act(() => keys.pressKey("\x02"))
-    await terminal.waitForFrame(f => f.includes("▸ Sessions") && !f.includes("Binary file"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations") && !f.includes("Binary file"))
     act(() => terminal.resize(120, 40))
-    await terminal.waitForFrame(f => f.includes("▸ Sessions") && f.includes("Changes"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations") && f.includes("changes"))
     await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
     await terminal.waitForFrame(f => f.includes("▸ Message"))
     act(() => keys.pressEnter())

@@ -75,8 +75,8 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
 
   // Without an explicit override the worker restores a saved chat's own mode
   // or reads the latest preference when a fresh chat sends its first prompt.
-  const launch = useCallback<WorkerFactory>((folder, id, mode) =>
-    workerFor(folder, id, mode ?? execution), [workerFor, execution])
+  const launch = useCallback<WorkerFactory>((folder, id, mode, eager) =>
+    workerFor(folder, id, mode ?? execution, eager), [workerFor, execution])
 
   if (!setup) return <Startup error={error} exit={props.onExit} retry={() => {
     setError("")
