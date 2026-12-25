@@ -1030,7 +1030,9 @@ class AgentSession:
                     "Investigate the failed verification, correct the issue and recheck it."
                 )
                 return Verdict("retry", verdict.detail)
-        return verdict if verdict.detail else None
+        # Documentation can pass the edit policy without a check summary.
+        # Keep that decision for publication and recheck the combined tree independently.
+        return verdict
 
     def _repair_stop(self) -> bool:
         return bool(self.feedback and self.feedback.exhausted)
@@ -1038,7 +1040,7 @@ class AgentSession:
     async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
         """Finish both successful and unverified patches before sandbox teardown."""
         failed = verdict is not None and verdict.action != "pass"
-        if verdict:
+        if verdict and (failed or verdict.detail):
             self.result.verification = {"pass": "passed", "blocked": "failed",
                                         "unverified": "unverified"}[verdict.action]
         try:
@@ -1144,7 +1146,7 @@ class AgentSession:
                             self._history[-1] = ModelResponse(parts=[TextPart(message)])
                             self._message("assistant", message)
                             return "failed", "PublicationFailed"
-                    if verdict:
+                    if verdict and verdict.detail:
                         text = f"{text}\n\nVerification · {verdict.detail}"
                     self._message("assistant", text)
                     return "completed", None

@@ -50,6 +50,7 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
             ToolCallPart("bash", {"command": "printf two >> note.md", "network": True}),
         )
         self.assertEqual(result.outcome, "completed", result.message)
+        self.assertEqual(result.verification, "not_required")
         self.assertEqual(result.files_modified, 1)
         self.assertEqual((self.root / "note.md").read_text(), "onetwo")
 
