@@ -13,6 +13,7 @@ const ready: SetupState = {
 
 async function render(request: SetupRequest, resume?: string, execution?: ExecutionMode) {
   const opened: { folder: string; resume?: string; mode?: ExecutionMode }[] = []
+  const closed: string[] = []
   const sent: WorkerRequest[] = []
   const requests: SetupInput[] = []
   const sandbox: SandboxRequest[] = []
@@ -28,7 +29,7 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
       workerFor={(folder, resume, mode) => receive => {
         opened.push({ folder, resume, mode })
         receive({ type: "status", phase: "idle" })
-        return { async send(input) { sent.push(input) }, async close() {} }
+        return { async send(input) { sent.push(input) }, async close() { closed.push(folder) } }
       }}
       connectSandbox={() => ({
         async request(input) {
@@ -48,7 +49,7 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
   const keys = terminal.mockInput
   return {
     wait: (text: string) => terminal.waitForFrame(frame => frame.includes(text)),
-    opened, sent, requests, sandbox, keys, exited: () => exited,
+    opened, closed, sent, requests, sandbox, keys, exited: () => exited,
     enter: () => act(async () => { keys.pressEnter(); await Bun.sleep(1) }),
     back: () => act(async () => { keys.pressEscape(); await Bun.sleep(45) }),
     async close() {
@@ -89,6 +90,68 @@ test("a hanging refresh cannot block a fresh prompt and is aborted on exit", asy
     expect(app.requests.map(item => item.action)).toEqual(["status", "refresh"])
   } finally { await app.close() }
   expect(pending?.aborted).toBe(true)
+})
+
+test("reset stops all workers, aborts discovery and returns to setup without resuming the old chat", async () => {
+  let refresh: AbortSignal | undefined
+  const app = await render(async (input, signal) => {
+    if (input.action === "refresh" && !input.key) {
+      refresh = signal
+      return new Promise(() => {})
+    }
+    if (input.action === "reset") return { ...ready, complete: false, credentials: [] }
+    return ready
+  }, "old-session")
+  try {
+    await app.wait("■ Message Cipher")
+    act(() => app.keys.pressKey("\x0e"))
+    await app.wait("■ Message Cipher")
+    await app.keys.typeText("/reset")
+    await app.enter()
+    await app.wait("y reset")
+    expect(app.requests.map(r => r.action)).toEqual(["status", "refresh"])
+    await act(async () => { app.keys.pressKey("y"); await Bun.sleep(1) })
+    await app.wait("Choose a provider")
+    expect(refresh?.aborted).toBe(true)
+    expect(app.closed).toHaveLength(2)
+    expect(app.requests.at(-1)).toEqual({ action: "reset" })
+    expect(app.sent.every(item => item.type === "changes")).toBe(true)
+    await app.enter()
+    await app.wait("Unverified")
+    await app.enter()
+    await app.wait("API key")
+    await act(async () => { await app.keys.pasteBracketedText("new-private-key") })
+    await app.enter()
+    for (const text of ["billable", "Skip", "Choose where tools run"]) {
+      await app.wait(text)
+      await app.enter()
+    }
+    await app.wait("■ Message Cipher")
+    expect(app.opened).toHaveLength(3)
+    expect(app.opened.at(-1)?.resume).toBeUndefined()
+    expect(JSON.stringify(app.sent)).not.toContain("new-private-key")
+  } finally { await app.close() }
+})
+
+test("a failed reset waits for retry before reopening setup", async () => {
+  let attempts = 0
+  const app = await render(async input => {
+    if (input.action !== "reset") return ready
+    if (!attempts++) throw new Error("Cannot clear settings")
+    return { ...ready, complete: false }
+  })
+  try {
+    await app.wait("■ Message Cipher")
+    await app.keys.typeText("/reset")
+    await app.enter()
+    await app.wait("y reset")
+    await act(async () => { app.keys.pressKey("y"); await Bun.sleep(1) })
+    await app.wait("Cannot clear settings")
+    expect(attempts).toBe(1)
+    await app.enter()
+    await app.wait("Choose a provider")
+    expect(attempts).toBe(2)
+  } finally { await app.close() }
 })
 
 test("explicit resume preserves saved execution unless a CLI override is given", async () => {

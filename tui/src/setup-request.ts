@@ -18,7 +18,7 @@ export interface SetupState {
 export type SetupResult = SetupState & { choice?: "continue" | "fresh" }
 
 export interface SetupInput {
-  action: "status" | "refresh" | "verify" | "save" | "trace"
+  action: "status" | "refresh" | "verify" | "save" | "trace" | "reset"
   provider?: string
   model?: string
   endpoint?: string

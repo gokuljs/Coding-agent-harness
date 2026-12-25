@@ -22,6 +22,7 @@ async function main() {
     console.log("First launch connects a model. Use /settings, /model and /sandbox to change preferences.")
     console.log("Ctrl+N creates a chat. Ctrl+B switches conversations. Ctrl+G opens the Git diff.")
     console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
+    console.log("Use /reset to clear Cipher’s saved credentials and preferences and reopen setup.")
     return
   }
   if (values.execution !== undefined && values.execution !== "local" && values.execution !== "microvm") {

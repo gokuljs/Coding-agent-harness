@@ -1,5 +1,5 @@
 import { useKeyboard } from "@opentui/react"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { App } from "./app"
 import { colors, visibleText } from "./display"
 import type { ExecutionMode } from "./protocol"
@@ -20,7 +20,7 @@ interface BootstrapProps {
   devLogPath?: string
 }
 
-function Startup({ error, retry, exit }: { error: string; retry: () => void; exit: () => void }) {
+function Startup({ error, retry, exit, resetting }: { error: string; retry: () => void; exit: () => void; resetting?: boolean }) {
   useKeyboard(key => {
     key.preventDefault()
     if (key.name === "escape" || key.ctrl && key.name === "c") exit()
@@ -30,7 +30,8 @@ function Startup({ error, retry, exit }: { error: string; retry: () => void; exi
     <box flexGrow={1} flexDirection="column" backgroundColor={colors.background} paddingX={3} paddingY={1}>
       <text fg={colors.accent}><b>CIPHER</b></text>
       <box height={1} />
-      <text fg={error ? colors.attention : colors.text}>{error ? visibleText(error) : "Checking private settings…"}</text>
+      <text fg={error ? colors.attention : colors.text}>{error ? visibleText(error)
+        : resetting ? "Clearing saved credentials and settings…" : "Checking private settings…"}</text>
       <box flexGrow={1} />
       <text fg={colors.muted}>{error ? "Enter retry   Esc exit" : "Esc exit"}</text>
     </box>
@@ -43,9 +44,12 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   const [error, setError] = useState("")
   const [setup, setSetup] = useState<SetupState>()
   const [sandbox, setSandbox] = useState<"configure" | "cancelled">()
+  const pending = useRef<AbortController | null>(null)
+  const [fresh, setFresh] = useState(false)
 
   useEffect(() => {
     const controller = new AbortController()
+    pending.current = controller
     const { signal } = controller
     async function check() {
       let initial: SetupState
@@ -70,15 +74,31 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
       setSetup(current => current === initial ? { ...initial, catalogs: refreshed.catalogs } : current)
     }
     void check()
-    return () => controller.abort()
+    return () => pending.current?.abort()
   }, [request, attempt, execution, props.resume])
+
+  async function reset() {
+    // Close the live chats and cancel any old model refresh before opening a fresh setup.
+    pending.current?.abort()
+    const { signal } = pending.current = new AbortController()
+    setFresh(true)
+    setSetup(undefined)
+    setError("")
+    try {
+      const initial = await request({ action: "reset" }, signal)
+      if (!signal.aborted) setSetup(initial)
+    } catch (cause) {
+      if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Could not reset Cipher.")
+    }
+  }
 
   // Without an explicit override the worker restores a saved chat's own mode
   // or reads the latest preference when a fresh chat sends its first prompt.
   const launch = useCallback<WorkerFactory>((folder, id, mode, eager) =>
     workerFor(folder, id, mode ?? execution, eager), [workerFor, execution])
 
-  if (!setup) return <Startup error={error} exit={props.onExit} retry={() => {
+  if (!setup) return <Startup error={error} exit={props.onExit} resetting={fresh} retry={() => {
+    if (fresh) return void reset()
     setError("")
     setAttempt(previous => previous + 1)
   }} />
@@ -102,5 +122,5 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
     onCancel={props.onExit} onSandbox={() => setSandbox("configure")} />
 
   const options = { ...props, workspace, workerFor: launch, requestFor, setup }
-  return <App {...options} />
+  return <App {...options} resume={fresh ? undefined : props.resume} onReset={reset} />
 }
