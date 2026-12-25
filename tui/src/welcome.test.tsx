@@ -29,6 +29,26 @@ async function launch(workspace: string) {
   } }
 }
 
+test("tall terminals align panel headings and leave full model names beside short session IDs", async () => {
+  const id = "a3b7".repeat(8)
+  const app = await launch("/work/worktree-" + id)
+  try {
+    act(() => {
+      app.resize(156, 46)
+      app.emit({ type: "changes", branch: "cipher/" + id, truncated: false, files: [] })
+      app.emit({ type: "context", model: "test-model", used: 3456, input_limit: 24000,
+        capacity: 32000, reserved: 8000, estimated: false, breakdown: {} })
+      app.emit({ type: "message", role: "user", text: "Check the project" })
+    })
+    const frame = await app.waitForFrame(f => f.includes("Check the project"))
+    const lines = frame.split("\n")
+    expect(lines[1]).toMatch(/■ conversations.*worktree-a3b7a3b7 +test-model.*■ changes.*cipher\/a3b7a3b7 · 0 files/)
+    expect(lines[5].slice(32, 100).trim()).toBe("")
+    expect(lines[6].indexOf("You")).toBe(34)
+    expect(lines[7].indexOf("Check the project")).toBe(34)
+  } finally { await app.close() }
+})
+
 test("the conversation gets more space than the diff and stays put as files change", async () => {
   const app = await launch("/work/cipher")
   try {
@@ -39,7 +59,7 @@ test("the conversation gets more space than the diff and stays put as files chan
     })
     const empty = await app.waitForFrame(f => f.includes("No local changes"))
     const heading = (frame: string) => frame.split("\n").find(row => row.includes("■ changes"))!
-    // 31 columns for conversations, 69 for chat and 56 for the diff.
+    // 32 columns for conversations, 68 for chat and 56 for the diff.
     expect(heading(empty).indexOf("■ changes")).toBe(102)
     act(() => app.emit({ type: "changes", branch: "main", truncated: false,
       files: [{ path: "src/app.tsx", status: "M", text: "-before\n+after", owned: true }] }))

@@ -94,7 +94,7 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit,
   const right = diff && (!sessions || two || side === "changes")
   const full = width < 68 && panel !== "chat"
   const listWidth = !left ? 0 : full ? width : width < 68 ? 0 :
-    Math.min(36, width - 44, Math.max(26, Math.round(width * 0.20)))
+    Math.min(36, width - 44, Math.max(26, Math.ceil(width * 0.20)))
   const changesWidth = !right ? 0 : full ? width : width < 68 ? 0 :
     Math.min(100, width - listWidth - 44, Math.max(40, Math.round(width * (left ? 0.36 : 0.42))))
   const bodyHeight = height - Number(!!notice) - Number(!!confirm || !!background)
@@ -886,7 +886,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     : ""
   const contextReport = entries.at(-1)?.type === "context"
   const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
-  const inset = dashboard ? 2 : 1
+  const inset = width >= 56 ? 2 : 1
+  const sectionGap = height >= 28 && !inspecting && !contextReport ? 1 : 0
   const lineWidth = width - 2 * inset
   const stage = status === "model" || status === "tool"
     ? entries.findLast((entry): entry is StageEntry => entry.type === "stage" && !entry.finished)
@@ -953,9 +954,10 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   const otherAgents = agents.filter((agent) => agent.status !== "running")
   const showSummary = !dashboard && !inspecting && !choosingExit && !confirmWorkspace && !compactReview
     && (agentsFocused || otherAgents.length > 0)
-  const railRows = height - headerRows - 5 - (verification ? 1 : 0)
+  const bodyRows = height - headerRows - sectionGap * 2
+  const railRows = bodyRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
-  const reviewSpace = height - headerRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
+  const reviewSpace = bodyRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
     - (verification ? 1 : 0) - (showSummary ? 1 : 0)
   // Keep the latest message and its label above the approval preview when space permits.
   const reviewRows = Math.max(1, Math.min(10, reviewSpace - 2))
@@ -995,12 +997,12 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         {warning && <text paddingX={2} marginBottom={1} fg={colors.attention}>! {visibleText(warning)}</text>}
         <Identity width={width} workspace={workspace} provider={preferences.provider} />
         <box height={1} flexShrink={0} />
-      </box> : <SessionHeader
-        width={width} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
-        sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
-        history={history} stage={stage} agents={agents} agentsFocused={!showRail && !showSummary && !inspecting && agentsFocused}
-        transcriptFocused={transcriptFocused}
-      />}
+      </box> : <box marginY={sectionGap} flexShrink={0}>
+        <SessionHeader width={width} inset={inset} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
+          sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
+          history={history} stage={stage} agents={agents} agentsFocused={!showRail && !showSummary && !inspecting && agentsFocused}
+          transcriptFocused={transcriptFocused} />
+      </box>}
       {inspecting && (
         <AgentInspector agents={agents} usage={usage} selected={selectedAgent} select={setSelectedAgent} />
       )}
@@ -1020,8 +1022,11 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           {entries.map((entry, index) => entry.type === "stage" ? (
             <StageLine key={`stage:${entry.id}`} stage={entry} />
           ) : (
-            <box key={index} flexDirection="column" marginBottom={1}>
-              <text fg={entry.color}><b>{visibleText(entry.label)}</b></text>
+            <box key={index} flexDirection="column" marginBottom={1}
+              marginTop={entries[index - 1]?.type === "stage" ? sectionGap : 0}>
+              <text fg={entry.color}>
+                {entry.color === colors.muted ? visibleText(entry.label) : <b>{visibleText(entry.label)}</b>}
+              </text>
               {entry.text && <text fg={colors.text} wrapMode="word">{visibleText(entry.text)}</text>}
             </box>
           ))}

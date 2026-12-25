@@ -1,7 +1,7 @@
 import { MouseButton } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
-import { colors, visibleText } from "./display"
+import { colors, sessionHeading, visibleText } from "./display"
 import type { Chat } from "./sessions"
 import type { ChangedFile } from "./protocol"
 
@@ -118,7 +118,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
     onMouseDown={event => { if (event.button === MouseButton.LEFT) onFocus?.() }}>
     <box height={compact ? 1 : 2} flexDirection="row" paddingX={inset} gap={1}>
       <text fg={colors.text} flexShrink={0}><span fg={ink.blue}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
-      <text fg={colors.secondary} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{branch}</text>
+      <text fg={colors.secondary} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{focused ? branch : sessionHeading(branch)}</text>
       <text fg={colors.secondary} flexShrink={0}>{branch && "· "}{files.length} {files.length === 1 ? "file" : "files"}</text>
     </box>
     {file && !compact && <text height={1} paddingX={inset} truncate wrapMode="none" fg={colors.secondary}>

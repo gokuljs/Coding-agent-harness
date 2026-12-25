@@ -2,7 +2,7 @@ import { basename } from "node:path"
 import { useEffect, useState } from "react"
 import type { ActivityHistory } from "./activity"
 import { contextMeter } from "./context"
-import { colors, visibleText } from "./display"
+import { colors, sessionHeading, visibleText } from "./display"
 import { SessionMetrics } from "./metrics"
 import type { Agent, ContextUsage, ExecutionMode, Phase, SandboxStatus } from "./protocol"
 
@@ -12,6 +12,7 @@ export type SessionClock = { start: number; end?: number }
 interface HeaderProps {
   width: number
   rows: number
+  inset: number
   workspace: string
   context: ContextUsage | null
   mode: ExecutionMode | null
@@ -28,7 +29,7 @@ interface HeaderProps {
 
 const isolation: Record<SandboxStatus, [string, string]> = {
   pending: ["Sandbox pending", colors.muted],
-  checking: ["Checking sandbox", colors.attention],
+  checking: ["Checking sandbox", colors.muted],
   verified: ["✓ Sandbox verified", colors.success],
   blocked: ["! Commands blocked", colors.error],
 }
@@ -94,7 +95,7 @@ function AgentCounts({ agents, focused }: { agents: Agent[]; focused: boolean })
 }
 
 export function SessionHeader(props: HeaderProps) {
-  const { width, rows, workspace, context, mode, sandbox, grant, transcriptFocused,
+  const { width, rows, inset, workspace, context, mode, sandbox, grant, transcriptFocused,
     agentsFocused, agents, status, stage, clock, history } = props
   const [, tick] = useState(0)
   useEffect(() => {
@@ -105,7 +106,7 @@ export function SessionHeader(props: HeaderProps) {
   const now = clock.end ?? performance.now()
   const elapsedMs = now - clock.start
   const running = agents.filter((agent) => agent.status === "running").length
-  const folder = visibleText(basename(workspace) || workspace).replace(/[\n\t]/g, " ")
+  const folder = sessionHeading(visibleText(basename(workspace) || workspace)).replace(/[\n\t]/g, " ")
   const model = context && (visibleText(context.model).replace(/[\n\t]/g, " ").trim() || "Unknown model")
   const backend = mode === "microvm" ? "MicroVM" : mode === "local" ? "Local" : ""
   const [label, color] = isolation[sandbox]
@@ -141,32 +142,32 @@ export function SessionHeader(props: HeaderProps) {
     </box>
   )
 
-  const available = width - 4 - backend.length - protection.length
-  const meter = context ? contextMeter(context, rows === 4 ? width - 2 : available) : "Context —"
+  const available = width - 2 * inset - 2 - backend.length - protection.length
+  const meter = context ? contextMeter(context, rows === 4 ? width - 2 * inset : available) : "Context —"
   const percent = context?.input_limit
     ? `${context.estimated ? "~" : ""}${Math.floor(context.used * 1000 / context.input_limit) / 10}%`
     : context ? "?" : "—"
   return (
-    <box height={rows} flexDirection="column" flexShrink={0} paddingX={1}>
+    <box height={rows} flexDirection="column" flexShrink={0} paddingX={inset}>
       {rows > 2 && <box height={1} flexDirection="row" gap={1}>
         {focus}
-        <text fg={colors.text} flexGrow={1} truncate wrapMode="none">{folder}</text>
+        <text fg={colors.text} flexGrow={1} minWidth={0} truncate wrapMode="none"><b>{folder}</b></text>
         {warning}
-        {width >= 48 && model && !grant && <text fg={colors.muted} maxWidth="30%" truncate wrapMode="none">{model}</text>}
-        {(!grant || !transcriptFocused || width >= 48) && <text fg={colors.accent} flexShrink={0}>◷ {duration(elapsedMs)}</text>}
+        {width >= 48 && model && !grant && <text fg={colors.muted} flexShrink={0} maxWidth="30%" truncate wrapMode="none">{model}</text>}
+        {(!grant || !transcriptFocused || width >= 48) && <text fg={colors.muted} flexShrink={0}>◷ {duration(elapsedMs)}</text>}
       </box>}
       <box height={1} flexDirection="row" gap={1}>
         {safety}
         {rows === 2 && warning}
-        {rows === 3 && <text fg={colors.thinking} flexGrow={1} truncate wrapMode="none">{meter.length <= available ? meter : percent}</text>}
+        {rows === 3 && <text fg={colors.muted} flexGrow={1} truncate wrapMode="none">{meter.length <= available ? meter : percent}</text>}
       </box>
-      {rows === 4 && <text height={1} fg={colors.thinking} truncate wrapMode="none">{meter}</text>}
+      {rows === 4 && <text height={1} fg={colors.muted} truncate wrapMode="none">{meter}</text>}
       <box height={1} flexDirection="row" gap={1}>
         {rows === 2 && focus}
         {phase}
         {agentsFocused
           ? <text fg={colors.accent} flexShrink={0}>▸ Agents</text>
-          : <text fg={colors.success} flexShrink={0}>{running} active</text>}
+          : <text fg={running ? colors.success : colors.muted} flexShrink={0}>{running} active</text>}
       </box>
     </box>
   )
