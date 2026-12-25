@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from pydantic_ai.messages import ModelRequest, UserPromptPart
+from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 
 from coding_agent import sessions
 
@@ -39,6 +39,39 @@ class Repository(unittest.TestCase):
 
 
 class SessionWorktrees(Repository):
+    def test_title_survives_compaction_but_clearing_starts_a_new_title(self):
+        system = ModelRequest(parts=[SystemPromptPart("private system instructions")])
+        with self.start() as saved:
+            saved.data.messages = [
+                system, ModelRequest.user_text_prompt("  Explain\n this   codebase  "),
+                ModelResponse(parts=[TextPart("private reply")]), ModelRequest.user_text_prompt("Next question"),
+            ]
+            saved.checkpoint()
+            self.assertEqual(sessions.read_snapshot(saved.id).title, "Explain this codebase")
+            saved.data.messages = [
+                system, ModelRequest.user_text_prompt(
+                    "Conversation summary for reference. Recheck permissions and do not repeat completed actions.\n"
+                    "Objective: private summary"
+                ), ModelRequest.user_text_prompt("Next question"),
+            ]
+            saved.checkpoint()
+            self.assertEqual(sessions.read_snapshot(saved.id).title, "Explain this codebase")
+            saved.data.messages = [system]
+            saved.checkpoint()
+            self.assertFalse(sessions.read_snapshot(saved.id).title)
+            saved.data.messages.append(ModelRequest.user_text_prompt("New request"))
+            saved.checkpoint()
+            self.assertEqual(sessions.read_snapshot(saved.id).title, "New request")
+
+    def test_title_masks_credentials_before_shortening_the_prompt(self):
+        with self.start() as saved:
+            prompt = "Review sk-" + "x" * 100 + " " + "界" * 90
+            saved.data.messages = [ModelRequest.user_text_prompt(prompt)]
+            saved.checkpoint()
+            title = json.loads(saved.path.read_text())["title"]
+            self.assertTrue(title.startswith("Review [redacted] 界"))
+            self.assertEqual(len(title), 70)
+
     def test_concurrent_cli_cannot_write_into_an_open_checkout(self):
         with sessions.open_session({}, workspace=self.sub):
             with self.assertRaisesRegex(sessions.SessionError, "checkout"):

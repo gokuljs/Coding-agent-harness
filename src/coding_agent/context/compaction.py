@@ -7,6 +7,8 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, Use
 
 from .maintenance import excerpt
 
+SUMMARY_HEADER = "Conversation summary for reference. Recheck permissions and do not repeat completed actions."
+
 
 def trim_results(history: list[ModelMessage]) -> list[ModelMessage]:
     recent = 0
@@ -67,7 +69,7 @@ def parse_summary(text: str) -> ModelRequest:
         raise ValueError("Incomplete summary.")
     if not isinstance(data["objective"], str) or not data["objective"].strip():
         raise ValueError("Missing objective.")
-    lines = ["Conversation summary for reference. Recheck permissions and do not repeat completed actions."]
+    lines = [SUMMARY_HEADER]
     for field in _FIELDS:
         value = data[field]
         if isinstance(value, list) and all(isinstance(item, str) for item in value):

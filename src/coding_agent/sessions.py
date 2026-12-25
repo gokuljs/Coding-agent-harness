@@ -15,6 +15,7 @@ from uuid import uuid4
 from pydantic import BaseModel
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 
+from .context.compaction import SUMMARY_HEADER
 from .feedback.state import CheckResult, Run
 from .trace_payloads import _mask
 from .worktrees import SessionError, Workspace, checkout_root, identity, reserve, validate_workspace
@@ -37,6 +38,7 @@ class Summary(Workspace):
     execution: Literal["local", "microvm"]
     provider: str
     model: str
+    title: str | None = None
 
 
 class Snapshot(Summary):
@@ -46,6 +48,20 @@ class Snapshot(Summary):
     checks: list[tuple[Run, CheckResult]] = []
     revision: int = 0
     spending: dict | None = None
+
+    def refresh_title(self):
+        """Keep the first request through compaction. A cleared history loses its title."""
+        for message in self.messages:
+            if not isinstance(message, ModelRequest):
+                continue
+            for part in message.parts:
+                if not isinstance(part, UserPromptPart) or not isinstance(part.content, str):
+                    continue
+                if part.content.startswith(SUMMARY_HEADER) or not part.content.strip():
+                    continue
+                self.title = self.title or " ".join(_mask(part.content).split())[:70]
+                return
+        self.title = ""
 
     def transcript(self):
         """Replay only visible conversation text, never tools or approval events."""
@@ -152,6 +168,7 @@ def read_snapshot(session_id):
             raise SessionError("Keep Cipher session storage outside the selected workspace.")
         if not data.messages or not isinstance(data.messages[0], ModelRequest):
             raise SessionError("The saved conversation is incomplete.")
+        data.refresh_title()
         return data
     except FileNotFoundError:
         raise SessionError("Session not found.") from None
@@ -202,6 +219,7 @@ class SessionFile:
     def checkpoint(self):
         if not self.data.messages:
             return
+        self.data.refresh_title()
         payload = self.data.model_dump(mode="json")
         # Keep credentials and permissions out of resumable conversation history.
         payload["messages"] = _mask(payload["messages"])
