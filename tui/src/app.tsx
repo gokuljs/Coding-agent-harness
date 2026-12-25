@@ -14,6 +14,7 @@ import { resolveWorkspace } from "./workspace"
 import { Setup, type SetupRequest, type SetupResult, type SetupState } from "./setup"
 import { Sandbox } from "./sandbox"
 import { WelcomeArt, Identity, WelcomeFooter } from "./welcome"
+import { Mentions, useMentions } from "./mentions"
 
 type Preferences = "settings" | "model" | "sandbox"
 
@@ -701,8 +702,46 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     })
   }
 
+  const composerFocused = enabled && !choosingExit && !confirmWorkspace && !switching &&
+    (connected || (!!preferences && status === "disconnected")) && activeFocus === "composer"
+  const [mentionInput, setMentionInput] = useState({ draft: "", cursor: 0 })
+  const lastMention = useRef(mentionInput)
+  const menu = useMentions({
+    ...mentionInput, workspace, enabled: composerFocused && connected && !approval,
+    height: height - (entries.length ? 16 : 12),
+  })
+  const picking = menu.rows.length > 0
+  const pickerHint = width >= 47 ? "↑↓ move   tab, enter choose   esc close" : "↑↓ move  tab choose  esc close"
+
+  function syncMention() {
+    const input = composer.current
+    if (!input || input.isDestroyed) return
+    const value = input.plainText
+    const draft = value.includes("@") && !value.trimStart().startsWith("/") ? value : ""
+    const cursor = draft ? input.editBuffer.cellOffsetToStringIndex(input.cursorOffset) : 0
+    if (lastMention.current.draft === draft && lastMention.current.cursor === cursor) return
+    lastMention.current = { draft, cursor }
+    setMentionInput(lastMention.current)
+  }
+
   useKeyboard((key) => {
     if (!enabled || (key.ctrl && (key.name === "b" || key.name === "g" || key.name === "n"))) return
+    if (picking && !key.ctrl && !key.meta && !key.shift &&
+        ["escape", "up", "down", "tab", "return", "enter"].includes(key.name)) {
+      key.preventDefault()
+      if (key.name === "escape") menu.close()
+      else if (key.name === "up" || key.name === "down") menu.move(key.name === "up" ? -1 : 1)
+      else {
+        const input = composer.current
+        const result = menu.choose()
+        if (result && input && !input.isDestroyed) {
+          input.setText(result.text)
+          input.cursorOffset = input.editBuffer.stringIndexToCellOffset(result.cursor)
+          syncMention()
+        }
+      }
+      return
+    }
     if (key.ctrl && key.name === "c") {
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()
@@ -790,8 +829,6 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const composerFocused = enabled && !choosingExit && !confirmWorkspace && !switching &&
-    (connected || (!!preferences && status === "disconnected")) && activeFocus === "composer"
   const reviewFocused = enabled && !choosingExit && activeFocus === "review"
   const transcriptFocused = enabled && !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
@@ -832,6 +869,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   }
 
   function footerHint() {
+    if (picking) return pickerHint
     if (switching) return "Switching workspace…"
     if (confirmWorkspace) return "Enter switch · Esc cancel"
     if (!connected) return "Ctrl+C exit"
@@ -908,7 +946,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
       {welcome ? <box flexGrow={1} minHeight={0} overflow="hidden" flexDirection="column">
-        <WelcomeArt width={width} height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0)} />
+        <WelcomeArt width={width} height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0) - menu.rows.length} />
         <box flexGrow={1} />
         {warning && <text paddingX={2} marginBottom={1} fg={colors.attention}>! {visibleText(warning)}</text>}
         <Identity width={width} workspace={workspace} provider={preferences.provider} />
@@ -1010,6 +1048,9 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
         </box>
       )}
+      {picking && <box marginX={width > 48 ? 2 : 0} flexShrink={0}>
+        <Mentions menu={menu} />
+      </box>}
       <box
         visible={!choosingExit && !inspecting && !confirmWorkspace && !switching}
         flexDirection="row"
@@ -1035,6 +1076,8 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           textColor={colors.text}
           placeholderColor={welcome ? "#888888" : colors.muted}
           placeholder={placeholder()}
+          onContentChange={syncMention}
+          onCursorChange={syncMention}
           onSubmit={submit}
           keyBindings={[
             { name: "return", action: "submit" },
@@ -1045,7 +1088,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
         />
       </box>
       {welcome ? <WelcomeFooter width={width} model={context?.model || preferences.model}
-        mode={executionMode ?? preferences.execution} /> :
+        mode={executionMode ?? preferences.execution} hint={picking ? pickerHint : undefined} /> :
       <text paddingX={inset} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {switching ? footer : footer.split(" · ").map((item, index) => {
           const [key, ...action] = item.split(" ")

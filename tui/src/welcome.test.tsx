@@ -1,5 +1,8 @@
 import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
 import type { WorkerEvent, WorkerRequest } from "./protocol"
@@ -55,4 +58,48 @@ test("the first prompt shares the screen with live panels and yields to a transc
     expect(transcript).not.toContain("CIPHER  openai")
     expect(app.sent).toEqual([])
   } finally { await app.close() }
+})
+
+test("choose a path with Tab and Enter, then send the prompt once", async () => {
+  const root = mkdtempSync(join(tmpdir(), "cipher-input-"))
+  mkdirSync(join(root, "src"))
+  writeFileSync(join(root, "src", "app.ts"), "file contents")
+  writeFileSync(join(root, "README.md"), "")
+  const app = await launch(root)
+  const keys = app.mockInput
+  const wait = (text: string) => app.waitForFrame(async frame => {
+    if (frame.includes(text)) return true
+    await act(async () => { await Bun.sleep(5) })
+    return false
+  }, { maxPasses: 60 })
+  try {
+    await wait("■ Message Cipher")
+    await act(async () => { await keys.typeText("See @") })
+    expect(await wait("› @src/")).toContain("tab, enter choose")
+    act(() => keys.pressArrow("down"))
+    await wait("› @README.md")
+    act(() => keys.pressArrow("up"))
+    act(() => keys.pressTab())
+    const next = await wait("› @src/app.ts")
+    expect(next).not.toContain("file contents")
+    act(() => keys.pressEnter())
+    expect(await wait("■ See @src/app.ts")).not.toContain("› @")
+    expect(app.sent).toEqual([])
+    await act(async () => { await keys.typeText("please") })
+    act(() => keys.pressEnter())
+    expect(app.sent).toEqual([{ type: "prompt", text: "See @src/app.ts please" }])
+    act(() => {
+      app.emit({ type: "message", role: "assistant", text: "Continuing the conversation" })
+      app.resize(80, 24)
+    })
+    await act(async () => { await keys.typeText("Again @") })
+    await wait("› @src/")
+    await act(async () => { keys.pressEscape(); await Bun.sleep(45) })
+    const dismissed = await wait("Again @")
+    expect(dismissed).not.toContain("› @src/")
+    expect(app.sent).toHaveLength(1)
+  } finally {
+    await app.close()
+    rmSync(root, { recursive: true, force: true })
+  }
 })
