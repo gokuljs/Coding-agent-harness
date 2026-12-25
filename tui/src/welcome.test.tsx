@@ -159,6 +159,7 @@ test("choose a path with Tab and Enter, then send the prompt once", async () => 
     return false
   }, { maxPasses: 60 })
   try {
+    await app.renderOnce()
     await wait("■ Message Cipher")
     await act(async () => { await keys.typeText("See @") })
     expect(await wait("› @src/")).toContain("tab, enter choose")
