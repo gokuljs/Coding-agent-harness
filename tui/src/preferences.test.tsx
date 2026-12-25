@@ -40,7 +40,7 @@ async function render(width = 80, height = 24) {
     workers[index].emit({ type: "status", phase: "idle" })
   })
   open(0)
-  await wait("Ready")
+  await wait("■ Message Cipher")
   return {
     workers, actions, keys, wait, enter, open,
     resize: (cols: number, rows: number) => act(() => terminal.resize(cols, rows)),
@@ -66,7 +66,7 @@ test("Esc leaves settings on a narrow terminal and restores keyboard focus to th
     app.down()
     expect(await app.wait("› Logfire tracing")).toContain("Esc")
     await app.back()
-    await app.wait("▸ Message")
+    await app.wait("■ Message Cipher")
     await app.submit("next request")
     expect(app.workers[0].sent).toEqual([{ type: "prompt", text: "next request" }])
     expect(app.actions.some(action => action.action === "save" || action.action === "trace")).toBe(false)
@@ -80,7 +80,7 @@ test("Skip disables Logfire on both live workers without sending a prompt", asyn
     await app.wait("▸ conversations")
     await app.enter()
     app.open(1)
-    await app.wait("Ready")
+    await app.wait("■ Message Cipher")
     await app.submit("/settings")
     await app.wait("› Provider and model")
     app.down()
@@ -89,7 +89,7 @@ test("Skip disables Logfire on both live workers without sending a prompt", asyn
     act(() => app.keys.pressArrow("up"))
     await app.wait("› Skip")
     await app.enter()
-    await app.wait("▸ Message")
+    await app.wait("■ Message Cipher")
     expect(app.actions.at(-1)).toMatchObject({ action: "trace", tracing: false })
     expect(app.workers).toHaveLength(2)
     for (const worker of app.workers) {
@@ -133,7 +133,7 @@ for (const choice of ["continue", "fresh"] as const) {
         }])
         app.open(1)
       }
-      const frame = await app.wait("▸ Message")
+      const frame = await app.wait(choice === "continue" ? "▸ Message" : "■ Message Cipher")
       expect(frame.includes("Existing transcript")).toBe(choice === "continue")
       expect(frame).not.toContain("private-credential")
       await app.submit("continue coding")

@@ -81,7 +81,7 @@ test("a hanging refresh cannot block a fresh prompt and is aborted on exit", asy
     return new Promise(() => {})
   })
   try {
-    await app.wait("Ready")
+    await app.wait("■ Message Cipher")
     await app.keys.typeText("hello")
     await app.enter()
     expect(app.sent).toEqual([{ type: "prompt", text: "hello" }])
@@ -98,7 +98,7 @@ test("explicit resume preserves saved execution unless a CLI override is given",
       return ready
     }, "saved", execution)
     try {
-      await app.wait("Ready")
+      await app.wait("■ Message Cipher")
       expect(app.opened).toEqual([{ folder: "/work", resume: "saved", mode: execution }])
       expect(app.sent.every(item => item.type === "changes")).toBe(true)
     } finally { await app.close() }
@@ -120,7 +120,7 @@ test("first AWS selection enters deployment settings before opening the requeste
     expect(app.opened).toEqual([])
     expect(app.requests.at(-1)).toMatchObject({ action: "save", execution: "microvm" })
     await app.enter()
-    await app.wait("Ready")
+    await app.wait("■ Message Cipher")
     expect(app.sandbox.map(item => item.action)).toEqual(["status", "local"])
     expect(app.opened).toEqual([{ folder: "/work", resume: "saved", mode: undefined }])
   } finally { await app.close() }
@@ -136,7 +136,7 @@ test("settings errors allow a retry before starting the terminal", async () => {
     await app.wait("Enter retry")
     expect(app.opened).toHaveLength(0)
     await app.enter()
-    await app.wait("Ready")
+    await app.wait("■ Message Cipher")
     expect(app.opened).toHaveLength(1)
   } finally { await app.close() }
 })
@@ -159,7 +159,7 @@ test("cancelling first-launch AWS setup keeps the worker closed and offers a ret
     await app.enter()
     await app.wait("Use Local")
     await app.enter()
-    await app.wait("Ready")
+    await app.wait("■ Message Cipher")
     expect(app.opened).toHaveLength(1)
     expect(app.requests.filter(item => item.action === "verify")).toHaveLength(1)
   } finally { await app.close() }
@@ -170,7 +170,7 @@ test("relaunch after interrupted AWS setup resumes configuration unless overridd
     const app = await render(async () => ({ ...ready, execution: "microvm", sandboxPending: true }), undefined, mode)
     try {
       if (mode) {
-        await app.wait("Ready")
+        await app.wait("■ Message Cipher")
         expect(app.sandbox).toHaveLength(0)
       } else {
         expect(app.opened).toHaveLength(0)

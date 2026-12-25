@@ -13,6 +13,7 @@ import { SessionList, chatName, updateChat, type Chat, type History, type SavedC
 import { resolveWorkspace } from "./workspace"
 import { Setup, type SetupRequest, type SetupResult, type SetupState } from "./setup"
 import { Sandbox } from "./sandbox"
+import { WelcomeArt, Identity, WelcomeFooter } from "./welcome"
 
 type Preferences = "settings" | "model" | "sandbox"
 
@@ -794,6 +795,14 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   const reviewFocused = enabled && !choosingExit && activeFocus === "review"
   const transcriptFocused = enabled && !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
+  const first = entries[0]
+  const warning = entries.length === 1 && first.type === "message" && first.label === "Warning"
+    && height >= 18 && !first.text.includes("\n") && Bun.stringWidth(first.text) < (width - 8) * 4
+    ? first.text : undefined
+  const welcome = preferences && (!entries.length || warning) && (status === "starting" || status === "idle")
+    && !agents.length && !inspecting && !approval && !activeGrant && !pending && !verification
+    && !choosingExit && !confirmWorkspace && !switching && !transcriptFocused
+  const tallInput = height >= 14 && !approval
   const contextReport = entries.at(-1)?.type === "context"
   const dashboard = width >= 80 && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
   const inset = dashboard ? 2 : 1
@@ -816,6 +825,7 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
   function placeholder() {
     if (preferences && status === "disconnected") return "Ctrl+B Sessions · /settings · /sandbox"
     if (!connected) return "Waiting for the worker"
+    if (welcome) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
     if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
     if (lineWidth >= composerHint.length) return composerHint
     return hints("Message cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
@@ -897,16 +907,22 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
 
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-      <SessionHeader
+      {welcome ? <box flexGrow={1} minHeight={0} overflow="hidden" flexDirection="column">
+        <WelcomeArt width={width} height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0)} />
+        <box flexGrow={1} />
+        {warning && <text paddingX={2} marginBottom={1} fg={colors.attention}>! {visibleText(warning)}</text>}
+        <Identity width={width} workspace={workspace} provider={preferences.provider} />
+        <box height={1} flexShrink={0} />
+      </box> : <SessionHeader
         width={width} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
         sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
         history={history} stage={stage} agents={agents} agentsFocused={!showRail && !showSummary && !inspecting && agentsFocused}
         transcriptFocused={transcriptFocused}
-      />
+      />}
       {inspecting && (
         <AgentInspector agents={agents} usage={usage} selected={selectedAgent} select={setSelectedAgent} />
       )}
-      <box visible={!inspecting} flexDirection="row" flexGrow={1} flexShrink={1}
+      <box visible={!inspecting && !welcome} flexDirection="row" flexGrow={1} flexShrink={1}
         minHeight={confirmWorkspace || (approval && reviewSpace < 0) ? 0 : 1}>
         <scrollbox
           ref={transcript}
@@ -919,11 +935,6 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           stickyStart="bottom"
           verticalScrollbarOptions={{ visible: false }}
         >
-          {preferences && !entries.length && !context && connected && <box flexDirection="column" marginBottom={1}>
-            <text fg={colors.accent} truncate><b>CIPHER</b>  ·  {visibleText(preferences.model)}</text>
-            <text fg={colors.muted}>/settings  /model  /sandbox  /usage</text>
-            <text fg={colors.muted}>/sessions  /changes  /agents</text>
-          </box>}
           {entries.map((entry, index) => entry.type === "stage" ? (
             <StageLine key={`stage:${entry.id}`} stage={entry} />
           ) : (
@@ -1001,22 +1012,28 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
       )}
       <box
         visible={!choosingExit && !inspecting && !confirmWorkspace && !switching}
-        flexDirection="column"
+        flexDirection="row"
         flexShrink={0}
-        border={tightReview ? [] : ["top"]}
-        title={composerFocused && !tightReview ? (usage?.models && width >= 56
+        border={welcome || tightReview ? [] : ["top"]}
+        title={composerFocused && !welcome && !tightReview ? (usage?.models && width >= 56
           ? ` ▸ Message · ${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some((m) => m.source === "estimate") ? " est." : ""} · /usage `
           : " ▸ Message ") : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
-        backgroundColor={colors.panel}
-        paddingX={inset}
+        backgroundColor={welcome ? "#0d0d0d" : colors.panel}
+        marginX={welcome && width > 48 ? 2 : 0}
+        paddingX={welcome ? 1 : inset}
+        paddingY={welcome && tallInput ? 1 : 0}
       >
+        {welcome && <text fg={composerFocused ? "#ffcb1f" : "#777777"} flexShrink={0}>■ </text>}
         <textarea
           ref={composer}
           focused={composerFocused}
-          height={height >= 14 && !approval ? 3 : 1}
+          flexGrow={1}
+          minWidth={0}
+          height={tallInput && !welcome ? 3 : 1}
+          cursorColor="#ffcb1f"
           textColor={colors.text}
-          placeholderColor={colors.muted}
+          placeholderColor={welcome ? "#888888" : colors.muted}
           placeholder={placeholder()}
           onSubmit={submit}
           keyBindings={[
@@ -1027,12 +1044,14 @@ function Session({ workspace, startWorker, onSwitch, onExit, devLogPath, enabled
           ]}
         />
       </box>
+      {welcome ? <WelcomeFooter width={width} model={context?.model || preferences.model}
+        mode={executionMode ?? preferences.execution} /> :
       <text paddingX={inset} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {switching ? footer : footer.split(" · ").map((item, index) => {
           const [key, ...action] = item.split(" ")
           return <span key={item}>{index ? " · " : ""}<span fg={colors.accent}>{key}</span>{action.length ? " " + action.join(" ") : ""}</span>
         })}
-      </text>
+      </text>}
     </box>
   )
 }
