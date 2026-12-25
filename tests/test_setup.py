@@ -67,6 +67,38 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         self.assertTrue((await self.send("status"))["tracing"])
         self.assertNotIn("token-to-protect", json.dumps(await self.send("status")))
 
+    async def test_reset_forgets_all_saved_credentials_and_reopens_setup(self):
+        await self.send("save", **self.candidate, tracing=True, token="private-trace", execution="microvm")
+        settings.save_profile({"aws_deployment": {"region": "us-east-1"}},
+                              credential=("self-hosted:https://server.test", "private-model-key"))
+        with patch.object(providers, "available_models") as refresh, patch.object(providers, "verify_model") as verify:
+            status = await self.send("reset")
+            refresh.assert_not_called()
+            verify.assert_not_called()
+        self.assertFalse(status["complete"])
+        self.assertFalse(status["tracing"])
+        self.assertFalse(status["logfireAvailable"])
+        self.assertEqual(status["credentials"], [])
+        self.assertEqual(status["model"], "")
+        self.assertEqual(status["execution"], "local")
+        self.assertEqual(settings.read_profile(), {})
+        self.assertEqual(status, await self.send("status"))
+        self.assertNotIn("private", json.dumps(status))
+        with self.assertRaisesRegex(setup.SetupError, "credential"):
+            await self.send("save", provider="openai", model="custom")
+
+    async def test_reset_keeps_external_credentials_out_of_the_reply(self):
+        await self.send("save", **self.candidate)
+        (self.project / ".env").write_text("OPENAI_API_KEY=from-checkout\n")
+        with patch.dict(os.environ, ANTHROPIC_API_KEY="from-shell"):
+            result = await self.send("reset")
+            self.assertFalse(result["complete"])
+            self.assertEqual(set(result["credentials"]), {"openai", "anthropic"})
+            self.assertNotIn("from-shell", json.dumps(result))
+            self.assertNotIn("from-checkout", json.dumps(result))
+            self.assertEqual(settings.load_settings()["OPENAI_API_KEY"], "from-checkout")
+            self.assertEqual(os.environ["ANTHROPIC_API_KEY"], "from-shell")
+
     async def test_changed_endpoint_cannot_reuse_saved_or_inherited_secret(self):
         with patch.dict(os.environ, CODING_AGENT_BASE_URL="https://one.test/v1", CODING_AGENT_API_KEY="protected"):
             with patch.object(providers, "verify_model", return_value=None) as call:

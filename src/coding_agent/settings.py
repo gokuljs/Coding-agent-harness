@@ -4,6 +4,7 @@ import fcntl
 import json
 import os
 import stat
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -49,6 +50,12 @@ def config_dir(workspace: Path | None = None) -> Path:
     return folder
 
 
+def _check_profile_file(info: os.stat_result) -> None:
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+            or info.st_nlink != 1 or info.st_size > _MAX_SIZE):
+        raise ValueError("Keep settings.json private to your account (mode 0600).")
+
+
 def read_profile(workspace: Path | None = None) -> dict:
     folder = _folder(workspace)
     path = folder / "settings.json"
@@ -58,23 +65,39 @@ def read_profile(workspace: Path | None = None) -> dict:
         return {}
     with os.fdopen(fd, "rb") as stream:
         config_dir(workspace)
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
-                or info.st_nlink != 1 or info.st_size > _MAX_SIZE):
-            raise ValueError("Keep settings.json private to your account (mode 0600).")
+        _check_profile_file(os.fstat(fd))
         data = json.load(stream)
     if not isinstance(data, dict) or data.get("version") != 1:
         raise ValueError("Unrecognized Cipher settings format.")
     return data
 
 
-def save_profile(changes: dict, *, credential: tuple[str, str] | None = None,
-                 workspace: Path | None = None) -> None:
-    """Lock across read and replace so independent AWS and model changes both survive."""
+@contextmanager
+def _profile_lock(workspace: Path | None):
     folder = config_dir(workspace)
     fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
+        yield folder, fd
+    finally:
+        os.close(fd)
+
+
+def reset_profile(workspace: Path) -> None:
+    """Remove only the active settings file, without loading or backing up its secrets."""
+    with _profile_lock(workspace) as (_, fd):
+        try:
+            info = os.stat("settings.json", dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        _check_profile_file(info)
+        os.unlink("settings.json", dir_fd=fd)
+
+
+def save_profile(changes: dict, *, credential: tuple[str, str] | None = None,
+                 workspace: Path | None = None) -> None:
+    """Lock across read and replace so independent AWS and model changes both survive."""
+    with _profile_lock(workspace) as (folder, _):
         data = {**read_profile(workspace), **changes, "version": 1}
         if credential is not None:
             name, value = credential
@@ -90,8 +113,6 @@ def save_profile(changes: dict, *, credential: tuple[str, str] | None = None,
                 os.replace(stream.name, folder / "settings.json")
             finally:
                 Path(stream.name).unlink(missing_ok=True)
-    finally:
-        os.close(fd)
 
 
 def save_preferences(*, execution: str, workspace: Path | None = None) -> None:

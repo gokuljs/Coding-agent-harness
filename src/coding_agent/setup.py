@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .settings import KEYS, credential_for, destination, load_settings, read_profile, save_profile
+from .settings import KEYS, credential_for, destination, load_settings, read_profile, reset_profile, save_profile
 
 
 # Offline suggestions only. Access and tool support are checked independently.
@@ -96,6 +96,9 @@ def _trace_options(request, env):
 async def handle(request: dict) -> dict:
     workspace = Path(_field(request, "workspace")).resolve()
     action = request.get("action")
+    if action == "reset":
+        reset_profile(workspace)
+        return _status({}, load_settings())
     profile = read_profile(workspace)
     env = load_settings()
     state = _status(profile, env)

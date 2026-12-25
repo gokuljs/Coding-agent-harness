@@ -64,6 +64,42 @@ class PrivateSettings(unittest.TestCase):
         self.assertEqual(settings.read_profile()["execution"], "local")
         self.assertEqual([p.name for p in settings.config_dir().iterdir()], ["settings.json"])
 
+    def test_reset_removes_only_the_active_profile_and_can_run_twice(self):
+        settings.save_profile({"complete": True}, credential=("openai", "saved"))
+        folder = settings.config_dir()
+        preserved = [folder / "settings.json.bak", folder / "uploads-example.json",
+                     folder / "terraform-example/terraform.tfstate", self.repo / ".env",
+                     self.home / ".aws/credentials", self.home / ".local/state/cipher/sessions/example.json"]
+        for item in preserved:
+            item.parent.mkdir(parents=True, exist_ok=True)
+            item.write_text("keep")
+        settings.reset_profile(self.repo)
+        settings.reset_profile(self.repo)
+        self.assertFalse((folder / "settings.json").exists())
+        self.assertFalse(settings.read_profile())
+        self.assertEqual({item.read_text() for item in preserved}, {"keep"})
+        self.assertEqual(set(folder.iterdir()), {preserved[0], preserved[1], preserved[2].parent})
+
+    def test_reset_rejects_untrusted_paths_and_shared_files(self):
+        settings.save_profile({"model": "keep"})
+        path = settings.config_dir() / "settings.json"
+        with self.assertRaises(ValueError):
+            settings.reset_profile(self.home)
+        path.chmod(0o644)
+        with self.assertRaises(ValueError):
+            settings.reset_profile(self.repo)
+        path.chmod(0o600)
+        other = self.home / "private"
+        other.hardlink_to(path)
+        with self.assertRaises(ValueError):
+            settings.reset_profile(self.repo)
+        path.unlink()
+        path.symlink_to(other)
+        with self.assertRaises(ValueError):
+            settings.reset_profile(self.repo)
+        self.assertTrue(path.is_symlink())
+        self.assertIn("keep", other.read_text())
+
     def test_custom_secret_cannot_move_to_another_endpoint(self):
         url = "https://original.test/v1"
         settings.save_profile({"provider": "self-hosted", "endpoint": url},
