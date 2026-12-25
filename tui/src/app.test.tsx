@@ -1517,3 +1517,21 @@ test("an open diff yields to the focused list on narrow screens and restores on 
     await terminal.renderer.closed
   }
 })
+
+test("finishing memory review still warns before losing an unapplied patch", async () => {
+  const { terminal, emit, exited } = await renderApp(80, 24)
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "publication", state: "review", turn: 1, verified: false, files: 1 })
+    })
+    act(() => emit({ type: "exit_ready" }))
+    await terminal.waitForFrame(frame => frame.includes("unapplied changes"))
+    expect(exited()).toBe(false)
+    act(() => terminal.mockInput.pressKey("y"))
+    expect(exited()).toBe(true)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

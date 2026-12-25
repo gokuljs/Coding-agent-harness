@@ -127,8 +127,8 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
   }
 
   function exit(ready?: number) {
-    const risky = chats.find(c => c.key !== ready && (c.approval || c.review || c.mode === "microvm" ||
-      c.status === "model" || c.status === "tool" || (c !== active && c.pending)))
+    const risky = chats.find(c => c.review || c.mode === "microvm" || (c.key !== ready &&
+      (c.approval || c.status === "model" || c.status === "tool" || (c !== active && c.pending))))
     if (risky) {
       setConfirm({ text: `Exit all sessions? ${chatName(risky)} may lose running work or unapplied changes.` })
     } else onExit()
@@ -146,13 +146,13 @@ export function App({ workspace, resume, workerFor, history, devLogPath, onExit 
         const chat = confirm.chat
         setConfirm(null)
         if (!chat) return onExit()
-        void chat.worker?.close().then(() => {
-          const remaining = chats.filter(c => c.key !== chat.key)
-          if (!remaining.length) remaining.push(open(chat.project))
-          setChats(remaining)
-          if (selected === chat.key) setSelected(remaining[0].key)
-          setCursor(0)
-        })
+        // Unmounting Session closes its connection. Do not replace live rows
+        // with a stale snapshot after waiting for a background worker to stop.
+        const remaining = chats.filter(c => c.key !== chat.key)
+        if (!remaining.length) remaining.push(open(chat.project))
+        setChats(remaining)
+        if (selected === chat.key) setSelected(remaining[0].key)
+        setCursor(0)
       }
       return
     }
