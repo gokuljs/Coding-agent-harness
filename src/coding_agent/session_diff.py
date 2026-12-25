@@ -7,7 +7,7 @@ from .microvm_patch import _Change, _preview_change
 from .microvm_workspace import FileEntry, WorkspaceError, exportable, open_parent, path_parts, read_entry
 from .sessions import fingerprint
 from .trace_payloads import _mask_text
-from .worktrees import check_drivers, git, head, revision, validate_workspace
+from .worktrees import branch, check_drivers, git, head, revision, validate_workspace
 
 _LIMIT = 128 * 1024
 _MAX_FILES = 100
@@ -80,13 +80,25 @@ def _preview(data, path, folder, base, committed, index, merged):
     if path in merged:
         sections.append(("Merged", blob(base.get(path)), tip))
     sections.extend([("Staged", tip, staged), ("Working tree", staged, current)])
-    text = "\n".join(f"{name}\n" + _preview_change(_Change(path, parts, old, new), 3)
-                     for name, old, new in sections if old != new)
+    before = sections[0][1]
+    status = "A" if before is None and current is not None else "D" if before and current is None else "M"
+    patches = []
+    additions = deletions = 0
+    for name, old, new in sections:
+        if old == new:
+            continue
+        patch = _preview_change(_Change(path, parts, old, new), 3)
+        patches.append(f"{name}\n{patch}")
+        # Count the displayed stages before truncation, excluding the file headers.
+        body = patch.partition("\n@@ ")[2]
+        additions += body.count("\n+")
+        deletions += body.count("\n-")
     record = data.publications.get(path)
     published = (record is not None and record.verified and record.before == fingerprint(tip)
                  and record.after == fingerprint(current))
     owned = tip == staged and ((path in merged and tip == current) or published)
-    return {"path": path, "text": _mask_text(text).expandtabs(4), "owned": owned}
+    return {"path": path, "text": _mask_text("\n".join(patches)).expandtabs(4), "owned": owned,
+            "status": status, "additions": additions, "deletions": deletions}
 
 
 def changes(data) -> dict:
@@ -96,6 +108,8 @@ def changes(data) -> dict:
     if revision(root, "rev-parse", "--is-inside-work-tree") != "true":
         return {"files": [], "truncated": False}
     check_drivers(root)
+    label = branch(root) or "detached HEAD"
+    label = _mask_text(label)[:256] if label.isprintable() else ""
     commit = head(root)
     diff = ("diff", "--name-only", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv")
     paths = (_paths(root, *diff) | _paths(root, *diff, "--cached")
@@ -106,7 +120,7 @@ def changes(data) -> dict:
         paths.update(merged)
     paths = sorted(p for p in paths if _visible(p))
     if not paths:
-        return {"files": [], "truncated": False}
+        return {"branch": label, "files": [], "truncated": False}
     truncated = len(paths) > _MAX_FILES
     paths = paths[:_MAX_FILES]
     wanted = set(paths)
@@ -114,7 +128,7 @@ def changes(data) -> dict:
     committed = _objects(root, wanted, commit) if commit else {}
     index = _objects(root, wanted)
     rows = []
-    remaining = _LIMIT - 64
+    remaining = _LIMIT - 64 - len(json.dumps(label))
     folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         for path in paths:
@@ -132,4 +146,4 @@ def changes(data) -> dict:
             rows.append(row)
     finally:
         os.close(folder)
-    return {"files": rows, "truncated": truncated}
+    return {"branch": label, "files": rows, "truncated": truncated}

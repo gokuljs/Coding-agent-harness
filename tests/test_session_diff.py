@@ -24,6 +24,7 @@ class SessionDiff(Repository):
             (self.parent / "binary").write_bytes(b"binary\x00secret")
             publish(saved, "new.md", "added\n")
             result = inspect(saved)
+            self.assertEqual(result["branch"], "main")
             rows = {item["path"]: item for item in result["files"]}
             self.assertEqual(set(rows), {"app/code.txt", "gone.txt", "binary", "new.md"})
             self.assertIn("+staged", rows["app/code.txt"]["text"])
@@ -34,9 +35,27 @@ class SessionDiff(Repository):
             self.assertFalse(rows["app/code.txt"]["owned"])
             self.assertIn("+added", rows["new.md"]["text"])
             self.assertTrue(rows["new.md"]["owned"])
+            self.assertEqual({path: (row["status"], row["additions"], row["deletions"])
+                              for path, row in rows.items()}, {
+                "app/code.txt": ("M", 2, 2), "gone.txt": ("D", 0, 1),
+                "binary": ("A", 0, 0), "new.md": ("A", 1, 0),
+            })
             self.assertFalse(result["truncated"])
             (self.parent / "new.md").write_text("outside change")
             self.assertFalse(next(f["owned"] for f in inspect(saved)["files"] if f["path"] == "new.md"))
+
+    def test_branch_name_on_clean_tree_and_literal_patch_markers(self):
+        git(self.parent, "checkout", "-qb", "feature/branch")
+        with self.start() as saved:
+            self.assertEqual(inspect(saved), {"branch": "feature/branch", "files": [], "truncated": False})
+            (self.sub / "code.txt").write_text("++ header\n-- line\n")
+            row, = inspect(saved)["files"]
+            self.assertEqual((row["additions"], row["deletions"]), (2, 1))
+
+    def test_mask_sensitive_branch_names(self):
+        git(self.parent, "checkout", "-qb", "feature/sk-proj-" + "A" * 44)
+        with self.start() as saved:
+            self.assertNotIn("A" * 44, str(inspect(saved)))
 
     def test_secrets_unsafe_paths_and_other_subdirectories_are_hidden(self):
         with self.start(self.sub) as saved:
