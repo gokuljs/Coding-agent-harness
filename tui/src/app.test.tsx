@@ -10,6 +10,9 @@ import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
 import type { SavedChat } from "./sessions"
 
+const ctrlT = "\x14"
+const f2 = "\x1bOQ"
+
 const context = {
   type: "context", model: "example", capacity: 16000, reserved: 4000, input_limit: 12000, used: 7200,
   estimated: true, breakdown: { system: 200, conversation: 7000 },
@@ -36,6 +39,8 @@ test("the chat keeps a black background except for the Cipher masthead", async (
       emit({ type: "approval_required", name: "bash", approval_id: "check", details: "bun test" })
     })
     await terminal.waitForFrame((frame) => frame.includes("Approve once"))
+    act(() => terminal.mockInput.pressKey(ctrlT))
+    await terminal.waitForFrame(f => !f.includes("ACTIVITY") && f.includes("Approve once"))
     const painted = terminal.captureSpans().lines.flatMap((line, row) =>
       line.spans.filter((span) => span.bg.toInts().join(",") !== "0,0,0,255")
         .map((span) => [row, span.text]))
@@ -198,9 +203,7 @@ test("an idle worker can check a workspace switch after an interrupted verificat
   }
 })
 
-const f2 = "\x1bOQ"
-
-test("F2 shows live work without taking the draft and keeps the selected agent as priorities change", async () => {
+test("Activity opens without taking the draft and keeps the selected agent as priorities change", async () => {
   const { terminal, emit, sent } = await renderApp(108, 24)
   const keys = terminal.mockInput
   try {
@@ -216,10 +219,18 @@ test("F2 shows live work without taking the draft and keeps the selected agent a
       emit({ type: "stage_finished", stage_id: "check", duration_ms: 58, outcome: "completed" })
     })
     const wide = await terminal.waitForFrame(f => f.includes("Check release"))
-    expect(wide).not.toMatch(/ACTIVITY|Implementer/)
-    expect(wide).toContain("F2 Activity")
+    expect(wide).toContain("ACTIVITY")
+    expect(wide).toContain("Ctrl+T hide")
     await keys.typeText("keep")
-    act(() => keys.pressKey(f2))
+    act(() => keys.pressKey(ctrlT))
+    await terminal.waitForFrame(f => f.includes("keep") && !f.includes("ACTIVITY"))
+    act(() => emit({ type: "message", role: "assistant", text: "Still checking" }))
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations"))
+    act(() => keys.pressKey("\x02"))
+    const hidden = await terminal.waitForFrame(f => f.includes("Still checking") && !f.includes("▸ conversations"))
+    expect(hidden).not.toContain("ACTIVITY")
+    act(() => keys.pressKey(ctrlT))
     const open = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
     expect(open.split("\n")[0].indexOf("ACTIVITY")).toBe(74)
     expect(open).toContain("Check release")
@@ -268,7 +279,10 @@ test("resizing while typing collapses activity and narrow terminals only show it
       emit({ type: "message", role: "user", text: "Original message" })
       emit(agent)
     })
-    await terminal.waitForFrame(f => f.includes("Original message"))
+    await terminal.waitForFrame(f => f.includes("Original message") && f.includes("ACTIVITY"))
+    await keys.typeText("/activity")
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => !f.includes("ACTIVITY"))
     await keys.typeText("/activity")
     act(() => keys.pressEnter())
     await terminal.waitForFrame(f => f.includes("ACTIVITY"))
@@ -277,7 +291,7 @@ test("resizing while typing collapses activity and narrow terminals only show it
     await terminal.waitForFrame(f => f.includes("my draft") && !f.includes("ACTIVITY"))
     for (const [width, height] of [[108, 23], [80, 24], [40, 18]]) {
       act(() => terminal.resize(width, height))
-      act(() => keys.pressKey(f2))
+      act(() => keys.pressKey(ctrlT))
       const view = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
       expect(view).not.toContain("my draft")
       expect(view).toContain("▸ Implementer")
@@ -288,6 +302,14 @@ test("resizing while typing collapses activity and narrow terminals only show it
       await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
       await terminal.waitForFrame(f => f.includes("my draft") && !f.includes("ACTIVITY"))
     }
+    act(() => terminal.resize(80, 24))
+    act(() => keys.pressTab())
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("Fix release tests"))
+    act(() => terminal.resize(108, 24))
+    await terminal.waitForFrame(f => f.includes("ACTIVITY") && f.includes("Fix release tests"))
+    act(() => keys.pressKey(ctrlT))
+    await terminal.waitForFrame(f => f.includes("my draft") && !f.includes("ACTIVITY"))
     act(() => keys.pressEnter())
     expect(sent).toEqual([{ type: "prompt", text: "my draft" }])
   } finally {
@@ -311,8 +333,9 @@ test("Activity keeps background approvals private and returns the right draft wh
       workers[0].emit({ ...agent, role: "Researcher" })
     })
     await keys.typeText("first draft")
-    act(() => keys.pressKey(f2))
     await terminal.waitForFrame(f => f.includes("Researcher"))
+    act(() => keys.pressKey(ctrlT))
+    await terminal.waitForFrame(f => !f.includes("ACTIVITY"))
     act(() => keys.pressKey("\x0e"))
     await terminal.waitForFrame(f => f.includes("Ready") && !f.includes("ACTIVITY"))
     act(() => {
@@ -320,7 +343,6 @@ test("Activity keeps background approvals private and returns the right draft wh
       workers[1].emit(agent)
     })
     await keys.typeText("second draft")
-    act(() => keys.pressKey(f2))
     act(() => keys.pressTab())
     act(() => keys.pressEnter())
     act(() => {
@@ -338,8 +360,9 @@ test("Activity keeps background approvals private and returns the right draft wh
     await terminal.waitForFrame(f => f.includes("▸ conversations") && !f.includes("ACTIVITY"))
     act(() => keys.pressKey("END"))
     act(() => keys.pressEnter())
-    await terminal.waitForFrame(f => f.includes("first draft") && f.includes("Private approval"))
-    act(() => keys.pressKey(f2))
+    const back = await terminal.waitForFrame(f => f.includes("first draft") && f.includes("Private approval"))
+    expect(back).not.toContain("ACTIVITY")
+    act(() => keys.pressKey(ctrlT))
     const first = await terminal.waitForFrame(f => f.includes("Researcher"))
     expect(first).not.toMatch(/Implementer|second draft|Review the edit/)
     act(() => keys.pressKey("\x07"))
@@ -365,7 +388,6 @@ test("Activity keeps a scrolled transcript in place and allows long agent detail
     const before = await terminal.waitForFrame(f => !f.includes("Result 59"))
     const top = before.match(/Result \d+/)?.[0]
     expect(top).toBeDefined()
-    act(() => keys.pressKey(f2))
     act(() => keys.pressTab())
     act(() => keys.pressEnter())
     await terminal.waitForFrame(f => f.includes("Check 0"))
@@ -1042,7 +1064,6 @@ test("short reviews fit their content and long previews keep the decision and re
       emit({ type: "approval_required", approval_id: "a", name: "edit", details: "auth.py\n+ check_expiry()" })
     })
     await keys.typeText("keep this draft")
-    act(() => keys.pressKey(f2))
     const small = await terminal.waitForFrame(f => f.includes("Needs review"))
     const rows = small.split("\n")
     const diff = rows.findIndex(row => row.includes("+ check_expiry()"))

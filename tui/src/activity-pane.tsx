@@ -87,7 +87,7 @@ export function ActivityPane({ mode, chatFocus, width, height, full, agents, ind
     backgroundColor={colors.panel} paddingLeft={full ? 2 : 1} paddingRight={2}>
     <box height={1} flexDirection="row" justifyContent="space-between">
       <text fg={colors.paper}><b>ACTIVITY</b></text>
-      <text fg={colors.muted}>{full ? "F2 chat" : "F2 hide"}</text>
+      <text fg={colors.muted}>{full ? "Ctrl+T chat" : "Ctrl+T hide"}</text>
     </box>
     <text height={1} fg={colors.edge}>{line}</text>
     {approval && <text height={1} fg={colors.attention} truncate wrapMode="none" marginBottom={gap}>

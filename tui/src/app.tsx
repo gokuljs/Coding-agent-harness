@@ -85,7 +85,9 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const request = useMemo(() => requestFor?.(active.folder), [requestFor, active.folder])
   const busy = !!active.approval || (active.status !== "idle" && active.status !== "disconnected")
   const background = chats.filter(c => c !== active && c.approval).length
-  const activity = panel === "watch" || panel === "list" || panel === "detail" ? panel : undefined
+  const canSplit = width >= 108 && height >= 24
+  const activity = panel === "list" || panel === "detail" ? panel :
+    canSplit && (panel === "watch" || (panel === "chat" && active.activityVisible)) ? "watch" : undefined
   const split = panel === "sessions" || panel === "changes"
   const banner = !!background && !activity && !confirm
   const full = width < 68 && split
@@ -151,6 +153,16 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       target = next
     }
     activate(target.key)
+  }
+
+  function toggleActivity() {
+    // A temporary full-screen view on a small terminal doesn't change the split preference.
+    if (canSplit && active.activityVisible !== undefined) {
+      update(active.key, () => ({ activityVisible: !activity }))
+      focus("chat")
+    } else {
+      focus(activity ? "chat" : canSplit ? "watch" : "list")
+    }
   }
 
   function activate(key: number) {
@@ -292,8 +304,8 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (split && !confirm && !modal) focus("chat") }}>
             <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
-              activity={c === active ? activity : undefined} showActivity={focus} background={background}
-              canSplit={width >= 108 && height >= 24} enabled={c === active && !split && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
+              activity={c === active ? activity : undefined} showActivity={focus} onToggleActivity={toggleActivity} background={background}
+              canSplit={canSplit} enabled={c === active && !split && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
                 if (previewBanner) throw new Error("Settings are unavailable in the offline preview.")
                 if (mode === "reset") {
@@ -339,6 +351,7 @@ interface SessionProps {
   canSplit: boolean
   activity?: ActivityMode
   showActivity: (mode: ActivityMode | "chat") => void
+  onToggleActivity: () => void
   background: number
   onChanges: () => void
   startWorker: StartWorker
@@ -348,7 +361,7 @@ interface SessionProps {
 }
 
 function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
-  canSplit, activity, showActivity, background, onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
+  canSplit, activity, showActivity, onToggleActivity, background, onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
   const activityFocused = activity === "list" || activity === "detail"
   const fullActivity = !canSplit && activityFocused
@@ -429,24 +442,24 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const inspecting = agentsFocused && agentOpen
 
   useEffect(() => {
-    // A resize must never turn a draft into an invisible text field.
-    if (activity === "watch" && !canSplit) showActivity("chat")
+    // Carry the narrow inspector's selection and focus into the split pane on resize.
+    if (activity === "watch" && activeFocus === "agents") {
+      setFocus("composer")
+      setAgentOpen(false)
+      showActivity(agentOpen ? "detail" : "list")
+    }
     if (activity === "detail" && !ordered.length) showActivity("list")
     if (activityFocused && ordered.length && !ordered.some(agent => agent.id === selectedAgent)) {
       setSelectedAgent(ordered[0].id)
     }
-  }, [activity, canSplit, activityFocused, ordered, selectedAgent, showActivity])
+  }, [activity, activeFocus, agentOpen, activityFocused, ordered, selectedAgent, showActivity])
 
   function toggleActivity() {
-    if (activity) {
-      showActivity("chat")
-      return
-    }
     if (agentsFocused) {
       setAgentOpen(false)
       setFocus("composer")
     }
-    showActivity(canSplit ? "watch" : "list")
+    onToggleActivity()
   }
 
   function resetAgents() {
@@ -867,7 +880,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       }
       return
     }
-    if (key.name === "f2" && !key.ctrl && !key.meta) {
+    if (!key.meta && (key.ctrl ? key.name === "t" : key.name === "f2")) {
       key.preventDefault()
       if (!welcome) toggleActivity()
       return
@@ -1009,7 +1022,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     if (inspecting) return agents.length ? hints("↑↓ select", "Esc back", "PgUp/PgDn details", "Tab transcript") : "Esc back"
     if (agentsFocused) return hints("Enter inspect", "Esc back", "Tab transcript")
     const nextPane = agents.length ? "Tab agents" : "Tab transcript"
-    const toggle = activity ? "F2 hide" : "F2 Activity"
+    const toggle = activity ? "Ctrl+T hide" : "Ctrl+T Activity"
     if (checking) return transcriptFocused
       ? hints("Esc stop checks", "Tab compose", "PgUp/PgDn scroll")
       : hints("Esc stop checks", nextPane, toggle, "/cancel", "Enter send")
@@ -1023,7 +1036,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     const details = hasDetails ? [showDetails ? "Ctrl+O summary" : "Ctrl+O details"] : []
     if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", ...details, "Ctrl+C copy/exit")
     if (memory || approval?.name === "apply_patch") return hints("Tab review", toggle, "/context", "Ctrl+C copy/exit")
-    if (approval) return hints("Tab review", "Enter send", toggle, "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
+    if (approval) return hints("Tab review", "Enter send", "/steer", toggle, "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
     if (status === "model" || status === "tool") return hints("Enter send", nextPane, toggle, "/cancel", ...details, "/steer", "Shift+Enter newline")
     return executionMode === "microvm" || (executionMode === "local" && status === "idle")
       ? hints("Enter send", nextPane, toggle, ...details, "/apply review patch", "Ctrl+B Sessions", "Ctrl+G Changes", "/steer", "Ctrl+C exit")

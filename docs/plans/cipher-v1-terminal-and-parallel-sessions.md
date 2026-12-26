@@ -6,7 +6,7 @@ Chats start at full width. Press **Ctrl+B** for conversations or **Ctrl+G** for 
 
 ## Follow a task
 
-After the first message, press **F2** or enter `/activity`. At 108 columns and 24 rows or larger, Activity opens on the right and you can keep typing. In smaller terminals it fills the screen. If the terminal shrinks while you type, Activity closes. Press **F2** to return to the full conversation.
+After the first message, Activity opens on the right at 108 columns and 24 rows or larger. **Ctrl+T** hides or restores it without moving the cursor out of the composer. Each open chat remembers your choice. In smaller terminals, **Ctrl+T** opens Activity full screen. Press it again to return to the conversation. **F2** and `/activity` also toggle Activity.
 
 Activity shows pending decisions first, then agents, recent tools and usage. A tilde marks an estimate. A missing cost means the worker has no price to report. A waiting agent may be waiting on another agent. Only a review request needs your decision. A count tells you when other chats need review. Use **Ctrl+B** to open those chats.
 
@@ -14,7 +14,7 @@ Use **Tab** to reach the agents. A pending review comes first in the tab order. 
 
 ## Try the layout offline
 
-Run `./start.sh --preview` to try an upload review without a model call or file upload. At 108×24 or larger, press **F2**, then **Tab** twice to move past the pending review to the agents. Press **Enter** to inspect the tester and **↓** to inspect the editor. Press **F2** to hide Activity. Press **Ctrl+G** to inspect the sample diff, then **Esc** to return. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the review. **Ctrl+C** exits.
+Run `./start.sh --preview` to try an upload review without a model call or file upload. At 108×24 or larger, press **Tab** twice to move past the pending review to the agents. Press **Enter** to inspect the tester and **↓** to inspect the editor. Press **Ctrl+T** to hide Activity. Press **Ctrl+G** to inspect the sample diff, then **Esc** to return. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the review. **Ctrl+C** exits.
 
 New chats cycle through four mountain sunsets with shifting clouds and reflections on the water. You can type while the sun rises. The animation pauses when a panel has focus and stops after about 1.4 seconds. Set `CIPHER_REDUCED_MOTION=1` for a still scene and a static activity indicator.
 
@@ -39,7 +39,7 @@ Other terminals use their own font settings. Choose PT Mono with bold enabled fo
 | Ctrl+N | Create a conversation and focus its prompt. |
 | Ctrl+B or `/sessions` | Focus conversations. Use **↑/↓** and **Enter** to select a chat. Press **Ctrl+B** again to hide the panel. |
 | Ctrl+G or `/changes` | Focus Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. A **↳** continues the preceding line. Press **Ctrl+G** again to hide the panel. |
-| F2 or `/activity` | Show or hide activity for this conversation. |
+| Ctrl+T, F2 or `/activity` | Show or hide activity for this conversation. |
 | Ctrl+O | In the composer or transcript, switch between compact tool summaries and the full log, including call IDs and repeated errors. |
 | `@` in the prompt | Browse workspace paths. **Tab** or **Enter** inserts the selected path. **Esc** dismisses the list and keeps the draft. Selecting a path does not send its contents. |
 | Tab, Shift+Tab, Esc | Move focus forward, move back or return from a panel to chat. |

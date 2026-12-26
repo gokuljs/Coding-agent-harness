@@ -64,10 +64,8 @@ test("the offline preview lets you inspect the sample agents and see the decisio
   const terminal = await testRender(<Preview onExit={() => {}} />, { width: 108, height: 24, exitOnCtrlC: false })
   const keys = terminal.mockInput
   try {
-    const start = await terminal.waitForFrame(f => f.includes("Allow project"))
-    expect(start).not.toContain("ACTIVITY")
-    act(() => keys.pressKey("\x1bOQ"))
-    const panel = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
+    const panel = await terminal.waitForFrame(f => f.includes("Allow project"))
+    expect(panel).toContain("ACTIVITY")
     expect(panel).toMatch(/Tester +waiting/)
     expect(panel).toMatch(/Editor +done/)
     expect(panel).toContain("RECENT TOOLS")

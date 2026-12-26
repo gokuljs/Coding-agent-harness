@@ -27,6 +27,7 @@ export interface Chat {
   model?: string
   updatedAt?: number
   status: WorkerStatus
+  activityVisible?: boolean
   pending?: number
   approval?: string
   mode?: ExecutionMode
@@ -50,10 +51,11 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
       ...(event.title && { label: event.title }),
       ...(chat.folder !== event.workspace && { changes: undefined }),
     }
-    case "cleared": return { label: "" }
+    case "cleared": return { label: "", activityVisible: undefined }
     case "context": return { model: event.model }
     case "message":
       return {
+        activityVisible: chat.activityVisible ?? true,
         label: chat.label || (event.role === "user" ? event.text.replace(/\s+/g, " ").trim().slice(0, 70) : ""),
         updatedAt: chat.status === "starting" ? chat.updatedAt : Date.now() / 1000,
       }

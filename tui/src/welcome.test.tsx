@@ -118,6 +118,25 @@ test("the first prompt starts full width, shows panel shortcuts and yields to a 
   } finally { await app.close() }
 })
 
+test("Activity follows the first message and leaves the sunset full width after clearing", async () => {
+  const app = await launch("/work/cipher")
+  try {
+    const start = await app.waitForFrame(f => f.includes("■ Message Cipher"))
+    expect(start).not.toContain("ACTIVITY")
+    act(() => app.emit({ type: "message", role: "user", text: "Check this" }))
+    const active = await app.waitForFrame(f => f.includes("Check this"))
+    expect(active).toContain("ACTIVITY")
+    act(() => app.mockInput.pressKey("\x14"))
+    await app.waitForFrame(f => !f.includes("ACTIVITY"))
+    act(() => app.emit({ type: "cleared" }))
+    const fresh = await app.waitForFrame(f => f.includes("Ctrl+N new"))
+    expect(fresh).not.toContain("ACTIVITY")
+    act(() => app.emit({ type: "message", role: "assistant", text: "Restored chat" }))
+    const restored = await app.waitForFrame(f => f.includes("Restored chat"))
+    expect(restored).toContain("ACTIVITY")
+  } finally { await app.close() }
+})
+
 test("sunset frames fill the grid without seams between rows", () => {
   for (const [width, height] of [[170, 54], [156, 40], [121, 29], [80, 18], [40, 12], [33, 9]]) {
     for (const chat of [1, 2, 3, 4]) {
