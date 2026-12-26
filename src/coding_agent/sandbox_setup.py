@@ -78,6 +78,13 @@ class Sandbox:
         return {**state, "source": "No images"}
 
     def handle(self, request):
+        if request["action"] in ("local", "allow", "revoke", "save", "plan", "apply"):
+            from .session_store import lifecycle
+            with lifecycle(profile=True, workspace=self.workspace):
+                return self._handle(request)
+        return self._handle(request)
+
+    def _handle(self, request):
         if self.identities != (identity(self.workspace), identity(self.project)):
             raise ValueError("The project changed. Reopen /sandbox.")
         action = request["action"]

@@ -15,6 +15,20 @@ if TYPE_CHECKING:
     from .agent import AgentSession
 
 
+def review_reason(files, verdict, *, unattended, removes_directories=False):
+    """Both local and guest changes must satisfy the same publication policy."""
+    if not verdict:
+        return "No verification decision for these files."
+    if verdict.action != "pass" and not verdict.no_applicable_check:
+        return verdict.detail or "Verification incomplete."
+    if removes_directories or any(not c.after or c.after.kind != "file" or
+                                  (c.before and c.before.kind != "file") for c in files._changes):
+        return "Deletions and link changes need review."
+    if verdict.no_applicable_check and not unattended and any(c.before for c in files._changes):
+        return verdict.detail
+    return ""
+
+
 @dataclass
 class PendingPatch:
     workspace: TaskWorkspace
@@ -46,7 +60,9 @@ class PromptWorkspace:
     async def enter(self, session: "AgentSession"):
         if not os.path.samestat(self.local.dependencies.identity, self.work.root.stat()):
             raise PatchConflict("The selected folder was replaced. Start a new session.")
-        await _blocking(self.work.prepare)
+        await _blocking(self.work.prepare, baseline=session.local_snapshot)
+        if session.saved_id:
+            session.local_snapshot = self.work._before
         local = LocalActions(WorkspaceTools(self.work.path), session._review_changes, private=True)
         session._local = local
         session._services.root = self.work.path
@@ -81,12 +97,18 @@ class PromptWorkspace:
             if not self.retained:
                 self.work.close()
 
-    async def publish(self, session: "AgentSession", reason: str = "") -> str:
+    async def publish(self, session: "AgentSession", reason: str = "", *, verdict=None) -> str:
         patch = await _blocking(self.work.changes)
         if patch.empty:
             return ""
+        if not reason and (session.saved_id or session.unattended):
+            reason = review_reason(patch._files, verdict, unattended=session.unattended,
+                                   removes_directories=bool(patch._removed))
         if session._steering or session._closed:
-            return ""
+            reason = reason or "Publication interrupted."
+        session.remember_patch(patch._files, reason or "Publication interrupted or declined.", local=patch)
+        if reason and session.saved_id:
+            return "\nChanges saved for review. Use Ctrl+G to inspect them and /apply to review."
         if reason:
             if session._pending_patch:
                 session._pending_patch.close()
@@ -100,7 +122,7 @@ class PromptWorkspace:
             raise PatchConflict("Publication declined. No changes were applied.")
         # The patch owns the exact bytes that were checked. Do not re-read
         # the private tree after approval or silently rebase onto user edits.
-        patch.apply()
+        await session.publish_patch(lambda: _blocking(patch.apply))
         session.result.files_modified = patch.file_count
         session._publication("applied", patch._files._changes, verified=session.result.verification == "pass")
         return ""

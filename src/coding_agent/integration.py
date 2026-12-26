@@ -11,6 +11,7 @@ from tempfile import TemporaryDirectory
 from .local_actions import _blocking
 from .microvm_patch import _safe_text
 from .microvm_workspace import FileEntry, exportable, open_parent, path_parts, read_entry
+from .session_store import directory as store_directory
 from .sessions import SessionError, fingerprint
 from .trace_payloads import _mask_text
 from .worktrees import activity_lease, branch, check_drivers, git, head, revision, validate_workspace
@@ -183,7 +184,7 @@ def _reserve(stack, saved, index):
     # Serialize builders separately from the short lease against parent
     # writes. The original chat may start work while checks run elsewhere.
     device, inode = data.original_identity
-    path = saved.path.parent / f"merge-{device}-{inode}.lock"
+    path = store_directory() / f"merge-{device}-{inode}.lock"
     lock = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     stack.callback(os.close, lock)
     try:
@@ -316,7 +317,7 @@ async def _attempt(saved, verify, resolve, approve):
         return Result("unchanged", "There are no changes to merge.")
     stack = ExitStack()
     try:
-        directory = Path(stack.enter_context(TemporaryDirectory(dir=saved.path.parent))).resolve()
+        directory = Path(stack.enter_context(TemporaryDirectory(dir=store_directory()))).resolve()
         index, tree = directory / "index", directory / "combined"
         reservation = await _blocking(_reserve, stack, saved, index)
         if isinstance(reservation, Result):

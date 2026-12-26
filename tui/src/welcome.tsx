@@ -1,23 +1,29 @@
-import { memo } from "react"
+import { memo, useEffect, useState } from "react"
 import { homedir } from "node:os"
+import { landingFrame, sunset } from "./sunset"
 import { colors, visibleText } from "./display"
 
-// Draw the title in whole character cells so it also works with extra line spacing.
-const wordmark = [
-  "┏━━━━╸  ━━┳━━  ┏━━━━┓  ╻    ╻  ┏━━━━╸  ┏━━━━┓",
-  "┃         ┃    ┃    ┃  ┃    ┃  ┃       ┃    ┃",
-  "┃         ┃    ┣━━━━┛  ┣━━━━┫  ┣━━━╸   ┣━━┳━┛",
-  "┃         ┃    ┃       ┃    ┃  ┃       ┃  ┗━┓",
-  "┗━━━━╸  ━━┻━━  ╹       ╹    ╹  ┗━━━━╸  ╹    ╹",
-]
+interface ArtProps {
+  width: number
+  height: number
+  chatKey: number
+  active: boolean
+}
 
-export const WelcomeArt = memo(function WelcomeArt({ width, height }: { width: number; height: number }) {
-  const large = width >= wordmark[0].length + 6 && height >= 9
-  return <box flexGrow={1} minHeight={0} alignItems="center" justifyContent="center" overflow="hidden">
-    {large ? <box flexDirection="row" gap={2} alignItems="flex-end" height={wordmark.length}>
-      <text fg={colors.text} selectable={false} wrapMode="none">{wordmark.join("\n")}</text>
-      <text fg={colors.accent} selectable={false}>━━</text>
-    </box> : <text fg={colors.text}><b>C I P H E R</b><span fg={colors.accent}> _</span></text>}
+export const WelcomeArt = memo(function WelcomeArt({ width, height, chatKey, active }: ArtProps) {
+  const [frame, setFrame] = useState(() => process.env.CIPHER_REDUCED_MOTION === "1" ? landingFrame : 0)
+  const art = sunset(width, height, chatKey, frame)
+  const playing = active && !!art && frame < landingFrame
+  useEffect(() => {
+    if (!playing) return
+    const timer = setInterval(() => setFrame(n => n + 1), 80)
+    return () => clearInterval(timer)
+  }, [playing])
+  return <box flexGrow={1} minHeight={0} alignItems="center" justifyContent={art ? "flex-start" : "center"} overflow="hidden">
+    {art && <text {...art} selectable={false} wrapMode="none" />}
+    {!art && <text fg={colors.thinking} height={1} wrapMode="none">
+      <b>{width >= 20 ? "*  C I P H E R  *" : "CIPHER"}</b>
+    </text>}
   </box>
 })
 

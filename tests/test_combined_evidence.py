@@ -31,6 +31,20 @@ class EvidenceTests(unittest.TestCase):
         self.engine.baselines.clear()
         self.assertEqual(assess(self.engine, {self.check}).action, "blocked")
 
+    def test_only_uncovered_files_allow_an_unverified_write(self):
+        self.engine.state.changed_files = {"app.py", "extra.go"}
+        self.assertTrue(assess(self.engine, set()).no_applicable_check)
+        self.engine.state.results[self.check] = CheckResult("passed")
+        self.assertTrue(assess(self.engine, {self.check}).no_applicable_check)
+        for status in ("stale", "denied", "unavailable", "cancelled", "skipped", "failed", "running", "pending"):
+            with self.subTest(status=status):
+                self.engine.state.results[self.check] = CheckResult(status)
+                verdict = assess(self.engine, {self.check})
+                self.assertFalse(verdict.no_applicable_check)
+                self.assertNotEqual(verdict.action, "pass")
+        self.engine.state.results.clear()
+        self.assertFalse(assess(self.engine, {self.check}).no_applicable_check)
+
     def test_unsupported_sources_cannot_pass_without_a_required_check(self):
         for name in ("start.sh", "Main.java", "Dockerfile", "script", "app.ts"):
             with self.subTest(name=name):

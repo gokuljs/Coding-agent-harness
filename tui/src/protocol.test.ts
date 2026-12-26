@@ -2,6 +2,18 @@ import { expect, test } from "bun:test"
 import { parseSubmission, parseWorkerEvent, type WorkerEvent } from "./protocol"
 import { readWorkerEvents } from "./worker"
 
+test("startup prompt replies need a valid request ID and rejection reason", () => {
+  const request_id = "e7".repeat(16)
+  for (const event of [
+    { type: "prompt_accepted", request_id },
+    { type: "prompt_rejected", request_id, message: "Workspace changed" },
+  ] satisfies WorkerEvent[]) {
+    expect(parseWorkerEvent(JSON.stringify({ ...event, extra: true }))).toEqual(event)
+    expect(() => parseWorkerEvent(JSON.stringify({ ...event, request_id: "bad" }))).toThrow()
+  }
+  expect(() => parseWorkerEvent(JSON.stringify({ type: "prompt_rejected", request_id }))).toThrow()
+})
+
 test("the worker can allow a workspace change or explain why it must wait", () => {
   for (const event of [
     { type: "workspace_switch_ready" },

@@ -1,5 +1,6 @@
 import { useKeyboard, usePaste, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
+import { Brand } from "./brand"
 import { colors, visibleText } from "./display"
 import type { SetupInput, SetupRequest, SetupResult, SetupState } from "./setup-request"
 
@@ -291,7 +292,10 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
       (editable && width >= 52 ? "   Ctrl+U clear" : "")
   return (
     <box flexGrow={1} flexDirection="column" backgroundColor={colors.background} paddingX={width > 65 ? 3 : 1} paddingY={1}>
-      <text fg={colors.accent}><b>CIPHER</b>  ·  {first ? "First launch" : "Preferences"}</text>
+      <box flexDirection="row" gap={2} flexShrink={0}>
+        <Brand />
+        <text fg={colors.paper}><b>{first ? "First launch" : "Preferences"}</b></text>
+      </box>
       <box height={1} />
       <text fg={colors.text}><b>{headings[step]}</b></text>
       {["key", "model", "access", "choice", "execution"].includes(step) &&

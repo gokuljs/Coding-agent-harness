@@ -9,9 +9,12 @@ from uuid import uuid4
 
 from opentelemetry import trace
 from pydantic_ai.messages import ModelMessage, ModelResponse
+from pydantic_ai.models.instrumented import InstrumentationSettings
 
-from .trace_payloads import _MESSAGE_PROJECTION, _bounded_json, native_messages, payload_chunks
+from .trace_payloads import _bounded_json, native_messages, payload_chunks
 from .trace_screen import screen_transcript
+
+_MESSAGE_PROJECTION = InstrumentationSettings(include_binary_content=False, version=6)
 
 
 class ScreenedText(str):

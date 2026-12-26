@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -13,6 +14,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.usage import RequestUsage
 
 from coding_agent import cli, worker
+from coding_agent.feedback.verification import Verdict
 from coding_agent.sessions import open_session, read_snapshot
 
 
@@ -33,6 +35,14 @@ class RunCommand(unittest.TestCase):
             code = cli.main(["run", "--workspace", str(self.workspace), *args])
         self.assertEqual(errors.getvalue(), "")
         return code, output.getvalue()
+
+    def test_run_help_explains_automatic_writes_and_unverified_success(self):
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+            cli.main(["run", "--help"])
+        self.assertEqual(result.exception.code, 0)
+        for term in ("existing files", "verification=unverified", "applied_files", "pending_changes"):
+            self.assertIn(term, " ".join(output.getvalue().split()))
 
     def test_override_uses_existing_engine_without_stdin(self):
         code, text = self.invoke("inspect", "--provider", "openrouter", "--model", "team/model")
@@ -57,7 +67,7 @@ class RunCommand(unittest.TestCase):
     def test_list_models_uses_the_session_provider_without_changing_it(self):
         _, output = self.invoke("start", "--provider", "openrouter", "--model", "org/id", "--output", "json")
         key = json.loads(output)["session_id"]
-        with patch.object(cli, "available_models", return_value=[]) as catalog:
+        with patch("coding_agent.providers.available_models", return_value=[]) as catalog:
             self.assertEqual(cli.main(["models", "--resume", key]), 0)
             self.assertEqual(catalog.call_args.args[0]["CODING_AGENT_PROVIDER"], "openrouter")
             self.assertEqual(cli.main(["models", "--resume", key, "--provider", "openai"]), 0)
@@ -83,6 +93,22 @@ class RunCommand(unittest.TestCase):
         self.assertIn("Created note", result["result"])
         self.assertIn("Could not save", result["result"])
         self.assertNotIn("secret", text)
+
+    def test_first_proposal_can_be_reopened_if_final_save_fails(self):
+        from coding_agent import recovery
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("write", {"path": "note.md", "content": "saved"})]),
+            ModelResponse([TextPart("Created note")]),
+        ]
+        with (patch("coding_agent.sessions.SessionFile.save", side_effect=OSError("stop")),
+              patch.object(recovery, "mark_applying", side_effect=OSError("interrupted"))):
+            code, text = self.invoke("write note", "--output", "json")
+        key = json.loads(text)["session_id"]
+        self.assertEqual(code, 1)
+        self.assertFalse((self.workspace / "note.md").exists())
+        with open_session(self.settings.copy(), resume=key, isolated=True) as saved:
+            self.assertEqual(list(saved.data.transcript()), [{"type": "message", "role": "user", "text": "write note"}])
+            self.assertIn("+saved", recovery.load(key, self.workspace).preview)
 
     def test_cleanup_failure_still_saves_the_conversation(self):
         with patch("coding_agent.agent.AgentSession.close", side_effect=RuntimeError("secret")):
@@ -120,19 +146,63 @@ class RunCommand(unittest.TestCase):
         self.assertEqual(code, 5)
         self.assertIn("Missing spec", text)
 
-    def test_single_result_with_unverified_changes(self):
-        self.request.side_effect = [
-            ModelResponse([ToolCallPart("write", {"path": "module.py", "content": "value = 1"})]),
-            ModelResponse([TextPart("Done")]),
-        ]
-        code, output = self.invoke("make changes", "--output", "json")
-        result = json.loads(output)
-        self.assertEqual((code, result["verification"], result["status"]), (3, "unverified", "unverified"))
-        self.assertEqual(result["files_modified"], 1)
-        self.assertTrue((self.workspace / "module.py").is_file())
-        self.assertNotEqual(result["session_id"], result["run_id"])
-        self.assertIn("cost_usd", result)
-        self.assertIn("duration_ms", result)
+    def test_no_applicable_check_applies_new_and_existing_files_with_a_warning(self):
+        for mode in ("text", "json", "stream-json"):
+            with self.subTest(output=mode):
+                new = self.workspace / f"new_{mode}.py"
+                existing = self.workspace / f"existing_{mode}.py"
+                existing.write_text("value = 0")
+                self.request.side_effect = [
+                    ModelResponse([
+                        ToolCallPart("write", {"path": new.name, "content": "value = 1"}),
+                        ToolCallPart("write", {"path": existing.name, "content": "value = 2"}),
+                    ]),
+                    ModelResponse([TextPart("Done")]),
+                ]
+                code, output = self.invoke("make changes", "--output", mode)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(new.read_text(), "value = 1")
+                self.assertEqual(existing.read_text(), "value = 2")
+                if mode == "text":
+                    self.assertIn("completed · 2 files changed · verification unverified", output)
+                    self.assertIn("Done", output)
+                    self.assertIn(f"Applied {existing.name!r}", output)
+                    self.assertIn(f"Applied {new.name!r}", output)
+                    self.assertRegex(output, r"Warning.*Unverified.*No applicable verification")
+                    continue
+                result = json.loads(output if mode == "json" else output.splitlines()[-1])
+                if mode == "stream-json":
+                    self.assertEqual(result["type"], "completed")
+                self.assertEqual((result["status"], result["verification"]), ("completed", "unverified"))
+                self.assertIn("Done", result["result"])
+                self.assertRegex(result["result"], r"Warning.*Unverified.*No applicable verification")
+                self.assertEqual(result["files_modified"], 2)
+                self.assertEqual(result["applied_files"], [existing.name, new.name])
+                self.assertFalse(result["pending_changes"])
+                self.assertNotEqual(result["session_id"], result["run_id"])
+                self.assertIn("cost_usd", result)
+                self.assertIn("duration_ms", result)
+
+    def test_required_check_failure_keeps_unapplied_changes_for_review(self):
+        existing = self.workspace / "existing.py"
+        existing.write_text("value = 0")
+        for action, detail, mode in (("blocked", "tests failed", "json"),
+                                     ("unverified", "tests unavailable", "stream-json")):
+            with self.subTest(action=action):
+                self.request.side_effect = [
+                    ModelResponse([ToolCallPart("write", {"path": existing.name, "content": "value = 1"})]),
+                    ModelResponse([TextPart("Done")]),
+                ]
+                with patch("coding_agent.agent.AgentSession._verify_completion", return_value=Verdict(action, detail)):
+                    code, output = self.invoke("make changes", "--output", mode)
+                result = json.loads(output if mode == "json" else output.splitlines()[-1])
+                self.assertNotEqual(code, 0, output)
+                if mode == "stream-json":
+                    self.assertEqual(result["type"], "failed")
+                self.assertTrue(result["pending_changes"])
+                self.assertEqual(result["files_modified"], 0)
+                self.assertIn(detail, result["result"])
+                self.assertEqual(existing.read_text(), "value = 0")
 
     def test_stream_contains_progress_but_no_raw_tool_data(self):
         (self.workspace / "note.md").write_text("private contents")
@@ -161,9 +231,10 @@ class RunCommand(unittest.TestCase):
         first = json.loads(text)
         self.assertEqual(code, 0, text)
         key = first["session_id"]
-        snapshot = self.state / "cipher" / "sessions" / f"{key}.json"
-        self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("private-key-value", snapshot.read_text())
+        database = self.state / "cipher" / "store" / "history.sqlite3"
+        self.assertEqual(database.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"private-key-value", database.read_bytes())
+        self.assertFalse((self.state / "cipher" / "sessions" / f"{key}.json").exists())
         self.settings["CODING_AGENT_PROVIDER"] = "anthropic"
         code, text = self.invoke("--resume", key, "continue", "--output", "json")
         self.assertEqual(code, 0, text)
@@ -213,6 +284,20 @@ class RunCommand(unittest.TestCase):
             self.assertEqual(self.invoke("go")[0], 2)
         self.assertFalse((self.workspace / "cipher").exists())
 
+    def test_interactive_launcher_does_not_import_the_agent(self):
+        # Use a fresh interpreter: the rest of this test suite imports both modules.
+        script = """
+import os, sys
+sys.modules["argparse"] = None
+sys.modules["coding_agent.providers"] = None
+sys.modules["coding_agent.sessions"] = None
+from coding_agent import cli
+os.execv = lambda path, argv: sys.exit(0)
+cli.main([])
+"""
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_interactive_launcher_uses_saved_workspace(self):
         _, output = self.invoke("start", "--output", "json")
         key = json.loads(output)["session_id"]
@@ -232,6 +317,15 @@ class RunCommand(unittest.TestCase):
 
         self.assertEqual(launch().stdout.splitlines()[-3:], ["cipher", "--resume", "id"])
         self.assertIn("Set CIPHER_BUN", launch("--workspace", str(self.workspace)).stderr)
+
+    def test_start_script_routes_reset_to_the_cli_without_opening_the_terminal(self):
+        uv = self.state / "uv"
+        uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        uv.chmod(0o700)
+        env = dict(os.environ, PATH=f"{self.state}:{os.environ['PATH']}", CIPHER_BUN="false")
+        result = subprocess.run([cli.CHECKOUT / "start.sh", "reset", "--legacy-only"], cwd=self.state,
+                                env=env, capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(result.stdout.splitlines()[-3:], ["cipher", "reset", "--legacy-only"])
 
     def test_preview_starts_the_terminal_without_running_the_backend(self):
         bun = self.state / "bun"

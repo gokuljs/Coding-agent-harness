@@ -5,11 +5,12 @@ from __future__ import annotations
 import json
 import math
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opentelemetry.util.types import AttributeValue
-from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
-from pydantic_ai.models.instrumented import InstrumentationSettings
+
+if TYPE_CHECKING:
+    from pydantic_ai.messages import ModelResponse
 
 
 PAYLOAD_PART_BYTES = 64 * 1024
@@ -17,7 +18,6 @@ _NATIVE_ATTRIBUTE_BYTES = 64 * 1024
 _NATIVE_TEXT_BYTES = 4 * 1024
 _OVERFLOW = "[See the ordered Cipher transcript parts for the complete content.]"
 _MASKED = "[redacted]"
-_MESSAGE_PROJECTION = InstrumentationSettings(include_binary_content=False, version=6)
 _USAGE_ATTRIBUTES = {
     "gen_ai.usage.input_tokens",
     "gen_ai.usage.output_tokens",
@@ -72,6 +72,8 @@ def tool_definitions(tools: list[dict]) -> list[dict]:
 
 
 def model_response(data: dict[str, Any]) -> ModelResponse:
+    from pydantic_ai.messages import ModelMessagesTypeAdapter, ModelResponse
+
     response = ModelMessagesTypeAdapter.validate_python([data["response"]])[0]
     if not isinstance(response, ModelResponse):
         raise ValueError("Expected a model response for its native trace attributes.")

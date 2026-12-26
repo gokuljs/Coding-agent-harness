@@ -14,12 +14,13 @@ export interface SetupState {
   logfireAvailable: boolean
   catalogs: Record<string, string[]>
   notice?: string
+  resetWarning?: string
 }
 
 export type SetupResult = SetupState & { choice?: "continue" | "fresh" }
 
 export interface SetupInput {
-  action: "status" | "refresh" | "verify" | "save" | "trace" | "reset"
+  action: "status" | "refresh" | "verify" | "save" | "trace" | "reset_preview" | "reset"
   provider?: string
   model?: string
   endpoint?: string
@@ -31,6 +32,14 @@ export interface SetupInput {
 }
 
 export type SetupRequest = (input: SetupInput, signal?: AbortSignal) => Promise<SetupState>
+
+export function checkSettings(request: SetupRequest) {
+  const controller = new AbortController()
+  const status = request({ action: "status" }, controller.signal)
+  // A fast failure can precede the first render. Bootstrap handles it on mount.
+  void status.catch(() => {})
+  return { controller, status }
+}
 
 // The launcher has already synced this environment. Never send credentials to the
 // conversation worker, argv, developer log, or the environment of a later call.
@@ -60,7 +69,8 @@ export function setupRequest(projectRoot: string, workspace: string): SetupReque
         throw new Error("Could not read the setup response.")
       }
       if (typeof result?.error === "string") throw new Error(result.error)
-      if (typeof result?.complete !== "boolean" || !result.catalogs || !Array.isArray(result.credentials)) {
+      if (typeof result?.complete !== "boolean" || !result.catalogs || !Array.isArray(result.credentials) ||
+          (result.resetWarning !== undefined && typeof result.resetWarning !== "string")) {
         throw new Error("Incomplete setup response.")
       }
       return result

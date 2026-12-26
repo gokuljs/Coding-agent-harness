@@ -106,6 +106,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
   const [selected, select] = useState<string>()
   const [failed, setFailed] = useState(false)
   const files = chat.changes?.files ?? []
+  const pending = chat.changes?.pending
   const current = Math.max(0, files.findIndex(row => row.path === selected))
   const file = files[current]
   const count = Math.max(1, Math.min(8, Math.floor(height / 4), files.length))
@@ -146,13 +147,14 @@ export function Changes({ chat, width, height, focused, onFocus }: {
     paddingTop={compact ? 0 : 1} overflow="hidden"
     onMouseDown={event => { if (event.button === MouseButton.LEFT) onFocus?.() }}>
     <box height={compact ? 1 : 2} flexDirection="row" paddingX={inset} gap={1}>
-      <text fg={colors.text} flexShrink={0}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>changes</b></text>
+      <text fg={colors.text} flexShrink={0}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>{pending ? "pending changes" : "changes"}</b></text>
       <text fg={colors.secondary} flexGrow={1} minWidth={0} textAlign="right" wrapMode="none" truncate>{focused ? branch : sessionHeading(branch)}</text>
       <text fg={colors.secondary} flexShrink={0}>{branch && "· "}{files.length} {files.length === 1 ? "file" : "files"}</text>
     </box>
     {file && !compact && <text height={1} paddingX={inset} truncate wrapMode="none" fg={colors.secondary}>
       <span fg={ink.green}>+{additions}</span>  <span fg={ink.red}>-{deletions}</span>  {chat.changes?.truncated
-        ? "Preview limited" : files.some(f => f.text.startsWith("Merged\n")) ? "including merged edits" : "since the last commit"}
+        ? "Preview limited" : pending ? "saved for review"
+        : files.some(f => f.text.startsWith("Merged\n")) ? "including merged edits" : "since the last commit"}
     </text>}
     {files.slice(first, first + count).map((row, i) => {
       const active = i + first === current
@@ -169,7 +171,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
       </box>
     })}
     {unavailable ? <text paddingX={inset} fg={colors.accent}>Changes unavailable</text> :
-      !file && <text paddingX={inset} fg={colors.muted}>{chat.changes ? "No local changes" : "Reading changes…"}</text>}
+      !file && <text paddingX={inset} fg={colors.muted}>{pending ? "No preview available" : chat.changes ? "No local changes" : "Reading changes…"}</text>}
     {file && <>
       {!compact && <text height={1} paddingX={inset} fg={colors.edge}>{"─".repeat(width - inset * 2)}</text>}
       <box height={1} flexDirection="row" paddingX={inset} gap={1}>
@@ -177,7 +179,7 @@ export function Changes({ chat, width, height, focused, onFocus }: {
           {visibleText(file.path).replace(/[\t\n]/g, " ")}
         </text>
         <text fg={file.owned ? ink.green : colors.secondary} flexShrink={0}>
-          {file.owned ? "Verified session edit" : "Checkout · unverified"}
+          {pending ? "Not applied" : file.owned ? "Verified session edit" : "Checkout · unverified"}
         </text>
       </box>
       <Diff key={file.path} file={file} focused={focused} width={width} height={previewHeight} />

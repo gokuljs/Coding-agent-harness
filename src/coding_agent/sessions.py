@@ -1,22 +1,20 @@
 """Private, local conversation snapshots shared by the CLI and TUI."""
 
-import fcntl
 import hashlib
-import json
-import os
+import sqlite3
 import re
-import stat
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
 
-from .context.compaction import SUMMARY_HEADER
+from .conversation_titles import conversation_title
 from .feedback.state import CheckResult, Run
+from . import session_store as store
+from .session_store import summaries as list_sessions
 from .trace_payloads import _mask
 from .worktrees import SessionError, Workspace, checkout_root, identity, reserve, validate_workspace
 
@@ -31,10 +29,6 @@ class Publication(BaseModel):
     before: str | None
     after: str | None
     verified: bool
-
-
-def _short_title(text: str) -> str:
-    return " ".join(_mask(text).split())[:70]
 
 
 class Summary(Workspace):
@@ -54,18 +48,11 @@ class Snapshot(Summary):
     spending: dict | None = None
 
     def refresh_title(self):
-        """Keep the first request through compaction. A cleared history loses its title."""
-        for message in self.messages:
-            if not isinstance(message, ModelRequest):
-                continue
-            for part in message.parts:
-                if not isinstance(part, UserPromptPart) or not isinstance(part.content, str):
-                    continue
-                if part.content.startswith(SUMMARY_HEADER) or not part.content.strip():
-                    continue
-                self.title = _short_title(self.title or part.content)
-                return
-        self.title = ""
+        prompts = (
+            part.content for message in self.messages if isinstance(message, ModelRequest)
+            for part in message.parts if isinstance(part, UserPromptPart)
+        )
+        self.title = conversation_title(prompts, self.title)
 
     def transcript(self):
         """Replay only visible conversation text, never tools or approval events."""
@@ -99,83 +86,14 @@ class Snapshot(Summary):
         self.spending = session._supervisor.spending.checkpoint()
 
 
-def _folder(workspace=None):
-    state = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local" / "state")
-    if not state.is_absolute():
-        raise SessionError("Use an absolute XDG_STATE_HOME directory.")
-    folder = state / "cipher" / "sessions"
-    if workspace is not None and folder.resolve().is_relative_to(workspace):
-        raise SessionError("Keep Cipher session storage outside the selected workspace.")
-    folder.mkdir(parents=True, mode=0o700, exist_ok=True)
-    info = folder.lstat()
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise SessionError("The Cipher sessions directory must be private.")
-    return folder
-
-
-def _path(session_id, workspace=None):
-    if not re.fullmatch(r"[0-9a-f]{32}", session_id):
-        raise SessionError("Invalid session ID.")
-    return _folder(workspace) / f"{session_id}.json"
-
-
-def _read(path):
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
-        info = os.fstat(stream.fileno())
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-            raise SessionError("The saved session must be a private file.")
-        return stream.read(), info.st_mtime
-
-
-def _sidebar_title(data: Summary, raw: bytes) -> str:
-    if data.title is not None:
-        return _short_title(data.title)
-    # Derive titles for older snapshots without locking a checkout or changing its timestamp.
-    try:
-        legacy = Snapshot.model_validate_json(raw)
-    except ValueError:
-        return ""
-    legacy.refresh_title()
-    return legacy.title or ""
-
-
-def list_sessions(workspace: Path | None = None, *, include_titles: bool = False) -> list[dict]:
-    """List metadata. Only the local sidebar for a matching workspace requests private titles."""
-    selected = Path(workspace).resolve() if workspace is not None else None
-    if include_titles and selected is None:
-        raise SessionError("Choose a workspace to list conversation titles.")
-    selected_identity = identity(selected) if include_titles else None
-    rows = []
-    for path in _folder(selected).glob("*.json"):
-        if not re.fullmatch(r"[0-9a-f]{32}", path.stem):
-            continue
-        try:
-            raw, updated = _read(path)
-            data = Summary.model_validate_json(raw)
-        except (OSError, ValueError):
-            continue
-        original = data.original_workspace or data.workspace
-        if selected is not None and selected not in (data.workspace, original):
-            continue
-        row = dict(id=path.stem, workspace=str(data.workspace), original_workspace=str(original),
-                   execution=data.execution, provider=data.provider, model=data.model,
-                   integration=data.integration, updated_at=updated)
-        expected = data.identity if selected == data.workspace else data.original_workspace_identity
-        if include_titles and selected_identity == expected:
-            row["title"] = _sidebar_title(data, raw)
-        rows.append(row)
-    return sorted(rows, key=lambda row: row["updated_at"], reverse=True)
-
-
 def project_workspace(workspace: Path) -> Path:
     """Only a private saved registration may link a child to its original project."""
     root = Path(workspace).resolve()
     tree = checkout_root(root)
     match = re.fullmatch(r"worktree-([0-9a-f]{32})", tree.name)
-    if match and tree.parent == _folder().resolve():
+    if match and tree.parent == store.directory().resolve():
         try:
-            raw, _ = _read(_path(match[1]))
-            data = Summary.model_validate_json(raw)
+            data = Summary.model_validate(store.read(match[1]))
         except FileNotFoundError:
             return root
         validate_workspace(data)
@@ -185,29 +103,26 @@ def project_workspace(workspace: Path) -> Path:
 
 
 def read_snapshot(session_id):
-    path = _path(session_id)
     try:
-        raw, _ = _read(path)
-        data = Snapshot.model_validate_json(raw)
+        data = Snapshot.model_validate(store.read(session_id))
         validate_workspace(data)
-        if path.resolve().is_relative_to(data.workspace):
+        if store.directory().resolve().is_relative_to(data.workspace):
             raise SessionError("Keep Cipher session storage outside the selected workspace.")
         if not data.messages or not isinstance(data.messages[0], ModelRequest):
             raise SessionError("The saved conversation is incomplete.")
         data.refresh_title()
         return data
     except FileNotFoundError:
-        raise SessionError("Session not found.") from None
+        raise SessionError("Session not found. Old JSON chats are excluded from SQLite history.") from None
     except SessionError:
         raise
-    except (ValueError, OSError):
+    except (ValueError, OSError, sqlite3.Error):
         raise SessionError("Could not read the saved session.") from None
 
 
 class SessionFile:
-    def __init__(self, session_id, path, data, activity=None):
+    def __init__(self, session_id, data, activity=None):
         self.id = session_id
-        self.path = path
         self.data = data
         self._activity = activity
 
@@ -242,6 +157,20 @@ class SessionFile:
         self.data.capture(session)
         self.checkpoint()
 
+    def ensure_started(self, session):
+        """Give first-turn proposals a resumable owner before any file write."""
+        if self.data.messages:
+            return
+        # Only the initial request is safe to replay at this point. A model
+        # response may contain unfinished tool calls or claim premature success.
+        prompt = next((message for message in session._history if isinstance(message, ModelRequest)
+                       and any(isinstance(part, UserPromptPart) for part in message.parts)), None)
+        if prompt is None:
+            raise SessionError("Cannot save changes without the original request.")
+        data = self.data.model_copy(update={"messages": [prompt],
+                                            "spending": session._supervisor.spending.checkpoint()})
+        SessionFile(self.id, data).checkpoint()
+
     def checkpoint(self):
         if not self.data.messages:
             return
@@ -250,32 +179,21 @@ class SessionFile:
         # Keep credentials and permissions out of resumable conversation history.
         payload["messages"] = _mask(payload["messages"])
         payload["checks"] = _mask(payload["checks"])
-        encoded = json.dumps(payload, allow_nan=False)
-        Snapshot.model_validate_json(encoded)
-        with NamedTemporaryFile(dir=self.path.parent, mode="w", delete=False) as stream:
-            try:
-                stream.write(encoded)
-                stream.flush()
-                os.fsync(stream.fileno())
-                os.replace(stream.name, self.path)
-            finally:
-                Path(stream.name).unlink(missing_ok=True)
+        Snapshot.model_validate(payload)
+        try:
+            store.save(self.id, payload)
+        except sqlite3.Error as error:
+            raise SessionError("Could not save this conversation.") from error
 
 
 @contextmanager
-def open_session(settings, *, resume=None, workspace=None, execution=None, provider=None, model=None, parallel=False):
+def open_session(settings, *, resume=None, workspace=None, execution=None, provider=None, model=None,
+                 isolated=False, parallel=False):
     """Lock through final save so two processes cannot fork one budget or history."""
     session_id = uuid4().hex if resume is None else resume
     root = Path(workspace or ".").resolve()
-    path = _path(session_id, checkout_root(root) if resume is None else None)
-    if resume is not None and not path.is_file():
-        raise SessionError("Session not found.")
-    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SessionError("This session is already open.") from None
+    store.directory(root)
+    with store.session_lock(session_id, root):
         if resume is not None:
             data = read_snapshot(session_id)
             if workspace is not None and Path(workspace).resolve() != data.workspace:
@@ -304,7 +222,11 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
         data.endpoint = endpoint
         settings["CODING_AGENT_PROVIDER"] = data.provider
         settings["CODING_AGENT_MODEL"] = data.model
-        with reserve(data, path, parallel=parallel and resume is None) as activity:
-            yield SessionFile(session_id, path, data, activity)
-    finally:
-        os.close(lock)
+        # The interactive worker and unattended runner stage edits privately.
+        # Only old linked sessions still need the checkout integration protocol.
+        if isolated and (data.checkout is None or data.checkout == data.original_checkout):
+            validate_workspace(data)
+            yield SessionFile(session_id, data)
+            return
+        with reserve(data, session_id, parallel=parallel and resume is None) as activity:
+            yield SessionFile(session_id, data, activity)

@@ -17,7 +17,7 @@ if [[ "$preview" == true && "$#" != 1 ]]; then
   printf 'Run ./start.sh --preview on its own to open the offline sample.\n' >&2
   exit 2
 fi
-if [[ "${1:-}" == run || "${1:-}" == models || ( "$resume" == true && "$workspace" == false ) ]]; then
+if [[ "${1:-}" == run || "${1:-}" == models || "${1:-}" == reset || ( "$resume" == true && "$workspace" == false ) ]]; then
   exec uv run --project "$project_root" --locked cipher "$@"
 fi
 minimum_bun=1.3.14
@@ -83,31 +83,59 @@ if [[ "$preview" == false ]]; then
   command -v uv >/dev/null || fail "Install uv with Python 3.12 or newer to start Cipher."
 fi
 
-if [[ -n "${CIPHER_BUN:-}" ]]; then
-  bun_binary="$CIPHER_BUN"
-  supported_bun "$bun_binary" || fail "Set CIPHER_BUN to a Bun $minimum_bun or newer executable."
-elif supported_bun bun; then
-  bun_binary=bun
-else
-  runtime="$project_root/.cipher-runtime"
-  bun_binary="$runtime/node_modules/.bin/bun"
-  if ! supported_bun "$bun_binary"; then
-    command -v npm >/dev/null || fail "Install Bun $minimum_bun or newer, or install npm to let Cipher download it."
-    printf 'Installing Bun %s for this checkout…\n' "$minimum_bun"
-    mkdir -p -- "$runtime"
-    npm install --prefix "$runtime" --no-save --no-package-lock --no-audit --no-fund "bun@$minimum_bun"
-    supported_bun "$bun_binary" || fail "The Bun installation could not be used."
-  fi
-fi
+runtime="$project_root/.cipher-runtime"
+stamp="$runtime/launch-ready"
+python_env="${UV_PROJECT_ENVIRONMENT:-$project_root/.venv}"
+[[ "$python_env" = /* ]] || python_env="$project_root/$python_env"
+system_bun="$(command -v "${CIPHER_BUN:-bun}" || true)"
+bundled_bun="$runtime/node_modules/.bin/bun"
+inputs="$(cd "$project_root" && cksum start.sh uv.lock pyproject.toml tui/bun.lock tui/package.json | cksum)"
+signature="$inputs|$preview|${CIPHER_BROWSER:-0}|$python_env|${CIPHER_BUN:-}|$system_bun"
 
-if [[ "$preview" == false ]]; then
-  if [[ "${CIPHER_BROWSER:-0}" == 1 ]]; then
-    uv sync --project "$project_root" --locked --extra browser
+# Cache only which of the two known executables passed the version check.
+# Never source the marker or use it as an executable path.
+ready() {
+  [[ -f "$stamp" && -f "$project_root/tui/node_modules/@opentui/core/package.json" ]] || return 1
+  [[ "$preview" == true || -x "$python_env/bin/python" ]] || return 1
+  local previous source
+  { IFS= read -r previous && IFS= read -r source; } < "$stamp" || return 1
+  [[ "$previous" == "$signature" ]] || return 1
+  if [[ "$source" == bundled && -z "${CIPHER_BUN:-}" ]]; then
+    bun_binary="$bundled_bun"
   else
-    uv sync --project "$project_root" --locked
+    bun_binary="$system_bun"
   fi
+  [[ -x "$bun_binary" && ! "$bun_binary" -nt "$stamp" ]] || return 1
+}
+
+if ! ready; then
+  source=system
+  bun_binary="$system_bun"
+  if ! supported_bun "$bun_binary"; then
+    [[ -z "${CIPHER_BUN:-}" ]] || fail "Set CIPHER_BUN to a Bun $minimum_bun or newer executable."
+    source=bundled
+    bun_binary="$bundled_bun"
+    if ! supported_bun "$bun_binary"; then
+      command -v npm >/dev/null || fail "Install Bun $minimum_bun or newer, or install npm to let Cipher download it."
+      printf 'Installing Bun %s for this checkout…\n' "$minimum_bun"
+      mkdir -p -- "$runtime"
+      npm install --prefix "$runtime" --no-save --no-package-lock --no-audit --no-fund "bun@$minimum_bun"
+      supported_bun "$bun_binary" || fail "The Bun installation could not be used."
+    fi
+  fi
+  if [[ "$preview" == false ]]; then
+    if [[ "${CIPHER_BROWSER:-0}" == 1 ]]; then
+      uv sync --project "$project_root" --locked --extra browser
+    else
+      uv sync --project "$project_root" --locked
+    fi
+  fi
+  "$bun_binary" install --cwd "$project_root/tui" --frozen-lockfile
+  mkdir -p -- "$runtime"
+  marker="$(mktemp "$runtime/ready.XXXXXX")"
+  printf '%s\n' "$signature" "$source" > "$marker"
+  mv -f -- "$marker" "$stamp"
 fi
-"$bun_binary" install --cwd "$project_root/tui" --frozen-lockfile
 dev_log_path=""
 dev_log_fallback=""
 if [[ "$dev" == true && "$help_requested" == false ]]; then

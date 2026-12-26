@@ -1,11 +1,8 @@
-import { createCliRenderer } from "@opentui/core"
-import { createRoot } from "@opentui/react"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { Bootstrap } from "./bootstrap"
-import { Preview } from "./preview"
-import { setupRequest } from "./setup"
-import { checkoutPreview, deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
+import { earlyInput } from "./early-input"
+import { checkSettings, setupRequest } from "./setup-request"
+import { checkoutPreview, deferredWorker, errorText, preloadHistory, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
 async function main() {
@@ -24,8 +21,9 @@ async function main() {
     console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
     console.log("First launch connects a model. Use /settings, /model and /sandbox to change preferences.")
     console.log("Ctrl+N creates a chat. Ctrl+B switches conversations. Ctrl+G opens the Git diff.")
+    console.log("Activity opens beside chats at 108×24 or larger. Ctrl+T, F2 or /activity toggles it.")
     console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
-    console.log("Use /reset to clear Cipher’s saved credentials and preferences and reopen setup.")
+    console.log("Use /reset to review and clear local Cipher data across all projects, then reopen setup.")
     return
   }
   if (values.execution !== undefined && values.execution !== "local" && values.execution !== "microvm") {
@@ -37,13 +35,39 @@ async function main() {
   const workspace = values.preview ? "" : resolveWorkspace(values.workspace)
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url))
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
+  const requestFor = (folder: string) => setupRequest(projectRoot, folder)
+  // Read local settings while OpenTUI loads. Preview never starts a Python process.
+  const startup = values.preview ? undefined : checkSettings(requestFor(workspace))
+  const history = startup && preloadHistory((folder, offset, toEnd) => savedChats(projectRoot, folder, offset, toEnd), workspace, startup.status, values.execution)
+  const editor = values.preview ? undefined : earlyInput(workspace)
+  async function loadRenderer() {
+    // Give already queued terminal input a turn before loading native modules.
+    if (editor) await Bun.sleep(1)
+    const modules = await Promise.all([
+      import("@opentui/core"), import("@opentui/react"), import("./bootstrap"),
+    ])
+    if (editor) {
+      await Bun.sleep(1)
+      // Never let the tail of a bracketed paste become commands in the TUI.
+      await editor.finishPaste()
+    }
+    return modules
+  }
+  let cancelled = false
+  const [{ createCliRenderer }, { createRoot }, { Bootstrap }] =
+    await loadRenderer().finally(() => { cancelled = editor?.stop() ?? false })
+  if (cancelled) { startup?.controller.abort(); return }
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
-  const history = (folder: string) => savedChats(projectRoot, folder)
   renderer.once("destroy", () => root.unmount())
-  root.render(values.preview ? <Preview onExit={() => renderer.destroy()} /> :
+  if (values.preview) {
+    const { Preview } = await import("./preview")
+    root.render(<Preview onExit={() => renderer.destroy()} />)
+  } else root.render(
     <Bootstrap
-      requestFor={folder => setupRequest(projectRoot, folder)}
+      requestFor={requestFor}
+      startup={startup}
+      earlyDraft={editor?.draft}
       execution={values.execution}
       workspace={workspace}
       history={history}

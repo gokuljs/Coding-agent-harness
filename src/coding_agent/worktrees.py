@@ -8,11 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-Identity = tuple[int, int]
-
-
-class SessionError(ValueError):
-    """A session or its workspace cannot be opened safely."""
+from .workspace_identity import Identity, SessionError, identity
 
 
 class Workspace(BaseModel):
@@ -33,11 +29,6 @@ class Workspace(BaseModel):
     tested_commit: str | None = None
     integrated_commit: str | None = None
     integration: str = "primary"
-
-
-def identity(path: Path) -> Identity:
-    info = path.stat()
-    return info.st_dev, info.st_ino
 
 
 def git(root, *args, stdin=None, check=True, env=None):
@@ -172,8 +163,10 @@ def _describe(data):
 
 
 @contextmanager
-def reserve(data, path, *, parallel=False):
+def reserve(data, session_id, *, parallel=False):
     """Use a linked tree only for a new chat contending for a live checkout."""
+    from . import session_store as store
+
     if data.checkout is None:
         _describe(data)
     parent = data.checkout
@@ -186,10 +179,10 @@ def reserve(data, path, *, parallel=False):
             if not data.parent_branch or not data.base_commit:
                 raise SessionError("Parallel sessions need a Git branch with a commit. Finish the other session first.")
             check_drivers(parent)
-            child = path.parent.resolve() / f"worktree-{path.stem}"
+            child = store.directory().resolve() / f"worktree-{session_id}"
             if child.is_relative_to(parent) or child.exists() or child.is_symlink():
                 raise SessionError("Choose session storage outside the original checkout.")
-            name = f"cipher/{path.stem}"
+            name = f"cipher/{session_id}"
             selected = child / data.workspace.relative_to(parent)
             created = True
         try:
@@ -211,6 +204,6 @@ def reserve(data, path, *, parallel=False):
         finally:
             # Opening and abandoning a chat must not leak an unused branch.
             # Retain any changes, even when the first snapshot failed.
-            if created and not path.exists():
+            if created and not store.exists(session_id):
                 with suppress(OSError, SessionError):
                     _remove_unused(parent, child, name, data.base_commit)

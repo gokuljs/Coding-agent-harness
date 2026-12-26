@@ -13,12 +13,12 @@ const example: ChangedFile = {
     "@@ -1,3 +1,3 @@\n-before\n+after\n same\n line\n@@ -40 +40 @@\n-old\n+new\n",
 }
 
-async function render(files: ChangedFile[], focused = false, width = 78, height = 38) {
+async function render(files: ChangedFile[], focused = false, width = 78, height = 38, pending = false) {
   const sent: WorkerRequest[] = []
   let clicks = 0
   const chat: Chat = {
     key: 1, label: "Work", project: "/workspace", folder: "/workspace", status: "idle",
-    changes: { type: "changes", branch: "feature/changes", files, truncated: false },
+    changes: { type: "changes", ...(pending ? { pending } : { branch: "feature/changes" }), files, truncated: false },
     start: () => { throw new Error("unexpected start") },
     worker: { async close() {}, async send(request) { sent.push(request) } },
   }
@@ -40,6 +40,23 @@ test("Git metadata is validated independently of diff text", () => {
   for (const invalid of [{ additions: -1 }, { deletions: "oops" }, { status: "D\n" }]) {
     expect(() => parseWorkerEvent(JSON.stringify({ ...data, files: [{ ...example, ...invalid }] }))).toThrow()
   }
+})
+
+test("saved proposals are visibly distinct from checkout changes at both sizes", async () => {
+  const data = { type: "changes", pending: true, files: [example], truncated: false }
+  expect(parseWorkerEvent(JSON.stringify(data))).toMatchObject(data)
+  expect(() => parseWorkerEvent(JSON.stringify({ ...data, pending: "true" }))).toThrow()
+  const panel = await render(data.files, true, 72, 24, true)
+  try {
+    const frame = panel.captureCharFrame()
+    expect(frame).toContain("saved for review")
+    expect(frame).not.toContain("last commit")
+    expect(frame).not.toContain("Checkout")
+    act(() => panel.resize(36, 14))
+    const small = await panel.waitForFrame(f => f.includes("Not applied"))
+    expect(small).toContain("▸ pending changes")
+    expect(small).toContain("1 + after")
+  } finally { await panel.close() }
 })
 
 test("real unified diff headers become numbered, full-width highlighted rows", async () => {

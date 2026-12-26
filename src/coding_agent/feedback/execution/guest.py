@@ -40,6 +40,9 @@ class GuestSession:
             try:
                 self.server = self.run(self._isolate(registries or {}))
             except (OSError, subprocess.SubprocessError):
+                # Only expose a fixed stage, never subprocess output or private paths.
+                if self.guard.ready:
+                    self.guard.failure_stage = "workspace"
                 self.guard.ready = False
             else:
                 # Serve the guest-only socket from the runner's original network.

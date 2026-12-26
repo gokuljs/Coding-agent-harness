@@ -16,9 +16,20 @@ The header shows **Approve all active** after the worker confirms the grant. Ent
 
 For example, approve the creation of `auth.py` with **Approve all**. Cipher can add tests, run them, repair a failure and verify again. If a formatter would change lines you edited, you get a separate diff to review. Denying the final diff leaves the checkout unchanged.
 
-### What reaches the checkout
+### What reaches your folder
 
-Cipher stages edits and shell commands on a private working copy. Solo work and combined specialist changes go through final verification before publication. If verification is blocked or fails, the checkout stays unchanged. Use `/apply` to inspect and explicitly accept the latest unverified patch before exiting. A newer unverified patch replaces the previous one. It asks about deletions, overlapping edits and changes it cannot classify safely. If a file changes during review, Cipher rejects the stale change. Failed commands and cancelled actions do not publish their unfinished work.
+Each chat stages work privately. At the end of a task Cipher checks the combined edits, compares the affected paths with their starting versions and serializes writes to the selected folder. Tool permissions and sandbox checks still apply.
+
+| Result | Interactive chat | Unattended `cipher run` |
+| --- | --- | --- |
+| Checks pass | Apply eligible changes | Apply eligible changes |
+| No check applies | Apply safe new files with a warning. Hold a patch that edits existing files for review. | Apply safe new and existing files with a warning. Return exit code 0 and `verification=unverified`. |
+| A required check fails or cannot run | Hold changes for review | Report failure and retain recoverable changes |
+| Deletion, link change or conflict | Require review. Reject a stale file even after approval. | Leave the edit pending and exit unsuccessfully |
+
+Inspect pending files with **Ctrl+G**. Use `/apply` to review the exact proposal. A declined proposal stays with its chat, including after exit. Resolve it before continuing or use **Ctrl+N** for another task. If a file changed in the meantime, start a fresh chat against its current contents. Reset discards pending edits across projects.
+
+For automation, use `cipher run "your task" --output json`. Inspect `applied_files`, `files_modified`, `pending_changes` and `verification`. Scripts that require a passing check must inspect that field even on exit code 0. Reopen a pending result with `cipher --resume <session_id>`.
 
 Checks, servers and interactive terminals use disposable copies. They do not publish changes. Use the edit tools or a sandboxed shell command for a fix you want to keep. Installed `node_modules` and `.venv` packages can carry over within a task. Generated directories and package installs stay outside the checkout. Source copies have a 48 MiB limit and a 50,000 entry limit.
 
@@ -28,7 +39,7 @@ Checks, servers and interactive terminals use disposable copies. They do not pub
 - An outside file requires a separate request for one absolute path. Its parent must exist. Hidden components, hard links, symlinks and parent traversal are refused. A shell command never gets a general outside mount.
 - Cipher asks about recognizable destructive Git commands. The original `.git` directory stays outside the copy, so commands that need its history or index can fail even after approval.
 - Known credential paths, private keys, Cipher settings and managed memory are excluded. Keep secrets out of ordinary source files too. Path filters cannot recognize every embedded secret.
-- Project memory and applying guest changes keep their own reviews. Interactive terminal actions, browser access and external HTTP requests have separate controls.
+- Project memory, guest uploads, interactive terminal actions, browser access and external HTTP requests have separate controls.
 
 When reviewing verification, press **t** or click **Trust command** to open a separate confirmation. This saves trust for the command across tasks. Use `/trust` to inspect saved commands and `/trust revoke <id>` to remove one. Saved trust cannot override isolation or a required Git review. **Approve all** never saves trust.
 
@@ -44,7 +55,7 @@ The macOS launcher is deprecated. Linux requires permission to create isolated n
 
 ## MicroVM
 
-On a trusted image that passes the guest isolation checks, routine commands and verification run automatically from the first request. Local grants have no effect in the guest. Use `/apply` to review the diff before changing your checkout.
+On a trusted image that passes the guest isolation checks, routine commands and verification run automatically from the first request. Local grants have no effect in the guest. The same rules above govern edits from a guest. Automatic writes require the guest files to match the snapshot observed during verification. An unisolated guest cannot publish a saved proposal through `/apply`.
 
 The guest mirror automatically serves package reads from npm, PyPI, crates.io and the public Go module proxy. Personal registry additions belong in `~/.config/cipher/registries.toml` outside the project. Guest scripts have no general internet connection. Use a separately reviewed `verify_http` request for another destination and the reviewed `delete` tool to remove a file or empty directory.
 

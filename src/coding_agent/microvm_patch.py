@@ -137,7 +137,8 @@ class WorkspacePatch:
                     if read_entry(parent, name) != change.before:
                         raise PatchConflict(f"Local path {change.path!r} changed after the sandbox started.")
                     permissions = _permissions(parent, name, change.before)
-                    _replace(parent, name, change.after, _result_permissions(change, permissions), owner)
+                    _replace(parent, name, change.after, _result_permissions(change, permissions), owner,
+                             create=change.before is None)
                     applied.append((change, permissions))
             for change in self._changes:
                 _check_symlink(root, change)
@@ -229,7 +230,8 @@ def _result_permissions(change: _Change, old_mode: int | None) -> int | None:
     return permissions
 
 
-def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None, owner: tuple[int, int] | None) -> None:
+def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None, owner: tuple[int, int] | None,
+             *, create=False) -> None:
     if entry is None:
         os.unlink(name, dir_fd=parent)
         return
@@ -247,7 +249,12 @@ def _replace(parent: int, name: str, entry: FileEntry | None, mode: int | None, 
                 if owner:
                     os.fchown(stream.fileno(), *owner)
                 os.fchmod(stream.fileno(), entry.mode if mode is None else mode)
-        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+        if create:
+            # A new destination may have appeared since the baseline check.
+            os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+            os.unlink(temporary, dir_fd=parent)
+        else:
+            os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
     except BaseException:
         try:
             os.unlink(temporary, dir_fd=parent)
@@ -267,7 +274,7 @@ def _rollback(
                 if read_entry(parent, name) != change.after:
                     incomplete = True
                     continue
-                _replace(parent, name, change.before, mode, owner)
+                _replace(parent, name, change.before, mode, owner, create=change.after is None)
         except (OSError, WorkspaceError):
             incomplete = True
     for parts in reversed(created):

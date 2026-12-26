@@ -18,9 +18,10 @@ const setup: SetupState = {
   credentials: [], logfireAvailable: false, catalogs: {},
 }
 
-test("the opening diff leaves the parent free and two real workers show only their own Git changes", async () => {
+test.each([".", "exp"])("live chats in %s share on-disk changes and keep pending proposals private", async subdir => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "cipher-parallel-")))
-  const folder = join(home, "project")
+  const repo = join(home, "project")
+  const folder = join(repo, subdir)
   const env = {
     PATH: process.env.PATH, UV_PROJECT_ENVIRONMENT: process.env.UV_PROJECT_ENVIRONMENT,
     HOME: home, XDG_STATE_HOME: join(home, "state"), XDG_CONFIG_HOME: join(home, "config"),
@@ -45,23 +46,51 @@ test("the opening diff leaves the parent free and two real workers show only the
         return Reflect.apply(target, context, args)
       },
     })
-    mkdirSync(folder)
+    mkdirSync(folder, { recursive: true })
     const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com",
-      "-c", "core.hooksPath=/dev/null", ...args], { cwd: folder, env, stdio: "pipe" })
+      "-c", "core.hooksPath=/dev/null", ...args], { cwd: repo, env, stdio: "pipe" })
     git("init", "-q", "-b", "main")
-    writeFileSync(join(folder, "sample.txt"), "original\n")
+    writeFileSync(join(repo, "sample.txt"), "original\n")
     git("add", "sample.txt")
     git("commit", "-qm", "Add initial text")
-    writeFileSync(join(folder, "sample.txt"), "parent edit\n")
+    // exp/ is entirely untracked, with unrelated edits outside the selected folder.
+    writeFileSync(join(repo, "sample.txt"), "outside edit\n")
+    writeFileSync(join(folder, "sample.txt"), "local edit\n")
+    const gitState = () => ({
+      worktrees: git("worktree", "list", "--porcelain"),
+      branches: git("for-each-ref", "refs/heads"),
+      index: readFileSync(join(repo, ".git", "index")),
+    })
+    const initial = gitState()
 
-    // A pre-title snapshot must be named on startup without reserving its checkout.
+    // Only the SQLite chat should appear, even with a valid old snapshot in the same project.
     const savedDir = join(env.XDG_STATE_HOME, "cipher", "sessions")
     mkdirSync(savedDir, { recursive: true, mode: 0o700 })
     const { dev, ino } = statSync(folder)
     writeFileSync(join(savedDir, "225a7f74".repeat(4) + ".json"), JSON.stringify({
       workspace: folder, identity: [dev, ino], execution: "local", model: setup.model, provider: setup.provider,
-      messages: [{ kind: "request", parts: [{ part_kind: "user-prompt", content: "Explain this codebase" }] }],
+      title: "Legacy chat",
+      messages: [{ kind: "request", parts: [{ part_kind: "user-prompt", content: "Legacy chat" }] }],
     }), { mode: 0o600 })
+    const python = resolve(project, env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
+    execFileSync(python, ["-I", "-c", `
+import sys
+from pathlib import Path
+from coding_agent.microvm_patch import build_patch
+from coding_agent.microvm_workspace import FileEntry
+from coding_agent.recovery import remember
+from coding_agent.session_store import save
+from coding_agent.workspace_identity import identity
+
+folder, model, provider = sys.argv[1:]
+save("da572106" * 4, {
+    "workspace": folder, "identity": identity(Path(folder)), "execution": "local",
+    "model": model, "provider": provider, "title": "Explain this codebase",
+    "messages": [{"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Explain this codebase"}]}],
+})
+proposal = build_patch([], [FileEntry("file", 0o644, b"saved proposal").wire("proposal.txt")])
+remember("da572106" * 4, Path(folder), proposal, "Review", guest_root=Path(folder).stat())
+`, folder, setup.model, setup.provider], { cwd: project, env })
 
     const workerFor: WorkerFactory = (workspace, id, mode, eager) => (receive, disconnect) => {
       const launch = workerLauncher(project, workspace, undefined, mode, id)
@@ -101,43 +130,62 @@ test("the opening diff leaves the parent free and two real workers show only the
       } while (Date.now() < until)
       throw new Error("Expected " + text + " in session " + sessions + "\n" + captureCharFrame())
     }
-    const welcome = await wait("+ parent edit", 0)
-    expect(welcome).toContain("■ conversations")
-    expect(welcome).toContain("■ changes")
-    expect(welcome).toContain("main · 1 file")
+    const welcome = await wait("Message Cipher", 0)
+    expect(welcome).not.toMatch(/conversations|local edit/)
+    expect(requests).toEqual([])
+    act(() => mockInput.pressKey("\x07"))
+    const preview = await wait("+ local edit", 0)
+    expect(preview).toContain("▸ changes")
+    expect(preview).toContain("main · 1 file")
+    expect(preview).not.toContain("outside edit")
+    act(() => mockInput.pressKey("\x02"))
     const history = await wait("Explain this codebase", 0)
-    expect(history).not.toContain("225a7f74")
-    expect(history).toContain("■ Message Cipher")
+    expect(history).not.toMatch(/Legacy chat|225a7f74|da572106/)
+    expect(history).toContain("▸ conversations")
+    expect(history).not.toContain("local edit")
 
     act(() => mockInput.pressKey("\x0e"))
-    await wait("+ parent edit", 1)
+    act(() => mockInput.pressKey("\x07"))
+    await wait("+ local edit", 1)
     expect(opened[0].workspace).toBe(folder)
     expect(opened[0].model).toBe(setup.model)
 
     act(() => mockInput.pressKey("\x0e"))
-    const clean = await wait("No local changes", 2)
-    expect(clean).not.toContain("parent edit")
-    const child = opened[1]
-    expect(child.id).not.toBe(opened[0].id)
-    expect(child.original_workspace).toBe(folder)
-    expect(child.workspace).toBe(join(env.XDG_STATE_HOME, "cipher", "sessions", "worktree-" + child.id))
-    expect(readFileSync(join(child.workspace, "sample.txt"), "utf8")).toBe("original\n")
-    writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
     act(() => mockInput.pressKey("\x07"))
-    const updated = await wait("+ child edit", 2)
-    expect(updated.split("\n")[5]).toContain("▏ New chat")
-    expect(updated.split("\n").map(line => line.slice(0, 32)).join("\n")).not.toContain(child.id.slice(0, 8))
-    expect(updated).not.toContain("parent edit")
+    const second = await wait("+ local edit", 2)
+    expect(second).not.toMatch(/outside edit|saved proposal/)
+    expect(opened[1].id).not.toBe(opened[0].id)
+    expect(opened[1].workspace).toBe(folder)
+    expect(gitState()).toEqual(initial)
+    writeFileSync(join(folder, "sample.txt"), "later edit\n")
+    act(() => mockInput.pressKey("r"))
+    const updated = await wait("+ later edit", 2)
+    expect(updated).not.toContain("local edit")
 
     act(() => mockInput.pressKey("\x02"))
+    const sessions = await wait("▸ conversations", 2)
+    expect(sessions.split("\n")[5]).toContain("▏ New chat")
+    expect(sessions.split("\n").map(line => line.slice(0, 25)).join("\n")).not.toContain(opened[1].id.slice(0, 8))
     act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressEnter())
-    const back = await wait("+ parent edit", 2)
-    expect(back.split("\n")[8]).toContain("▏ New chat")
-    expect(back).toContain("Explain this codebase")
-    expect(back).not.toContain("child edit")
-    expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")
+    act(() => mockInput.pressKey("\x07"))
+    const back = await wait("+ later edit", 2)
+    expect(back).not.toMatch(/outside edit|saved proposal/)
+    act(() => mockInput.pressKey("\x02"))
+    const restored = await wait("Explain this codebase", 2)
+    expect(restored.split("\n")[6]).toContain("▏ New chat")
+    act(() => mockInput.pressKey("END"))
+    act(() => mockInput.pressEnter())
+    await wait("Saved changes await review", 3)
+    act(() => mockInput.pressKey("\x07"))
+    const pending = await wait("+ saved proposal", 3)
+    expect(pending).toContain("▸ pending changes")
+    expect(pending).not.toMatch(/later edit|outside edit/)
+    expect(opened[2].id).toBe("da572106".repeat(4))
+    expect(opened[2].workspace).toBe(folder)
+    expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("later edit\n")
+    expect(gitState()).toEqual(initial)
     expect(requests.every(type => type === "changes")).toBe(true)
     expect(failures).toEqual([])
   } finally {

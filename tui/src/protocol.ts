@@ -1,3 +1,5 @@
+export const HISTORY_PAGE = 64
+
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
@@ -8,7 +10,7 @@ export type WorkerRequest =
   | { type: "changes" }
   | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }
-  | { type: "prompt"; text: string }
+  | { type: "prompt"; text: string; request_id?: string; workspace_identity?: [string, string] }
   | { type: "steer"; text: string; task_id?: string }
   | { type: "cancel_prompt" }
   | { type: "approval"; approval_id: string; approved: boolean; all?: true; trust?: true; cancelled?: boolean }
@@ -112,8 +114,9 @@ export type ChangedFile = {
 }
 
 export type WorkerEvent =
+  | { type: "recent_messages"; messages: { role: "user" | "assistant"; text: string }[] }
   | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
-  | { type: "changes"; branch?: string; files: ChangedFile[]; truncated: boolean; error?: boolean }
+  | { type: "changes"; branch?: string; pending?: boolean; files: ChangedFile[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
   | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string; title?: string }
   | Agent
@@ -132,6 +135,8 @@ export type WorkerEvent =
   | StageStarted
   | StageFinished
   | { type: "queued"; kind: "prompt" | "steer"; count: number; text: string }
+  | { type: "prompt_accepted"; request_id: string }
+  | { type: "prompt_rejected"; request_id: string; message: string }
   | { type: "steering_applied"; text: string }
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
   | Approval
@@ -193,8 +198,10 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     }
     case "changes":
       if (!Array.isArray(data.files) || data.files.length > 100 || typeof data.truncated !== "boolean") break
+      if (data.pending !== undefined && typeof data.pending !== "boolean") break
       return {
         type: data.type, truncated: data.truncated, error: data.error === true,
+        ...(data.pending !== undefined && { pending: data.pending }),
         ...(data.branch !== undefined && { branch: string("branch") }),
         files: data.files.map((file): ChangedFile => {
           if (!file || typeof file.path !== "string" || typeof file.text !== "string" || typeof file.owned !== "boolean")
@@ -302,6 +309,13 @@ export function parseWorkerEvent(line: string): WorkerEvent {
         return { type: data.type, stage_id: string("stage_id"), duration_ms: data.duration_ms, outcome: data.outcome }
       }
       break
+    case "prompt_accepted":
+    case "prompt_rejected": {
+      const request_id = string("request_id")
+      if (!/^[0-9a-f]{32}$/.test(request_id)) break
+      return data.type === "prompt_accepted" ? { type: data.type, request_id }
+        : { type: data.type, request_id, message: string("message") }
+    }
     case "queued":
       if ((data.kind === "prompt" || data.kind === "steer") && typeof data.count === "number" &&
         Number.isSafeInteger(data.count) && data.count > 0) {

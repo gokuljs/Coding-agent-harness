@@ -116,7 +116,7 @@ class LinuxGuestTests(unittest.TestCase):
         account = pwd.struct_passwd((*user[:5], str(home), user.pw_shell))
         self.outside = top / "private"
         self.outside.write_text("unchanged")
-        self.outside.chmod(0o644)
+        self.outside.chmod(0o666)
         self.runner = Runner(top / "project", account)
         self.enterContext(_upstream(_packages()))
         source = {"path": "package.json", "kind": "file", "mode": 0o644, "data": "e30="}
@@ -148,6 +148,8 @@ class LinuxGuestTests(unittest.TestCase):
 set -eu
 sh -c 'echo private-test > result'
 if cat "{self.outside}" || rm package.json; then exit 1; fi
+if python3 -c 'import os; os.truncate("{self.outside}", 0)'; then exit 1; fi
+if python3 -c 'import os; os.open("{self.outside}", os.O_RDONLY | os.O_TRUNC)'; then exit 1; fi
 python3 -c 'import socket; assert socket.socket().connect_ex(("127.0.0.1", {runner_socket.getsockname()[1]}))'
 """)
         self.assertEqual(self.outside.read_text(), "unchanged")

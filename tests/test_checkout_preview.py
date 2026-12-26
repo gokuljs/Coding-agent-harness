@@ -1,3 +1,4 @@
+from coding_agent import session_store
 from coding_agent.checkout_preview import preview
 from tests.test_session_worktrees import Repository, git
 
@@ -15,7 +16,8 @@ class CheckoutPreview(Repository):
             self.assertFalse(event["files"][0]["owned"])
             self.assertEqual(git(self.parent, "status", "--porcelain"), before)
             self.assertEqual(git(self.parent, "worktree", "list"), worktrees)
-            self.assertFalse(owner.path.exists())
+            with self.assertRaises(FileNotFoundError):
+                session_store.read(owner.id)
 
     def test_unavailable_workspace_is_distinct_from_a_clean_checkout(self):
         self.assertEqual(preview(self.parent)["files"], [])

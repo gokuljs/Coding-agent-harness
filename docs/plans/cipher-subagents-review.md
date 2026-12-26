@@ -76,7 +76,7 @@ Check [scheduler behavior](../../tests/test_scheduler.py) and [supervisor integr
 
 Take a baseline before mutation. A previously failing check can qualify only when its remaining errors match the baseline, including occurrence counts, and every affected file is untouched. Report those findings. New or unmatched failures block automatic application. Uncovered source files require review. Plain documentation files can pass the normal patch and review checks without a language-specific test.
 
-A problem has up to three repair attempts or the lower project setting. Agents share reservations for the same problem. Rechecking, handing off work and retrying a temporary request do not grant extra repairs. The supervisor checks the combined revision even when the specialists already checked their own work. An unverified Local patch stays private until the user explicitly accepts it. A newer unverified patch replaces it. Closing Cipher discards it.
+A problem has up to three repair attempts or the lower project setting. Agents share reservations for the same problem. Rechecking, handing off work and retrying a temporary request do not grant extra repairs. The supervisor checks the combined revision even when the specialists already checked their own work. The [publication rules](../../APPROVALS.md#what-reaches-your-folder) distinguish missing checks from failures. Pending proposals stay with the conversation after it closes.
 
 Check [baseline handling](../../tests/test_combined_evidence.py), [repair limits](../../tests/test_repair_limits.py), and the combined regression and handoff cases in [the supervisor tests](../../tests/test_supervisor.py).
 

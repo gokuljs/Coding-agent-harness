@@ -175,7 +175,7 @@ test("reset defaults to cancel, preserves drafts and requires plain y after revi
     app.open(1)
     await app.wait("■ Message Cipher")
     await app.submit("/reset")
-    const wide = await app.wait("Reset Cipher settings?")
+    const wide = await app.wait("Reset Cipher across all projects?")
     expect(wide).toContain("credentials")
     expect(wide).toContain("saved chats")
     expect(wide).toContain(".env")
@@ -205,11 +205,11 @@ test("reset defaults to cancel, preserves drafts and requires plain y after revi
     act(() => app.keys.pressKey("y"))
     expect(resets).toBe(1)
     expect(app.workers.flatMap(worker => worker.sent)).toEqual([])
-    expect(app.actions).toEqual([])
+    expect(app.actions.map(a => a.action)).toEqual(["reset_preview", "reset_preview", "reset_preview"])
   } finally { await app.close() }
 })
 
-test("reset checks every worker before review and again on confirmation", async () => {
+test("reset warns about unfinished work across chats and still allows confirmation", async () => {
   let resets = 0
   const app = await render(100, 24, () => { resets++ })
   try {
@@ -218,23 +218,17 @@ test("reset checks every worker before review and again on confirmation", async 
     app.open(1)
     await app.wait("■ Message Cipher")
     act(() => first.emit({ type: "status", phase: "tool" }))
-    await app.submit("/reset")
-    await app.wait("Finish or cancel")
-    act(() => first.emit({ type: "status", phase: "idle" }))
     act(() => first.emit({ type: "memory_pending", count: 1 }))
-    await app.submit("/reset")
-    await app.wait("/memory")
-    act(() => first.emit({ type: "memory_pending", count: 0 }))
     act(() => first.emit({ type: "publication", turn: 1, state: "review", verified: false, files: 1 }))
     await app.submit("/reset")
-    await app.wait("Review pending patches")
-    act(() => first.emit({ type: "publication", turn: 1, state: "applied", verified: true, files: 1 }))
-    await app.submit("/reset")
-    await app.wait("Reset Cipher settings?")
+    const warning = await app.wait("y reset")
+    expect(warning).toContain("running tasks")
+    expect(warning).toContain("memory suggestions")
+    expect(warning).toContain("unapplied patches")
     act(() => first.emit({ type: "approval_required", name: "upload_project", details: "Upload?", approval_id: "a" }))
     await app.wait("pending approvals")
     act(() => app.keys.pressKey("y"))
-    expect(resets).toBe(0)
+    expect(resets).toBe(1)
     expect(app.workers.flatMap(worker => worker.sent)).toEqual([])
   } finally { await app.close() }
 })

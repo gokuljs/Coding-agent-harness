@@ -1,10 +1,11 @@
 import { testRender } from "@opentui/react/test-utils"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
+import { landingFrame, sunset } from "./sunset"
 import type { WorkerEvent, WorkerRequest } from "./protocol"
 import type { SetupState } from "./setup"
 
@@ -34,7 +35,8 @@ test("tall terminals align panel headings and leave full model names beside shor
   const app = await launch("/work/worktree-" + id)
   try {
     act(() => {
-      app.resize(156, 46)
+      app.resize(170, 46)
+      app.mockInput.pressKey("\x07")
       app.emit({ type: "changes", branch: "cipher/" + id, truncated: false, files: [] })
       app.emit({ type: "context", model: "test-model", used: 3456, input_limit: 24000,
         capacity: 32000, reserved: 8000, estimated: false, breakdown: {} })
@@ -42,11 +44,12 @@ test("tall terminals align panel headings and leave full model names beside shor
     })
     const frame = await app.waitForFrame(f => f.includes("Check the project"))
     const lines = frame.split("\n")
-    expect(lines[1]).toMatch(/■ conversations.*worktree-a3b7a3b7 +test-model.*■ changes.*cipher\/a3b7a3b7 · 0 files/)
-    expect(lines[2]).toMatch(/Sandbox pending.*Context .*3,456/)
-    expect(lines[4].slice(28, 108).trim()).toBe("")
-    expect(lines[5].indexOf("You")).toBe(30)
-    expect(lines[6].indexOf("Check the project")).toBe(30)
+    expect(lines[1]).toMatch(/worktree-a3b7a3b7 +test-model.*▸ changes.*cipher\/a3b7a3b7a3b7.* · 0 files/)
+    expect(lines[1]).toContain("Sandbox pending")
+    expect(lines[2]).toMatch(/Ready.*Context .*3,456/)
+    expect(lines[4].slice(0, 105).trim()).toBe("")
+    expect(lines[5].indexOf("You")).toBe(2)
+    expect(lines[6].indexOf("Check the project")).toBe(2)
     expect(frame).not.toContain("0 active")
     act(() => app.emit({ type: "sandbox_status", status: "blocked" }))
     const blocked = await app.waitForFrame(f => f.includes("Commands blocked"))
@@ -60,38 +63,44 @@ test("the conversation gets more space than the diff and stays put as files chan
   try {
     act(() => {
       app.resize(156, 46)
+      app.mockInput.pressKey("\x07")
       app.emit({ type: "changes", branch: "main", truncated: false, files: [] })
       app.emit({ type: "message", role: "user", text: "Check the changes" })
     })
     const empty = await app.waitForFrame(f => f.includes("No local changes"))
-    const heading = (frame: string) => frame.split("\n").find(row => row.includes("■ changes"))!
-    // 28 columns for conversations, 80 for chat and 48 for the diff.
-    expect(heading(empty).indexOf("■ changes")).toBe(110)
+    const heading = (frame: string) => frame.split("\n").find(row => row.includes("▸ changes"))!
+    // 97 columns for chat and 59 for the diff, including its two-column inset.
+    expect(heading(empty).indexOf("▸ changes")).toBe(99)
     act(() => app.emit({ type: "changes", branch: "main", truncated: false,
       files: [{ path: "src/app.tsx", status: "M", text: "-before\n+after", owned: true }] }))
     const patch = await app.waitForFrame(f => f.includes("+ after"))
-    expect(heading(patch).indexOf("■ changes")).toBe(110)
+    expect(heading(patch).indexOf("▸ changes")).toBe(99)
     expect(patch).toContain("Verified session edit")
   } finally { await app.close() }
 })
 
-test("the first prompt shares the screen with live panels and yields to a transcript", async () => {
+test("the first prompt starts full width, shows panel shortcuts and yields to a transcript", async () => {
   const app = await launch("/work/cipher")
   try {
     const frame = await app.waitForFrame(f => f.includes("■ Message Cipher"))
-    expect(frame).toContain("■ conversations")
-    expect(frame).toContain("+ new conversation")
-    expect(frame).toContain("■ changes")
+    expect(frame).not.toContain("conversations")
+    expect(frame).not.toContain("+ new conversation")
+    expect(frame).not.toMatch(/[■▸] changes/)
+    expect(frame).toContain("Ctrl+B chats")
+    expect(frame).toContain("Ctrl+G changes")
     expect(frame).toContain("openai · test-model")
     expect(frame).toContain("/work/cipher")
     expect(frame).toContain("test-model")
     expect(frame).toContain("Ctrl+N new")
-    expect(frame).toContain("┏━━━━╸  ━━┳━━")
-    expect(frame).not.toContain("▀")
-    const row = frame.split("\n").findIndex(s => s.includes("┗━━━━╸"))
-    expect(row).toBeGreaterThan(15)
-    const cursor = app.captureSpans().lines[row].spans.find(s => s.text.trim() === "━━")
-    expect(cursor?.fg.toInts()).toEqual([132, 225, 206, 255])
+    expect(frame).not.toMatch(/[▀▄]/)
+    expect(frame).not.toContain(" CIPHER ")
+    const lines = app.captureSpans().lines
+    const title = lines.filter(line => line.spans.some(span =>
+      span.text.includes("█") && span.fg.toInts().join() === "255,242,214,255"))
+    expect(title).toHaveLength(7)
+    expect(title[0].spans.filter(span => span.text.includes("█")).map(span => span.text.length))
+      .toEqual([8, 8, 10, 4, 4, 12, 10])
+    expect(title[1].spans.some(span => span.fg.toInts().join() === "247,90,31,255")).toBe(true)
     act(() => {
       app.emit({ type: "warning", message: "Context limit unknown. Use /compact." })
       app.resize(80, 24)
@@ -109,11 +118,183 @@ test("the first prompt shares the screen with live panels and yields to a transc
   } finally { await app.close() }
 })
 
+test("Activity follows the first message and leaves the sunset full width after clearing", async () => {
+  const app = await launch("/work/cipher")
+  try {
+    const start = await app.waitForFrame(f => f.includes("■ Message Cipher"))
+    expect(start).not.toContain("ACTIVITY")
+    act(() => app.emit({ type: "message", role: "user", text: "Check this" }))
+    const active = await app.waitForFrame(f => f.includes("Check this"))
+    expect(active).toContain("ACTIVITY")
+    act(() => app.mockInput.pressKey("\x14"))
+    await app.waitForFrame(f => !f.includes("ACTIVITY"))
+    act(() => app.emit({ type: "cleared" }))
+    const fresh = await app.waitForFrame(f => f.includes("Ctrl+N new"))
+    expect(fresh).not.toContain("ACTIVITY")
+    act(() => app.emit({ type: "message", role: "assistant", text: "Restored chat" }))
+    const restored = await app.waitForFrame(f => f.includes("Restored chat"))
+    expect(restored).toContain("ACTIVITY")
+  } finally { await app.close() }
+})
+
+test("a wide chat keeps usage and command lists out of the composer with or without Activity", async () => {
+  const app = await launch("/work/cipher")
+  const bottom = (view: string) => view.trimEnd().split("\n").slice(-5).map(line => line.trimEnd())
+  try {
+    act(() => {
+      app.resize(156, 46)
+      app.emit({ type: "execution_mode", mode: "microvm" })
+      app.emit({ type: "message", role: "user", text: "Check the workspace" })
+      app.emit({ type: "sandbox_activity", label: "Tool requested", text: "Turn 1 · bash · call_123\npwd" })
+      app.emit({ type: "usage", prompt_id: "p", tokens: 12858, model_cost: 0.06, infrastructure_cost: null,
+        elapsed_ms: 50000, models: [{ provider: "custom", model: "test", cost: 0.06, source: "estimate" }] })
+    })
+    const split = await app.waitForFrame(f => f.includes("ACTIVITY") && f.includes("Check the workspace"))
+    expect(split).toMatch(/Tokens +12,858/)
+    expect(split).toMatch(/Model cost +~\$0.06/)
+    expect(bottom(split).at(-1)?.split("│")[0].trim()).toBe("Enter send · Ctrl+O details · Ctrl+B chats")
+    act(() => app.mockInput.pressKey("\x14"))
+    const full = await app.waitForFrame(f => f.includes("Check the workspace") && !f.includes("ACTIVITY"))
+    expect(bottom(full).at(-1)?.trim()).toBe("Enter send · Ctrl+T Activity · Ctrl+O details")
+    for (const frame of [split, full]) {
+      const composer = bottom(frame).join("\n")
+      expect(composer).toContain("■ Message Cipher…")
+      expect(composer).not.toMatch(/tokens|usage|\$|@ files|\/ commands|\/apply|\/steer|Ctrl\+C|Ctrl\+G/i)
+    }
+    act(() => app.resize(40, 18))
+    const narrow = await app.waitForFrame(f => f.includes("Check the workspace") && !f.includes("Ctrl+O details"))
+    expect(bottom(narrow).at(-1)?.trim()).toBe("Enter send · Ctrl+T Activity")
+    act(() => app.emit({ type: "status", phase: "tool" }))
+    const running = await app.waitForFrame(f => f.includes("/cancel"))
+    expect(bottom(running).at(-1)?.trim()).toBe("Enter send · Ctrl+T Activity · /cancel")
+    expect(app.sent).toEqual([])
+  } finally { await app.close() }
+})
+
+test("sunset frames fill the grid without seams between rows", () => {
+  for (const [width, height] of [[170, 54], [156, 40], [121, 29], [80, 18], [40, 12], [33, 9]]) {
+    for (const chat of [1, 2, 3, 4]) {
+      for (let frame = 0; frame <= landingFrame; frame++) {
+        const art = sunset(width, height, chat, frame)!
+        expect(art.height).toBeLessThanOrEqual(height)
+        expect(art.width).toBeLessThanOrEqual(width)
+        const rows = art.content.chunks.map(chunk => chunk.text).join("").split("\n")
+        expect(rows).toHaveLength(art.height)
+        expect(rows.every(row => Bun.stringWidth(row) === width)).toBe(true)
+        expect(art.content.chunks.every(c => c.fg === c.bg)).toBe(true)
+      }
+    }
+  }
+})
+
+test("the compact logo keeps every stroke at its minimum width", () => {
+  const art = sunset(33, 12, 1, landingFrame)!
+  const rows = art.content.chunks.map(c => c.text).join("").split("\n")
+  expect(rows[5].trim()).toBe("████ ███ ████  █  █ ████ ████")
+  expect(sunset(32, 12, 1, landingFrame)).toBeUndefined()
+})
+
+test("the sunset pauses in the sidebar and releases its timer when the sky settles", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "0"
+  const start = spyOn(globalThis, "setInterval")
+  const stop = spyOn(globalThis, "clearInterval")
+  try {
+    const app = await launch("/work/cipher")
+    try {
+      await app.waitForFrame(f => f.includes("■ Message Cipher"))
+      const picture = () => app.captureSpans().lines.map(line => line.spans.map(span => [span.text, span.bg.toInts()]))
+      const first = picture()
+      const before = start.mock.calls.findIndex(([, delay]) => delay === 80)
+      expect(before).toBeGreaterThanOrEqual(0)
+      act(() => app.mockInput.pressKey("\x02"))
+      expect(stop).toHaveBeenCalledWith(start.mock.results[before].value)
+      act(() => app.mockInput.pressTab())
+      const resumed = start.mock.calls.findIndex(([, delay], i) => i > before && delay === 80)
+      expect(resumed).toBeGreaterThan(before)
+      const [advance] = start.mock.calls[resumed]
+      act(() => {
+        for (let i = 0; i < landingFrame; i++) advance()
+      })
+      expect(stop).toHaveBeenCalledWith(start.mock.results[resumed].value)
+      await app.renderOnce()
+      expect(picture()).not.toEqual(first)
+    } finally { await app.close() }
+  } finally {
+    start.mockRestore()
+    stop.mockRestore()
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
+  }
+})
+
+test("the valley varies between new chats and stays with the draft across focus changes", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "1"
+  const app = await launch("/work/cipher")
+  try {
+    act(() => app.resize(80, 24))
+    const picture = (frame: string) => frame.split("\n").slice(0, 18).map(row => row.slice(22)).join("\n")
+    const first = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
+    expect(first).toContain("█")
+    expect(app.captureSpans().lines.some(line => line.spans.some(span =>
+      span.text.includes("█") && span.fg.toInts()[0] === 255 && span.bg.toInts()[0] > 0))).toBe(true)
+    await app.mockInput.typeText("Keep this draft")
+    await app.waitForFrame(f => f.includes("■ Keep this draft"))
+    act(() => app.mockInput.pressKey("\x0e"))
+    const next = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
+    expect(next).toContain("█")
+    expect(next).not.toBe(first)
+    act(() => app.mockInput.pressKey("\x02"))
+    act(() => app.mockInput.pressKey("END"))
+    act(() => app.mockInput.pressEnter())
+    const restored = await app.waitForFrame(f => f.includes("■ Keep this draft"))
+    expect(picture(restored)).toBe(first)
+    expect(app.sent).toEqual([])
+  } finally {
+    await app.close()
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
+  }
+})
+
+test("all four sunsets use the top of tall panes and leave the input visible after a resize", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "1"
+  const app = await launch("/work/cipher")
+  try {
+    for (let chat = 1; chat <= 4; chat++) {
+      if (chat > 1) act(() => app.mockInput.pressKey("\x0e"))
+      for (const [width, height] of [[134, 60], [156, 46], [80, 24], [40, 18]]) {
+        act(() => app.resize(width, height))
+        await app.flush()
+        const rows = app.captureCharFrame().split("\n")
+        const first = rows.findIndex(line => line.includes("█"))
+        expect(first).toBe(0)
+        expect(rows.some(line => /[▀▄]/.test(line))).toBe(false)
+        expect(rows.at(height - 3)).toContain("■ Message Cipher")
+        expect(rows.at(height - 1)).toContain("new")
+        if (height >= 46) {
+          const bottom = rows.findLastIndex(line => line.includes("█"))
+          expect(bottom).toBeGreaterThan(height * 0.6)
+          expect(bottom).toBeLessThan(height - 6)
+        }
+      }
+    }
+  } finally {
+    await app.close()
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
+  }
+})
+
 test("narrow welcome keeps the folder name and the input in view", async () => {
   const app = await launch("/work/" + "長い名前".repeat(12) + "/cipher")
   try {
     act(() => app.resize(40, 18))
-    const frame = await app.waitForFrame(f => f.includes("C I P H E R"))
+    const frame = await app.waitForFrame(f => f.includes("■ Message Cipher"))
+    expect(frame).toContain("█")
+    expect(frame).not.toContain(" CIPHER ")
     expect(frame).toMatch(/openai · test-model +….*\/cipher/)
     expect(frame).toContain("■ Message Cipher")
     expect(frame).toContain("^N new")

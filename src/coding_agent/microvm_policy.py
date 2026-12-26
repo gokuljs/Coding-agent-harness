@@ -9,7 +9,7 @@ PROCESS_TOOLS = {"bash", "grep", "glob", "terminal", "service", "browser", "veri
 READ_TOOLS = {"read", "grep", "glob", "command_output"}
 ISOLATION_REQUIRED = (
     "MicroVM command isolation is unavailable. Rebuild the runner with enable_runner_namespaces "
-    "and verify that the guest supports Linux namespaces and Landlock ABI 3."
+    "and verify that the guest supports Linux namespaces and Landlock ABI 2 or newer."
 )
 
 

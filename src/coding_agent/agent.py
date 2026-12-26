@@ -50,7 +50,10 @@ from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
-from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
+from coding_agent.microvm import IsolationUnavailable
+from coding_agent.microvm_policy import ISOLATION_REQUIRED
+from coding_agent import recovery, session_store
+from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace, review_reason
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.spending import BudgetExceeded
 from coding_agent.supervisor import Supervisor
@@ -147,6 +150,7 @@ class TurnResult:
     message: str = ""
     verification: str = "not_required"
     files_modified: int = 0
+    applied_files: tuple[str, ...] = ()
 
 
 @dataclass
@@ -215,6 +219,9 @@ class AgentSession:
         self._review_patch = review_patch
         self._workspace: PromptWorkspace | None = None
         self._pending_patch: PendingPatch | None = None
+        self.saved_id: str | None = None
+        self.local_snapshot = None
+        self.proposal: recovery.Proposal | None = None
         self._specialist = False
         self._supervisor: Supervisor | None = None
         self._assignment = None
@@ -333,8 +340,11 @@ class AgentSession:
         if message.get("type") == "command":
             self._start_command(message.get("name"), message.get("argument", ""))
             return
-        waiting_prompt = self._command == "compact" and message.get("type") == "prompt"
-        if self._command and message.get("type") != "approval" and not waiting_prompt:
+        if message.get("type") == "prompt":
+            if error := self.queue_prompt(message):
+                self._error(error)
+            return
+        if self._command and message.get("type") != "approval":
             self._send({"type": "error", "message": "Finish the current command before sending a message."})
             return
         if message.get("type") == "steer" and "task_id" in message:
@@ -356,7 +366,7 @@ class AgentSession:
             self._accept_approval(message)
             return
         if kind == "apply_patch":
-            if self._review_patch is None and not self._pending_patch:
+            if self._review_patch is None and not (self._pending_patch or self.proposal):
                 self._error("There is no pending patch to review.")
             elif self._task is not None:
                 self._error("Wait for the current run to finish before reviewing a patch.")
@@ -364,7 +374,7 @@ class AgentSession:
                 self._reviewing_patch = True
                 self._task = asyncio.create_task(self._drain(review_patch=True))
             return
-        if kind not in ("prompt", "steer"):
+        if kind != "steer":
             self._error("Unknown input message.")
             return
 
@@ -373,29 +383,39 @@ class AgentSession:
             self._error("Enter a message before sending it.")
             return
 
-        if kind == "steer":
-            if self._reviewing_patch:
-                self._error("Approve or deny the patch review before steering.")
-                return
-            if self._task is None:
-                self._error("Steering requires an active run.")
-                return
-            if "task_id" in message:
-                key = message["task_id"]
-                if (not self._in_turn or not isinstance(key, str) or not self._supervisor
-                        or not self._supervisor.scheduler.steer(key, text)):
-                    self._error("Choose an active assignment from /agents.")
-                else:
-                    self._emit({"type": "steering_applied", "text": text})
-                return
-            self._steering.append(text)
-            self._emit(
-                {"type": "queued", "kind": "steer", "count": len(self._steering), "text": text}
-            )
-            if self._approval is not None and not self._approval[1].done():
-                self._approval[1].set_result("steered")
+        if self._reviewing_patch:
+            self._error("Approve or deny the patch review before steering.")
             return
+        if self._task is None:
+            self._error("Steering requires an active run.")
+            return
+        if "task_id" in message:
+            key = message["task_id"]
+            if (not self._in_turn or not isinstance(key, str) or not self._supervisor
+                    or not self._supervisor.scheduler.steer(key, text)):
+                self._error("Choose an active assignment from /agents.")
+            else:
+                self._emit({"type": "steering_applied", "text": text})
+            return
+        self._steering.append(text)
+        self._emit(
+            {"type": "queued", "kind": "steer", "count": len(self._steering), "text": text}
+        )
+        if self._approval is not None and not self._approval[1].done():
+            self._approval[1].set_result("steered")
 
+    def queue_prompt(self, message: dict[str, Any], claim: Callable[[str], bool] | None = None) -> str | None:
+        """Return a refusal or accept once, without yielding between claim and enqueue."""
+        if self._closed:
+            return "This session is closed."
+        if self._command and self._command != "compact":
+            return "Finish the current command before sending a message."
+        text = message.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return "Enter a message before sending it."
+        if claim and not claim(text):
+            return None
+        self._record("input", {"message": message})
         self._prompts.append(text)
         self._trace(lambda t: t.queue_prompt())
         if self._task is None:
@@ -404,6 +424,7 @@ class AgentSession:
             self._emit(
                 {"type": "queued", "kind": "prompt", "count": len(self._prompts), "text": text}
             )
+        return None
 
     def _start_command(self, name: object, argument: object) -> None:
         if name in ("feedback", "checks", "diagnostics") and self.feedback:
@@ -785,6 +806,43 @@ class AgentSession:
                 self._status("idle")
                 self._notify_if_idle()
 
+    def restore_proposal(self, session_id, *, before_proposal=None):
+        self.saved_id = session_id
+        self._before_proposal = before_proposal
+        self.proposal = recovery.load(session_id, self._tools.root)
+
+    def remember_patch(self, files, reason, *, local=None, blocked=False):
+        if self.saved_id:
+            if self._before_proposal:
+                self._before_proposal(self)
+                self._before_proposal = None
+            self.proposal = recovery.remember(self.saved_id, self._tools.root, files, reason,
+                                              guest_root=None if local else self._tools.root_identity,
+                                              local=local, blocked=blocked)
+
+    async def publish_patch(self, apply):
+        if not self.saved_id:
+            await apply()
+            return
+        revision = self._approval_revision
+        async with session_store.publication_lock(self._tools.root):
+            if self._closed or self._steering or revision != self._approval_revision:
+                raise ActionBlocked("Publication interrupted. Changes saved for review.")
+            if self._review_patch and getattr(self._tools, "vm_id", None):
+                self._require_unattended_guest()
+            recovery.mark_applying(self.saved_id)
+            await apply()
+            patch = self.proposal
+            self.result.applied_files = tuple(change.path for change in patch.files._changes)
+            if self.local_snapshot is not None:
+                self.local_snapshot.advance(self._tools.root, patch.files, patch.created, patch.removed)
+            self.forget_patch()
+
+    def forget_patch(self):
+        if self.proposal:
+            recovery.forget(self.saved_id)
+            self.proposal = None
+
     def _publication(self, state, changes=(), *, verified=False):
         if self.on_publication:
             self.on_publication(self._turn_id, state, changes, verified)
@@ -792,16 +850,34 @@ class AgentSession:
     async def _run_patch_review(self) -> None:
         self._status("tool")
         try:
-            patch = self._pending_patch if self._pending_patch else await self._review_patch()
+            patch = self.proposal or self._pending_patch or await self._review_patch()
             if patch is None:
                 self._publication("unchanged")
                 self._message("assistant", "There are no sandbox changes to apply.")
                 return
+            if self.saved_id and patch is not self.proposal and self._review_patch:
+                # Guest services can produce additional changes after a turn ends.
+                self.remember_patch(patch.patch, "Guest changes awaiting review.",
+                                    blocked=not self._tools.automatic_ready)
+                patch = self.proposal
             decision = await self._request_approval("apply_patch", patch.preview, tool_call_id=uuid4().hex)
             if decision != "approved":
                 self._publication("denied")
                 return
             self._status("tool")
+            if patch is self.proposal:
+                live = None
+                if self._review_patch and getattr(self._tools, "vm_id", None):
+                    live = await self._review_patch()
+                    self._require_unattended_guest()
+                    if not live or live.patch != patch.files:
+                        raise ValueError("The guest changed during review. Reopen this conversation.")
+                await self.publish_patch(patch.apply)
+                if live:
+                    self._tools.baseline = live.snapshot
+                self._publication("applied", patch.files._changes)
+                self._message("assistant", "Applied the reviewed patch. Verification remains incomplete.")
+                return
             await patch.apply()
             if self.on_publication:
                 if self._pending_patch:
@@ -839,7 +915,11 @@ class AgentSession:
         try:
             self._message("user", prompt)
             try:
-                outcome, error_type = await self._run(prompt)
+                if self.proposal:
+                    self._message("assistant", "This chat has unapplied changes. Use /apply to review or Ctrl+N for a new chat.")
+                    error_type = "TaskBlocked"
+                else:
+                    outcome, error_type = await self._run(prompt)
             except asyncio.CancelledError:
                 outcome = "interrupted"
                 raise
@@ -870,9 +950,9 @@ class AgentSession:
             finally:
                 if outcome != "completed":
                     self._publication("cancelled" if outcome == "interrupted" else
-                                      "review" if self._pending_patch else "failed")
+                                      "review" if self._pending_patch or self.proposal else "failed")
                 elif not self.result.files_modified:
-                    self._publication("review" if self._verified_guest is not None else "unchanged")
+                    self._publication("review" if self._verified_guest is not None or self.proposal else "unchanged")
                 self.result.outcome = outcome
                 self.result.error_type = error_type
                 self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
@@ -884,6 +964,14 @@ class AgentSession:
                     await self._supervisor.finish()
             finally:
                 await self._end_task()
+            if self.saved_id:
+                if self._workspace and self._workspace.work._before and not self.proposal:
+                    await self._workspace.publish(self, "The task ended before publication.")
+                elif self._review_patch and getattr(self._tools, "vm_id", None) and not self.proposal:
+                    patch = await self._review_patch()
+                    if patch:
+                        self.remember_patch(patch.patch, "Unapplied guest changes.",
+                                            blocked=not self._tools.automatic_ready)
         finally:
             if self._workspace:
                 await self._workspace.exit(self)
@@ -1020,6 +1108,9 @@ class AgentSession:
         except (RuntimeError, KeyError, TypeError):
             return Verdict("unverified", "Could not confirm the current workspace contents.", unsafe_workspace=True)
         verdict = assess(engine, checks)
+        if self.saved_id and verdict.action == "pass" and not verdict.detail:
+            # Documentation-only edits have no required checks either.
+            return Verdict("unverified", "No applicable verification was available.", no_applicable_check=True)
         if verdict.action == "blocked":
             if engine.repair_attempts >= engine.max_repair_attempts:
                 return Verdict("blocked", f"Stopped after {engine.repair_attempts} repair attempts. {verdict.detail}")
@@ -1037,28 +1128,42 @@ class AgentSession:
     def _repair_stop(self) -> bool:
         return bool(self.feedback and self.feedback.exhausted)
 
-    async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
-        """Finish both successful and unverified patches before sandbox teardown."""
-        failed = verdict is not None and verdict.action != "pass"
-        if verdict and (failed or verdict.detail):
-            self.result.verification = {"pass": "passed", "blocked": "failed",
-                                        "unverified": "unverified"}[verdict.action]
+    def _require_unattended_guest(self) -> None:
+        if not getattr(self._tools, "automatic_ready", False):
+            raise ActionBlocked(getattr(self._tools, "isolation_error", ISOLATION_REQUIRED))
+
+    async def _publish_result(self, verdict: Verdict | None, answer: str = ""):
+        """Settle the checked bytes before closing either kind of workspace."""
+        failed = verdict is not None and verdict.action != "pass" and not verdict.no_applicable_check
+        if self.unattended:
+            if verdict and (verdict.action != "pass" or verdict.detail):
+                self.result.verification = {"pass": "passed", "blocked": "failed",
+                                            "unverified": "unverified"}[verdict.action]
+        else:
+            self.result.verification = verdict.action if verdict else "not_required"
+        held = ""
         try:
             if self._supervisor and self._supervisor.conflicts:
                 raise ActionBlocked("Unresolved specialist conflict.")
             if verdict and verdict.unsafe_workspace:
                 raise ActionBlocked(verdict.detail)
             if self._workspace:
-                await self._workspace.publish(self)
+                held = await self._workspace.publish(self, verdict=verdict)
             elif self._review_patch and getattr(self._tools, "vm_id", None):
-                if not self._tools.automatic_ready:
-                    raise ActionBlocked("MicroVM isolation could not be confirmed.")
                 patch = await self._review_patch()
                 if patch:
+                    reason = review_reason(patch.patch, verdict, unattended=self.unattended)
+                    self.remember_patch(patch.patch, reason or "Guest changes awaiting review.",
+                                        blocked=not self._tools.automatic_ready)
+                    self._require_unattended_guest()
                     if not self.verification or patch.snapshot != self.verification.observed_files:
                         raise ActionBlocked("The MicroVM workspace changed after verification.")
-                    await patch.apply()
-                    self.result.files_modified = patch.file_count
+                    if reason:
+                        held = "Use /apply to review saved guest changes."
+                    else:
+                        await self.publish_patch(patch.apply)
+                        self.result.files_modified = patch.file_count
+                        self._publication("applied", patch.patch._changes, verified=verdict.action == "pass")
         except BudgetExceeded:
             raise
         except (OSError, ValueError, RuntimeError) as error:
@@ -1067,12 +1172,21 @@ class AgentSession:
             if isinstance(self._history[-1], ModelResponse):
                 self._history[-1] = ModelResponse(parts=[TextPart(message)])
             return "failed", "PublicationFailed"
-        if failed:
-            answer = f"Verification {self.result.verification}. {verdict.detail}"
-            if isinstance(self._history[-1], ModelResponse):
-                self._history[-1] = ModelResponse(parts=[TextPart(answer)])
+        if self._steering:
+            return None
+        if failed or held:
+            detail = verdict.detail if verdict else "No verification decision."
+            answer = f"Unverified · {detail} {held}".strip()
+        elif verdict and verdict.no_applicable_check:
+            answer += f"\n\nWarning · Unverified. {verdict.detail}"
+        elif not self.unattended and verdict and verdict.detail:
+            answer += f"\n\nVerification · {verdict.detail}"
+        if (failed or held or (verdict and verdict.no_applicable_check)) and isinstance(self._history[-1], ModelResponse):
+            self._history[-1] = ModelResponse(parts=[TextPart(answer)])
         self._message("assistant", answer)
-        return ("failed", "VerificationIncomplete") if failed else ("completed", None)
+        if held and not failed and not (verdict and verdict.no_applicable_check):
+            return "failed", "PublicationFailed"
+        return ("failed", "VerificationIncomplete") if failed or held else ("completed", None)
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._argument_errors.clear()
@@ -1118,8 +1232,12 @@ class AgentSession:
                             if self._meter:
                                 self._meter.reset()
                             continue
-                    if self.unattended:
-                        return await self._publish_unattended(verdict, text)
+                    if self.unattended or self.saved_id:
+                        result = await self._publish_result(verdict, text)
+                        if result is None:
+                            self._apply_steering()
+                            continue
+                        return result
                     self.result.verification = verdict.action if verdict else "not_required"
                     if self._review_patch and self.verification:
                         self._verified_guest = (self.verification.observed_files
@@ -1189,7 +1307,7 @@ class AgentSession:
                 attempts = self.feedback.repair_attempts if self.feedback else 0
                 detail = feedback_summary(self.feedback) if self.feedback else ""
                 if self.unattended:
-                    return await self._publish_unattended(
+                    return await self._publish_result(
                         Verdict("blocked", f"Stopped after {attempts} repair attempts. {detail}")
                     )
                 if self._workspace:
@@ -1350,6 +1468,9 @@ class AgentSession:
                 if self._local and self.verification and not self._specialist:
                     staged = name in {"write", "edit", "bash"} or (
                         name == "delegate" and self._supervisor and self._supervisor.may_write(arguments))
+                    if self.saved_id and name in {"read", "grep", "glob", "delegate", "service", "terminal",
+                                                  "review_integration", LANGUAGE_TOOL.name}:
+                        staged = True
                     if staged and not self._workspace:
                         work = PromptWorkspace(self)
                         try:
@@ -1396,8 +1517,8 @@ class AgentSession:
             if self._owner.unattended and approval is not None:
                 if destructive_git(name, arguments):
                     raise ActionBlocked("Destructive Git operations are blocked.")
-                if remote and not getattr(self._tools, "automatic_ready", False):
-                    raise ActionBlocked("The MicroVM is not trusted and isolated for unattended work.")
+                if remote:
+                    self._require_unattended_guest()
                 if name not in {"write", "edit", "delete", "bash", "terminal", "service", "browser", "verify_http"}:
                     raise ActionBlocked(f"{name} requires interactive review.")
                 automatic = True
@@ -1466,6 +1587,9 @@ class AgentSession:
             self._emit({"type": "tool", "name": name, "phase": "finished", "text": ""})
             return self._result(call, self._argument_errors[name], "failed")
         except Exception as error:
+            if self._owner.unattended and isinstance(error, IsolationUnavailable):
+                self._blocker = ActionBlocked(str(error))
+                return self._finish_tool(call, str(error), "denied")
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         if isinstance(result, CommandResult):
             # Report the process outcome. A verification provider interprets it in context.

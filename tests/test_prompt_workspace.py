@@ -1,5 +1,8 @@
 """A successful action is never enough to publish a Local prompt."""
 import asyncio
+import os
+from contextlib import asynccontextmanager
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +56,60 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
         self.assertIn("hello", self.result)
         self.assertEqual(self.visible, [False, False])
         self.assertEqual(self.path.read_text(), "hello")
+
+    async def test_saved_chat_creates_only_new_unverified_files_automatically(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
+        self.path = self.root / "new.py"
+        self.session.restore_proposal("9" * 32)
+        events = await self.send()
+        self.assertEqual(self.path.read_text(), "hello")
+        self.assertIn("Unverified", str(events))
+        self.assertEqual(self.session.result.files_modified, 1)
+        self.assertIsNone(self.session.proposal)
+        self.assertEqual(self.published[-1][1], "applied")
+        self.assertFalse(self.published[-1][-1])
+
+    async def test_revoking_approval_while_waiting_for_another_writer_keeps_the_proposal(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
+        self.session.restore_proposal("8" * 32)
+        self.session._set_approval_state(True)
+
+        @asynccontextmanager
+        async def delayed_lock(root):
+            self.session._set_approval_state(False)
+            yield
+
+        with (patch("coding_agent.session_store.publication_lock", delayed_lock),
+              patch("coding_agent.recovery.mark_applying") as mark):
+            await self.send()
+        mark.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertIsNotNone(self.session.proposal)
+        self.assertEqual(self.session.result.error_type, "PublicationFailed")
+
+    async def test_reopen_saved_proposal_and_review_it_before_applying(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
+        key = "7" * 32
+        self.path = self.root / "module.py"
+        self.path.write_text("existing")
+        self.session.restore_proposal(key)
+        await self.send()
+        self.assertEqual(self.path.read_text(), "existing")
+        await self.session.close()
+        self.session = AgentSession(self, WorkspaceTools(self.root), self.events.put_nowait,
+                                    feedback=FeedbackEngine(self.root))
+        self.addAsyncCleanup(self.session.close)
+        self.session.restore_proposal(key)
+        self.assertIn("hello", self.session.proposal.preview)
+        await self.send("apply_patch", approve=False)
+        self.assertEqual(self.path.read_text(), "existing")
+        await self.send("apply_patch")
+        self.assertEqual(self.path.read_text(), "hello")
+        self.session.restore_proposal(key)
+        self.assertIsNone(self.session.proposal)
 
     async def test_no_required_check_for_code_means_explicit_review(self):
         self.path = self.root / "module.py"

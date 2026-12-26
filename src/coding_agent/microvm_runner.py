@@ -285,7 +285,7 @@ class Runner:
         if self.closed:
             raise RequestError(409, "The guest workspace is closed.")
 
-    def initialize(self, token: str, body: dict[str, Any]) -> dict[str, bool]:
+    def initialize(self, token: str, body: dict[str, Any]) -> dict[str, bool | str]:
         with self.lock:
             if self.token is None:
                 registries = body.get("registries", PUBLIC)
@@ -305,7 +305,10 @@ class Runner:
                 self.token = token
             else:
                 self._authorize(token)
-            return {"ready": True, "isolation_verified": self.session.isolated}
+            result = {"ready": True, "isolation_verified": self.session.isolated}
+            if self.session.guard and self.session.guard.failure_stage:
+                result["isolation_failure"] = self.session.guard.failure_stage
+            return result
 
     def child(self, token: str, identifier: str) -> Runner:
         self._authorize(token)

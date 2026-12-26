@@ -25,9 +25,10 @@ from coding_agent.microvm_config import approved, selected
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, routine
 from coding_agent.microvm_registry import personal_registries
+from coding_agent.microvm_search import prepare_search
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, WorkspaceError, decode_manifest, managed_memory, path_parts
 from coding_agent.sandbox_status import sandbox_status
-from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
+from coding_agent.tools import CommandResult, PreparedTool, _ProcessOutput, workspace_tool_definitions
 
 
 _RUNNER_PORT = 8080
@@ -42,6 +43,10 @@ _Request = Callable[[str, str, str, str, dict[str, Any] | None], dict[str, Any]]
 
 class RemoteError(RuntimeError):
     """The MicroVM could not complete an operation."""
+
+
+class IsolationUnavailable(RemoteError):
+    """The runner cannot safely start a process for this session."""
 
 
 class RemoteHTTPError(RemoteError):
@@ -129,7 +134,8 @@ class RemotePatch:
         await self.registry.active_workspace()
         if self.snapshot != await self.registry.snapshot_files():
             raise RemoteError("Guest files changed during review. Review the updated patch before applying it.")
-        job = asyncio.create_task(asyncio.to_thread(self.patch.apply, self.registry.root))
+        job = asyncio.create_task(asyncio.to_thread(self.patch.apply, self.registry.root,
+                                                   expected_root=self.registry.root_identity))
         try:
             await asyncio.shield(job)
         except asyncio.CancelledError:
@@ -145,6 +151,7 @@ class MicroVMTools:
         activity: Callable[[str, str], None] | None = None,
     ) -> None:
         self.root = root.resolve(strict=True)
+        self.root_identity = self.root.stat()
         if not self.root.is_dir():
             raise ValueError("Choose an existing workspace directory.")
         self.region = region
@@ -174,6 +181,7 @@ class MicroVMTools:
         self._launch_token = uuid4().hex
         self._trusted_image = True
         self._isolated = False
+        self.isolation_error = ISOLATION_REQUIRED
         self.spending = None
         self._parent: MicroVMTools | None = None
         self._workspace_id: str | None = None
@@ -353,7 +361,20 @@ class MicroVMTools:
         info = await self._send("/initialize", {"files": self.baseline, "registries": registries})
         self._isolated = info.get("isolation_verified") is True
         if not self._isolated:
-            self.report("Guest commands disabled", ISOLATION_REQUIRED)
+            if "isolation_verified" not in info:
+                self.isolation_error = (
+                    f"MicroVM image {self.version} did not report command isolation. "
+                    "Rebuild with the current Cipher runner and enable_runner_namespaces=true, "
+                    "then select the new version in /sandbox or your shell."
+                )
+            elif info.get("isolation_failure") in ("network", "process", "workspace"):
+                stage = info["isolation_failure"]
+                self.isolation_error = f"MicroVM isolation failed during {stage} setup. " + {
+                    "network": "Check the image's runner namespace permissions and iproute.",
+                    "process": "Check PID and mount namespaces, Landlock ABI 2 or newer and libseccomp in the guest.",
+                    "workspace": "Check the guest's scratch directories and package mirror.",
+                }[stage]
+            self.report("Guest commands disabled", self.isolation_error)
         elif not self._trusted_image:
             self.report("Manual guest approvals", "Pin the MicroVM image ARN and version in the launching shell.")
         self.report("Workspace ready", f"{self.vm_id} · {len(self.baseline)} files")
@@ -366,13 +387,13 @@ class MicroVMTools:
             with suppress(RemoteError):
                 await self.active_workspace()
 
-    async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
+    async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool | PreparedTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
 
     async def _commands_ready(self) -> None:
         await self.ensure_started()
         if not self._isolated:
-            raise RemoteError(ISOLATION_REQUIRED)
+            raise IsolationUnavailable(self.isolation_error)
 
     async def end_task(self, keep: set[str]) -> None:
         if self._closed or not self._isolated:
@@ -421,10 +442,12 @@ class MicroVMTools:
         finally:
             self._launch_waiters -= 1
 
-    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
+    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool | PreparedTool:
         await self.ensure_started()
+        if name in {"glob", "grep"} and not self._isolated:
+            return prepare_search(name, arguments, self.snapshot_files)
         if name in PROCESS_TOOLS and not self._isolated:
-            raise RemoteError(ISOLATION_REQUIRED)
+            raise IsolationUnavailable(self.isolation_error)
         call_id = uuid4().hex
         response = await self._send("/prepare", {"call_id": call_id, "name": name, "arguments": arguments})
         approval = response.get("approval")

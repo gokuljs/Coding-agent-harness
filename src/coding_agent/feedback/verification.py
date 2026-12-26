@@ -16,6 +16,8 @@ class Verdict:
     action: Literal["pass", "blocked", "unverified", "retry"]
     detail: str = ""
     unsafe_workspace: bool = False
+    # Absence of coverage is different from a required check that could not run.
+    no_applicable_check: bool = False
 
 
 def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
@@ -57,7 +59,9 @@ def assess(engine: FeedbackEngine, checks: set[Check]) -> Verdict:
     if problems:
         return Verdict("blocked", " · ".join(problems + limits))
     if limits:
-        return Verdict("unverified", " · ".join(limits))
+        return Verdict("unverified", " · ".join(limits), no_applicable_check=bool(uncovered) and all(
+            engine.state.results[check].status == "passed" for check in required
+        ))
     detail = f"{len(required)} checks reviewed"
     if existing:
         detail += f" · {len(existing)} existing findings remain in " + ", ".join(existing)

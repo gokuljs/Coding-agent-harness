@@ -6,6 +6,8 @@ import argparse
 import asyncio
 import json
 import os
+import re
+import sqlite3
 import stat
 import sys
 from collections.abc import Iterator, Sequence
@@ -15,6 +17,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
+from coding_agent import session_store
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
 from coding_agent.context.limits import ModelLimits
 from coding_agent.context.project import ProjectContext
@@ -31,6 +34,7 @@ from coding_agent.settings import load_settings
 from coding_agent.telemetry import Invocation, SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
 from coding_agent.trace_payloads import _mask_text
+from coding_agent.workspace_identity import identity
 
 
 MAX_REQUEST_BYTES = 1_000_000
@@ -235,6 +239,38 @@ def _stop_tracing(session):
         child._telemetry = None
 
 
+def _startup_prompt(session, saved, merges, request):
+    """A successful pipe write alone does not tell the TUI whether to clear its draft."""
+    request_id = request["request_id"]
+    if not isinstance(request_id, str) or not re.fullmatch(r"[0-9a-f]{32}", request_id):
+        _error("Invalid prompt request ID.")
+        return
+    try:
+        if not saved:
+            raise SessionError("The conversation is unavailable.")
+        if merges and merges.task:
+            raise SessionError("Merge in progress. Wait or use /cancel, then retry.")
+        saved.set_busy(True)
+        try:
+            folder = saved.data.original_workspace or saved.data.workspace
+            expected = saved.data.original_workspace_identity or saved.data.identity
+            if (identity(folder) != expected or folder.resolve() != folder
+                    or ("workspace_identity" in request and request["workspace_identity"] != list(map(str, expected)))):
+                raise SessionError("The selected folder changed. Reopen it before sending.")
+            error = session.queue_prompt(request, lambda text: session_store.claim_prompt(saved.id, request_id, text))
+        finally:
+            if session._task is None and not session._command:
+                saved.set_busy(False)
+    except SessionError as exc:
+        error = str(exc)
+    except (OSError, sqlite3.Error, UnicodeError):
+        error = "Could not confirm the workspace or save the prompt receipt."
+    if error:
+        _emit({"type": "prompt_rejected", "request_id": request_id, "message": error})
+    else:
+        _emit({"type": "prompt_accepted", "request_id": request_id})
+
+
 async def _run_session(model, tools, recording, trace, settings, saved) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     ready = False
@@ -249,9 +285,12 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
     preview = None
 
     async def preview_changes():
-        from .session_diff import changes
+        from .session_diff import changes, patch_preview
         try:
-            data = await asyncio.to_thread(changes, saved.data.model_copy(deep=True))
+            if session.proposal:
+                data = await asyncio.to_thread(patch_preview, session.proposal.files)
+            else:
+                data = await asyncio.to_thread(changes, saved.data.model_copy(deep=True))
         except (ValueError, OSError, RuntimeError):
             data = {"files": [], "truncated": False, "error": True}
         _emit({"type": "changes", **data})
@@ -283,6 +322,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if saved:
                 session.on_publication = publication
                 saved.data.restore(session)
+                session.restore_proposal(saved.id, before_proposal=saved.ensure_started)
                 ready = True
                 original = getattr(saved.data, "original_workspace", None)
                 title = getattr(saved.data, "title", None)
@@ -291,6 +331,9 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                        **({"title": title} if title else {}),
                        **({"original_workspace": str(original)} if original else {})})
                 session._supervisor.usage()
+                if session.proposal:
+                    publication(0, "review", (), False)
+                    _emit({"type": "warning", "message": "Saved changes await review. Ctrl+G to inspect, /apply to review."})
                 for message in saved.data.transcript():
                     _emit(message)
         except ValueError as error:
@@ -349,6 +392,9 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 _stop_tracing(session)
                 if request.get("enabled") is True:
                     _emit({"type": "warning", "message": "Tracing starts in new chats. This chat stays local."})
+                continue
+            if request.get("type") == "prompt" and "request_id" in request:
+                _startup_prompt(session, saved, merges, request)
                 continue
             if merges and request.get("type") != "changes" and await merges.handle(request):
                 continue
@@ -428,7 +474,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "sessions", "items": list_sessions(args.workspace, include_titles=args.include_titles)})
                 return 0
             with open_session(settings, resume=args.resume, workspace=args.workspace,
-                              execution=args.execution, parallel=True) as saved:
+                              execution=args.execution, isolated=True) as saved:
                 return _start_interactive(settings, saved)
         except SessionError as error:
             _error(str(error))

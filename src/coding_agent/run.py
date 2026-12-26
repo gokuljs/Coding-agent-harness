@@ -20,6 +20,7 @@ from .worker import configured_tools, create_session, session_trace
 class RunResult:
     session_id: str | None = None
     session_saved: bool = False
+    pending_changes: bool = False
     run_id: str = field(default_factory=lambda: uuid4().hex)
     execution: str = ""
     provider: str = ""
@@ -28,6 +29,7 @@ class RunResult:
     result: str = ""
     verification: str = "not_required"
     files_modified: int = 0
+    applied_files: list[str] = field(default_factory=list)
     tokens: int = 0
     cost_usd: float | None = None
     infrastructure_cost_usd: float | None = None
@@ -39,6 +41,7 @@ class RunResult:
 
     def finish(self, turn):
         self.files_modified = turn.files_modified
+        self.applied_files = [_mask_text(path) for path in turn.applied_files]
         self.result = _mask_text(turn.message)
         self.verification = turn.verification
         if turn.outcome == "completed":
@@ -95,6 +98,8 @@ class Output:
         result = self.result
         if self.mode == "text":
             print(result.result)
+            for path in result.applied_files:
+                print(f"Applied {path!r}")
             print(f"{result.status} · {result.files_modified} files changed · verification {result.verification}")
             if result.session_saved:
                 print(f"Session ID: {result.session_id}")
@@ -118,8 +123,16 @@ async def _execute(prompt, model, tools, settings, result, trace, emit, saved):
             except ValueError as error:
                 raise ProviderConfigurationError(str(error)) from error
             saved.data.restore(session)
+            session.restore_proposal(saved.id, before_proposal=saved.ensure_started)
             ready = True
-            result.finish(await session.run_prompt(prompt))
+            if session.proposal:
+                result.status = "blocked"
+                result.result = "This conversation has unapplied changes."
+            else:
+                result.finish(await session.run_prompt(prompt))
+            if session.proposal:
+                result.pending_changes = True
+                result.result += f"\nReview saved changes with cipher --resume {saved.id} and /apply."
         finally:
             for resource, label in ((session, "session cleanup"), (remote, "MicroVM shutdown")):
                 if resource is None:
@@ -149,7 +162,7 @@ def run_task(args, load_settings):
         if not args.prompt.strip():
             raise ProviderConfigurationError("Enter a nonempty prompt.")
         with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution,
-                          provider=args.provider, model=args.model) as saved:
+                          provider=args.provider, model=args.model, isolated=True) as saved:
             result.session_id = saved.id
             result.provider = _mask_text(saved.data.provider)
             result.model = _mask_text(saved.data.model)
