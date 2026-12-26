@@ -8,7 +8,7 @@ After setup, the chat uses the full terminal. Press **Ctrl+B** for conversations
 
 Run `./start.sh --preview` to try an upload review without a model call or file upload. Press **Ctrl+G** to inspect the sample diff, then **Esc** to return. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the review. **Ctrl+C** exits.
 
-New chats cycle through four Western sunsets. You can type while the sun rises. The animation pauses when a panel has focus and stops after about 1.4 seconds. Set `CIPHER_REDUCED_MOTION=1` for a still scene and a static activity indicator.
+New chats cycle through four mountain sunsets with shifting clouds and reflections on the water. You can type while the sun rises. The animation pauses when a panel has focus and stops after about 1.4 seconds. Set `CIPHER_REDUCED_MOTION=1` for a still scene and a static activity indicator.
 
 Open and saved chats appear together, newest activity first. The highlighted background marks the active chat. The arrow tracks keyboard selection even when a reply moves a row. **Review** means a decision is waiting.
 

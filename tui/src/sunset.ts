@@ -3,243 +3,153 @@ import { colors } from "./display"
 
 export const landingFrame = 18
 
-// Draw each cut of the type by hand so serifs and counters survive resizing.
-const slab = [
-  " ##### #### ######  ###  ### ###### ###### ",
-  "##  ##  ##   ##  ##  ##  ##   ##  #  ##  ##",
-  "##      ##   ##  ##  ##  ##   ##     ##  ##",
-  "##      ##   #####   ######   ####   ##### ",
-  "##      ##   ##      ##  ##   ##     ## ## ",
-  "##  ##  ##   ##      ##  ##   ##  #  ##  ##",
-  " ##### #### ####    ###  ### ###### ###  ##",
+// The two cuts share a baseline. The small one keeps open counters on short screens.
+const display = [
+  " ####  #### #####  ##  ## ###### ##### ",
+  "##      ##  ##  ## ##  ## ##     ##  ##",
+  "##      ##  ##  ## ##  ## ##     ##  ##",
+  "##      ##  #####  ###### #####  ##### ",
+  "##      ##  ##     ##  ## ##     ####  ",
+  "##      ##  ##     ##  ## ##     ## ## ",
+  " ####  #### ##     ##  ## ###### ##  ##",
 ]
 const compact = [
-  " ### ### ###  #  # #### ### ",
-  "#  #  #  #  # #  # #    #  #",
-  "#     #  ###  #### ###  ### ",
-  "#  #  #  #    #  # #    #  #",
-  " ### ### #    #  # #### #  #",
-]
-
-// Redraw the rider at each resolution. Scaling down the large silhouette
-// loses the brim of the hat and the space between the horse's front legs.
-const rider = [
-  "         ##",
-  "        ##",
-  "       ##              #  #",
-  "      ##             ######",
-  "     ##   ###       ########",
-  "    ##   #####     ##########",
-  "   ### #########   ###########",
-  "  #####   ####    #############",
-  " #### ##  ###     ########  ####",
-  " ###  #######     #######   ###",
-  "###   #########  ########   ##",
-  "##     ######### ########",
-  "         ########### ###    ####",
-  "         ##### #########   #######",
-  "         #####   #######  ###   ####",
-  "         #####   ############     ##",
-  "         ##################",
-  "          ####################",
-  "        #######################",
-  "       #################     ###",
-  "       ################       ##",
-  "       ###############        ##",
-  "        #############        ###",
-  "      ##############         ###",
-  "     ### ##########",
-  "    ###  #########",
-  "   ####  ########",
-  "  ####    ######",
-  "  ####    #####",
-  " #####   #####",
-  " ####   #####",
-  "#####   ####",
-  "####     ###",
-  "         ####",
-  "          #####",
-  "           ####",
-]
-const smallRider = [
-  "      #",
-  "     #          # #",
-  "    #  ##      ####",
-  "   #  ####    ######",
-  "  ## ######  ########",
-  " ####  ##    ####  ##",
-  "### #####   #####  #",
-  "##   #####  ####    ###",
-  "      ##########   ## ###",
-  "      ###  #########    #",
-  "      ############",
-  "     ################",
-  "    ############    ##",
-  "    ###########     ##",
-  "   ### #######      ##",
-  "  ###  ######",
-  "  ##   #####",
-  " ###   ####",
-  "###   ####",
-  "##    ###",
-  "       ###",
-  "        ###",
-]
-const tinyRider = [
-  "    #     # #",
-  "   # ##   ###",
-  "  # #### #####",
-  " ##  ##  ##  #",
-  "# #####  ##   ##",
-  "    #######  # ##",
-  "    ##########",
-  "   ###########",
-  "  #######    #",
-  " ##  ###",
-  " ##  ##",
-  "##  ##",
-  "     ##",
-  "      ##",
+  " #### ### ####  #  # #### #### ",
+  "##     #  #   # #  # #    #   #",
+  "##     #  ####  #### ###  #### ",
+  "##     #  #     #  # #    #  # ",
+  " #### ### #     #  # #### #   #",
 ]
 
 const black = RGBA.fromHex(colors.background)
-const paper = RGBA.fromHex(colors.paper)
-const sky = RGBA.fromHex("#cd1815")
-const shadow = RGBA.fromHex(colors.print)
-const sun = RGBA.fromHex("#ff9628")
-const dust = RGBA.fromHex("#f56a1b")
-const rock = RGBA.fromHex("#99130d")
+const paper = RGBA.fromHex("#fff2d6")
+const shadow = RGBA.fromHex("#f75a1f")
+const light = RGBA.fromHex("#fff5b0")
+const amber = RGBA.fromHex("#ffba42")
+const orange = RGBA.fromHex(colors.accent)
+const coral = RGBA.fromHex("#ff5534")
+const scarlet = RGBA.fromHex("#f73b32")
+const ridges = ["#d93139", "#8d2243", "#491c40", "#22132e"].map(c => RGBA.fromHex(c))
 
-// Whole cells with matching foreground and background avoid seams on terminals
-// with extra line spacing. One styled run covers each horizontal strip of colour.
-class Canvas {
-  private pixels: RGBA[]
-  private edges = new Map<number, string>()
-
-  constructor(readonly width: number, readonly height: number) {
-    this.pixels = new Array(width * height).fill(black)
-  }
-
-  rect(x: number, y: number, w: number, h: number, color: RGBA) {
-    const left = Math.max(0, x), right = Math.min(this.width, x + w)
-    if (left >= right) return
-    for (let row = Math.max(0, y); row < Math.min(this.height, y + h); row++) {
-      this.pixels.fill(color, row * this.width + left, row * this.width + right)
-    }
-  }
-
-  stamp(lines: string[], left: number, top: number, color: RGBA, sx = 1, sy = 1) {
-    for (const [y, line] of lines.entries()) {
-      for (let x = 0; x < line.length; x++) {
-        if (line[x] === " ") continue
-        this.rect(left + x * sx, top + y * sy, sx, sy, color)
-      }
-    }
-  }
-
-  // Only the silhouette's outline needs half cells. Keep the sky colour
-  // underneath the glyph so line spacing cannot expose a black seam.
-  silhouette(sprite: string[], cx: number, ground: number, mirror: boolean) {
-    const size = Math.max(...sprite.map(row => row.length))
-    const left = cx - Math.floor(size / 2)
-    for (let y = 0; y < sprite.length; y += 2) {
-      const row = ground + (y - sprite.length) / 2
-      for (let x = 0; x < size; x++) {
-        const top = sprite[y][x] === "#", bottom = sprite[y + 1][x] === "#"
-        const i = row * this.width + left + (mirror ? size - x - 1 : x)
-        if (top && bottom) this.pixels[i] = black
-        else if (top || bottom) this.edges.set(i, top ? "▀" : "▄")
-      }
-    }
-  }
-
-  render() {
-    const { width, height, pixels } = this
-    const chunks: TextChunk[] = []
-    for (let row = 0; row < pixels.length; row += width) {
-      for (let i = row; i < row + width; i++) {
-        const bg = pixels[i]
-        const edge = this.edges.get(i)
-        const fg = edge ? black : bg
-        const glyph = edge ?? (bg === black ? " " : "█")
-        const last = chunks.at(-1)
-        if (last?.fg === fg && last.bg === bg) last.text += glyph
-        else chunks.push({ __isChunk: true, text: glyph, fg, bg })
-      }
-      if (row + width < pixels.length) chunks.push({ __isChunk: true, text: "\n" })
-    }
-    return { width, height, content: new StyledText(chunks) }
-  }
-}
-
-function landscape(canvas: Canvas, ground: number, chatKey: number, frame: number) {
-  const { width } = canvas
-  const positions = [0.5, 0.4, 0.58, 0.47]
-  const scene = (chatKey - 1) % positions.length
-  const cx = Math.round(width * positions[scene])
-  const remaining = (1 - frame / landingFrame) ** 2
-  const radius = Math.min(ground - (ground >= 16 ? 2 : 1), Math.floor(width / 5))
-  const cy = ground + Math.round(radius * remaining * 0.5)
-  const slope = Math.min(3, Math.floor(ground / 8))
-  canvas.rect(0, 0, width, ground + slope, sky)
-
-  // A terminal cell is roughly twice as tall as it is wide. Leave gaps
-  // around the rim of the sun for a worn, screen-printed edge.
-  for (let dy = -radius; dy < 0; dy++) {
-    const half = Math.round(2 * Math.sqrt(radius ** 2 - (dy + 0.5) ** 2))
-    const y = cy + dy
-    if (y >= ground) break
-    canvas.rect(cx - half, y, 2 * half, 1, sun)
-    if (radius >= 10) {
-      for (const side of [-1, 1]) {
-        if ((dy + scene + side) % 5 === 0) continue
-        const x = cx + side * (half + 2)
-        canvas.rect(x - 1, y - 1, 2, 1, sun)
-      }
-    }
-  }
-  for (let i = 0; ground >= 10 && i < 5; i++) {
-    const y = Math.round(ground * (0.25 + (i * 3 % 5) * 0.12))
-    const x = cx + Math.round(radius * (i % 2 ? 0.9 : -1.3) - remaining * radius)
-    canvas.rect(x + i, y, Math.ceil(radius / 3), 1, dust)
-  }
-
-  // Wind-cut mesas, then a single black ridge with sparse tufts of grass.
-  for (let x = 0; x < width; x += 2) {
-    const t = x / width
-    const distance = Math.abs(x - cx) / width
-    const wave = Math.sin(t * 21 + scene) + 0.35 * Math.sin(t * 43 + scene)
-    const peak = Math.min(0.33, 0.18 + 0.15 * wave)
-    const y = Math.round(ground * (1 - peak * Math.min(1, distance * 5)))
-    canvas.rect(x, y, 2, ground + slope - y, rock)
-    const ridge = ground + Math.min(slope, Math.round(2 * slope * distance))
-    canvas.rect(x, ridge, 2, slope + ground - ridge, black)
-    if (distance > 0.12 && ground >= 10) {
-      const grass = Math.floor(2.5 * Math.abs(Math.sin(x * 5.7 + scene) ** 5))
-      canvas.rect(x, ridge - grass, 1, grass, black)
-    }
-  }
-
-  const horse = ground >= 20 && width >= 65 ? rider : ground >= 13 && width >= 46 ? smallRider : tinyRider
-  if (ground > horse.length / 2) canvas.silhouette(horse, cx, ground, scene % 2 === 1)
-}
+// The sun moves along the horizon and the valley changes with each conversation.
+const scenes = [
+  { sun: 0.53, phase: 0 },
+  { sun: 0.36, phase: 2.1 },
+  { sun: 0.64, phase: 3.7 },
+  { sun: 0.45, phase: 5.3 },
+]
 
 export function sunset(width: number, height: number, chatKey: number, frame: number) {
   if (width < compact[0].length + 2 || height < 9) return
-  // Reserve the last two rows for a text heading on very short screens.
-  if (height < 16) {
-    const canvas = new Canvas(width, height - 2)
-    landscape(canvas, height - 3, chatKey, frame)
-    return canvas.render()
+  const pixels = new Array<RGBA>(width * height).fill(black)
+  function rect(x: number, y: number, w: number, h: number, color: RGBA) {
+    const left = Math.max(0, x), right = Math.min(width, x + w)
+    if (left >= right) return
+    for (let row = Math.max(0, y); row < Math.min(height, y + h); row++) {
+      pixels.fill(color, row * width + left, row * width + right)
+    }
   }
-  const canvas = new Canvas(width, height)
-  const letters = width >= 96 && height >= 21 ? slab : compact
-  const sy = height >= 52 && width >= 166 ? 2 : 1
-  const sx = width >= 2 * letters[0].length + 4 ? sy + 1 : 1
-  const titleY = Math.ceil((height - letters.length * sy - 1) * 0.75) + 1
-  const titleX = Math.floor((width - letters[0].length * sx - 1) / 2)
-  landscape(canvas, Math.min(titleY - 1, Math.round(height * 0.5)), chatKey, frame)
-  canvas.stamp(letters, titleX + (sx > 1 ? 1 : 0), titleY + 1, shadow, sx, sy)
-  canvas.stamp(letters, titleX, titleY, paper, sx, sy)
-  return canvas.render()
+
+  const letters = width >= 92 && height >= 21 ? display : compact
+  const sy = height >= 48 && width >= 148 ? 2 : 1
+  const sx = Math.max(1, Math.min(sy + 1, (width - 6) / letters[0].length))
+  const titleHeight = letters.length * sy + 1
+  const titleY = Math.round((height - titleHeight) * 0.75)
+  const titleX = Math.floor((width - Math.round(letters[0].length * sx) - 1) / 2)
+  const horizon = Math.min(titleY - 1, Math.round(height * 0.38))
+  const { sun, phase } = scenes[(chatKey - 1) % scenes.length]
+  const cx = Math.round(width * sun)
+  const remaining = (1 - frame / landingFrame) ** 2
+
+  // Large bands of flat colour keep the sky readable in a coarse terminal grid.
+  const sky = [scarlet, coral, coral, orange, orange, amber]
+  for (let y = 0; y < horizon; y++) {
+    rect(0, y, width, 1, sky[Math.floor(y / horizon * sky.length)])
+  }
+  const size = Math.max(2, Math.floor(width / 18))
+  const radius = Math.max(1, Math.min(Math.round(horizon * 0.46), Math.floor(width / 10)))
+  for (let i = 0; i < 6; i++) {
+    const x = Math.round(width * (0.06 + i * 0.17 + 0.06 * Math.sin(i + phase) - remaining * 0.1))
+    const y = Math.floor(horizon * (0.15 + (i * 3 % 7) * 0.08))
+    rect(x, y, size, 1, orange)
+    rect(x - size, y + 1, size * 3, 1, amber)
+    rect(x + 2 * size + 2, y + 1, 2, 1, amber)
+  }
+
+  const cy = horizon - Math.round(radius * (0.7 - remaining))
+  for (let dy = -radius; dy < radius; dy++) {
+    if (cy + dy >= horizon) break
+    // A terminal cell is roughly twice as tall as it is wide.
+    const half = Math.round(Math.sqrt(radius ** 2 - (dy + 0.5) ** 2)) * 2
+    rect(cx - half, cy + dy, 2 * half, 1, light)
+  }
+
+  // Layer the mountain silhouettes from back to front, in two-column steps.
+  for (const [layer, color] of ridges.entries()) {
+    for (let x = 0; x < width; x += 2) {
+      const t = x / width
+      const slope = Math.abs(t - sun) / (t < sun ? sun : 1 - sun)
+      const peak = Math.sin(17 * t + phase + layer * 2) + 0.45 * Math.sin(43 * t + layer)
+      const high = (0.83 - 0.12 * layer) * slope + 0.12 * peak - 0.09
+      const y = Math.round(horizon * (1 - high))
+      rect(x, y, 2, horizon - y, color)
+    }
+  }
+
+  // Broken bands of reflected sky narrow towards the viewer.
+  const water = titleY - horizon - 1
+  for (let i = 0; i < water; i++) {
+    const fade = 1 - i / water
+    const offset = Math.round(Math.sin(i * 5 + phase + remaining * 4) * radius * 0.4)
+    const length = Math.round(radius * 1.7 * fade)
+    const y = horizon + i
+    const swath = Math.round((width / 2) * fade)
+    rect(cx - swath, y, 2 * swath, 1, ridges[i < water / 4 ? 2 : 3])
+    rect(cx - length + offset, y, 2 * length, 1, i % 2 ? coral : amber)
+    rect(cx - length + offset - 4, y, 2, 1, coral)
+    rect(cx + length + offset + 2, y, 2, 1, orange)
+  }
+
+  // The near shore frames the wordmark. Stagger the trees along each bank.
+  for (const side of [-1, 1]) {
+    const bank = side === -1 ? cx : width - cx
+    for (let d = 0; d < bank; d += 2) {
+      const t = d / bank
+      const x = side === -1 ? d : width - d - 2
+      const y = Math.round(horizon * (0.78 + 0.49 * t ** 0.7) + Math.sin(14 * t + phase + side))
+      rect(x, y, 2, titleY - y, black)
+      if (t < 0.55 && d % 6 === 0 && height >= 21) {
+        const h = Math.round(horizon * (0.27 + 0.18 * Math.cos(d + phase)) * (1 - t))
+        for (let i = 0; i < h; i++) {
+          const reach = Math.floor((i + 1) / 3)
+          rect(x - reach, y - h + i, 2 + 2 * reach, 1, black)
+        }
+      }
+    }
+  }
+
+  // Paint the shadow first. Narrow glyphs have room for a vertical offset only.
+  for (const offset of [1, 0]) {
+    for (const [y, line] of letters.entries()) {
+      for (let x = 0; x < line.length; x++) {
+        if (line[x] === " ") continue
+        const start = Math.round(x * sx)
+        rect(titleX + start + (sx < 1.8 ? 0 : offset), titleY + y * sy + offset,
+          Math.round((x + 1) * sx) - start, sy, offset ? shadow : paper)
+      }
+    }
+  }
+
+  // Matching foreground and background fill the entire cell even with extra leading.
+  const chunks: TextChunk[] = []
+  for (let row = 0; row < pixels.length; row += width) {
+    for (let i = row; i < row + width;) {
+      const color = pixels[i]
+      const start = i++
+      while (i < row + width && pixels[i] === color) i++
+      chunks.push({ __isChunk: true, text: (color === black ? " " : "█").repeat(i - start), fg: color, bg: color })
+    }
+    if (row + width < pixels.length) chunks.push({ __isChunk: true, text: "\n" })
+  }
+  return { width, height, content: new StyledText(chunks) }
 }

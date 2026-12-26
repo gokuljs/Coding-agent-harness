@@ -91,16 +91,15 @@ test("the first prompt starts full width, shows panel shortcuts and yields to a 
     expect(frame).toContain("/work/cipher")
     expect(frame).toContain("test-model")
     expect(frame).toContain("Ctrl+N new")
-    expect(frame).toMatch(/[▀▄]/)
+    expect(frame).not.toMatch(/[▀▄]/)
+    expect(frame).not.toContain(" CIPHER ")
     const lines = app.captureSpans().lines
-    const brand = lines.flatMap(line => line.spans).find(span => span.text === " CIPHER ")
-    expect(brand?.bg.toInts()).toEqual([197, 26, 16, 255])
     const title = lines.filter(line => line.spans.some(span =>
-      span.text.includes("█") && span.fg.toInts().join() === "255,241,205,255"))
+      span.text.includes("█") && span.fg.toInts().join() === "255,242,214,255"))
     expect(title).toHaveLength(7)
-    // The H has two separate top serifs.
-    expect(title[0].spans.filter(span => span.text.includes("█"))).toHaveLength(7)
-    expect(title[1].spans.some(span => span.fg.toInts().join() === "197,26,16,255")).toBe(true)
+    expect(title[0].spans.filter(span => span.text.includes("█")).map(span => span.text.length))
+      .toEqual([8, 8, 10, 4, 4, 12, 10])
+    expect(title[1].spans.some(span => span.fg.toInts().join() === "247,90,31,255")).toBe(true)
     act(() => {
       app.emit({ type: "warning", message: "Context limit unknown. Use /compact." })
       app.resize(80, 24)
@@ -118,7 +117,7 @@ test("the first prompt starts full width, shows panel shortcuts and yields to a 
   } finally { await app.close() }
 })
 
-test("sunset frames fit the grid and use solid cells except on the outline of the rider", () => {
+test("sunset frames fill the grid without seams between rows", () => {
   for (const [width, height] of [[170, 54], [156, 40], [121, 29], [80, 18], [40, 12], [33, 9]]) {
     for (const chat of [1, 2, 3, 4]) {
       for (let frame = 0; frame <= landingFrame; frame++) {
@@ -128,11 +127,17 @@ test("sunset frames fit the grid and use solid cells except on the outline of th
         const rows = art.content.chunks.map(chunk => chunk.text).join("").split("\n")
         expect(rows).toHaveLength(art.height)
         expect(rows.every(row => Bun.stringWidth(row) === width)).toBe(true)
-        expect(art.content.chunks.every(c => c.fg === c.bg ||
-          (/^[▀▄]+$/.test(c.text) && c.fg?.toInts().join() === "0,0,0,255"))).toBe(true)
+        expect(art.content.chunks.every(c => c.fg === c.bg)).toBe(true)
       }
     }
   }
+})
+
+test("the compact logo keeps every stroke at its minimum width", () => {
+  const art = sunset(33, 12, 1, landingFrame)!
+  const rows = art.content.chunks.map(c => c.text).join("").split("\n")
+  expect(rows[5].trim()).toBe("████ ███ ████  █  █ ████ ████")
+  expect(sunset(32, 12, 1, landingFrame)).toBeUndefined()
 })
 
 test("the sunset pauses in the sidebar and releases its timer when the sky settles", async () => {
@@ -169,7 +174,7 @@ test("the sunset pauses in the sidebar and releases its timer when the sky settl
   }
 })
 
-test("the Western scenes vary between new chats and stay with the draft across focus changes", async () => {
+test("the valley varies between new chats and stays with the draft across focus changes", async () => {
   const original = process.env.CIPHER_REDUCED_MOTION
   process.env.CIPHER_REDUCED_MOTION = "1"
   const app = await launch("/work/cipher")
@@ -212,7 +217,7 @@ test("all four sunsets use the top of tall panes and leave the input visible aft
         const rows = app.captureCharFrame().split("\n")
         const first = rows.findIndex(line => line.includes("█"))
         expect(first).toBe(0)
-        expect(rows.some(line => /[▀▄]/.test(line))).toBe(true)
+        expect(rows.some(line => /[▀▄]/.test(line))).toBe(false)
         expect(rows.at(height - 3)).toContain("■ Message Cipher")
         expect(rows.at(height - 1)).toContain("new")
         if (height >= 46) {
@@ -233,7 +238,7 @@ test("narrow welcome keeps the folder name and the input in view", async () => {
   const app = await launch("/work/" + "長い名前".repeat(12) + "/cipher")
   try {
     act(() => app.resize(40, 18))
-    const frame = await app.waitForFrame(f => f.includes("C I P H E R"))
+    const frame = await app.waitForFrame(f => f.includes("■ Message Cipher"))
     expect(frame).toContain("█")
     expect(frame).not.toContain(" CIPHER ")
     expect(frame).toMatch(/openai · test-model +….*\/cipher/)
