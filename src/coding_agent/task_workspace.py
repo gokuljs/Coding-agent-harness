@@ -47,6 +47,26 @@ class _Snapshot:
     files: dict[str, FileEntry] = field(default_factory=dict)
     directories: dict[str, os.stat_result] = field(default_factory=dict)
     dependencies: list[tuple[str, ...]] = field(default_factory=list)
+    identity: os.stat_result | None = None
+
+    def advance(self, root: Path, files: WorkspacePatch, created: tuple[str, ...], removed: tuple[str, ...]) -> None:
+        """Advance this chat by exactly its published edits, never a fresh scan."""
+        additions = {}
+        if created:
+            if self.identity is None:
+                raise PatchConflict("This snapshot has no original workspace.")
+            with _directory(root, self.identity) as fd:
+                for path in created:
+                    with open_parent(fd, (*path_parts(path), ".")) as parent:
+                        additions[path] = os.fstat(parent)
+        for change in files._changes:
+            if change.after is None:
+                self.files.pop(change.path, None)
+            else:
+                self.files[change.path] = change.after
+        for path in removed:
+            self.directories.pop(path, None)
+        self.directories.update(additions)
 
 
 def _raise(error: OSError) -> None:
@@ -55,7 +75,7 @@ def _raise(error: OSError) -> None:
 
 def _scan(root: int, *, source: bool) -> _Snapshot:
     """Never follow a symlink, including a directory replaced during traversal."""
-    snapshot = _Snapshot()
+    snapshot = _Snapshot(identity=os.fstat(root))
     remaining = MAX_WORKSPACE_BYTES
     for folder, dirs, files, fd in os.fwalk(".", dir_fd=root, follow_symlinks=False, onerror=_raise):
         relative = Path(folder)
@@ -340,14 +360,16 @@ class TaskWorkspace:
         self._action = 0
         self._before: _Snapshot | None = None
 
-    def prepare(self, *, dependencies: bool = True) -> Path:
+    def prepare(self, *, dependencies: bool = True, baseline: _Snapshot | None = None) -> Path:
         self._action += 1
         self._before = None
         if self._staged:
             self._staged.close()
             self._staged = None
         with _directory(self.root, self._identity) as root, _directory(self.path, self._work_identity) as work:
-            snapshot = _scan(root, source=True)
+            snapshot = _scan(root, source=True) if baseline is None else baseline
+            if snapshot.identity is None or not os.path.samestat(self._identity, snapshot.identity):
+                raise PatchConflict("This chat belongs to a different workspace.")
             _reset(work, snapshot)
             if dependencies:
                 self._dependencies.restore(root, work, snapshot)
