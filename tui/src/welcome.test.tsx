@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
-import { cubeArt, landingFrame } from "./cubes"
+import { landingFrame, sunset } from "./sunset"
 import type { WorkerEvent, WorkerRequest } from "./protocol"
 import type { SetupState } from "./setup"
 
@@ -91,12 +91,14 @@ test("the first prompt starts full width, shows panel shortcuts and yields to a 
     expect(frame).toContain("/work/cipher")
     expect(frame).toContain("test-model")
     expect(frame).toContain("Ctrl+N new")
-    expect(frame).toContain("┏━━━━╸  ━━┳━━")
-    expect(frame).toContain("█")
-    const row = frame.split("\n").findIndex(s => s.includes("┗━━━━╸"))
-    expect(row).toBeGreaterThan(15)
-    const cursor = app.captureSpans().lines[row].spans.find(s => s.text.trim() === "━━")
-    expect(cursor?.fg.toInts()).toEqual([255, 134, 46, 255])
+    expect(frame).toMatch(/[▀▄]/)
+    const lines = app.captureSpans().lines
+    const title = lines.filter(line => line.spans.some(span =>
+      span.text.includes("█") && span.fg.toInts().join() === "255,241,205,255"))
+    expect(title).toHaveLength(7)
+    // The H has two separate top serifs.
+    expect(title[0].spans.filter(span => span.text.includes("█"))).toHaveLength(7)
+    expect(title[1].spans.some(span => span.fg.toInts().join() === "197,26,16,255")).toBe(true)
     act(() => {
       app.emit({ type: "warning", message: "Context limit unknown. Use /compact." })
       app.resize(80, 24)
@@ -114,22 +116,24 @@ test("the first prompt starts full width, shows panel shortcuts and yields to a 
   } finally { await app.close() }
 })
 
-test("each colored cube cell stays solid when the terminal adds line spacing", () => {
-  for (const [width, height] of [[61, 47], [81, 33], [58, 27], [38, 9]]) {
+test("sunset frames fit the grid and use solid cells except on the outline of the rider", () => {
+  for (const [width, height] of [[170, 54], [156, 40], [121, 29], [80, 18], [40, 12], [33, 9]]) {
     for (const chat of [1, 2, 3, 4]) {
       for (let frame = 0; frame <= landingFrame; frame++) {
-        const art = cubeArt(width, height, chat, frame)!
+        const art = sunset(width, height, chat, frame)!
         expect(art.height).toBeLessThanOrEqual(height)
         expect(art.width).toBeLessThanOrEqual(width)
-        const cells = art.content.chunks.filter(chunk => chunk.text.trim())
-        expect(cells.length).toBeGreaterThan(0)
-        expect(cells.every(chunk => chunk.fg === chunk.bg && chunk.bg!.toInts()[0] > 0)).toBe(true)
+        const rows = art.content.chunks.map(chunk => chunk.text).join("").split("\n")
+        expect(rows).toHaveLength(art.height)
+        expect(rows.every(row => Bun.stringWidth(row) === width)).toBe(true)
+        expect(art.content.chunks.every(c => c.fg === c.bg ||
+          (/^[▀▄]+$/.test(c.text) && c.fg?.toInts().join() === "0,0,0,255"))).toBe(true)
       }
     }
   }
 })
 
-test("the cube drop pauses in the sidebar and releases its timer after landing", async () => {
+test("the sunset pauses in the sidebar and releases its timer when the sky settles", async () => {
   const original = process.env.CIPHER_REDUCED_MOTION
   process.env.CIPHER_REDUCED_MOTION = "0"
   const start = spyOn(globalThis, "setInterval")
@@ -137,7 +141,9 @@ test("the cube drop pauses in the sidebar and releases its timer after landing",
   try {
     const app = await launch("/work/cipher")
     try {
-      const first = await app.waitForFrame(f => f.includes("■ Message Cipher"))
+      await app.waitForFrame(f => f.includes("■ Message Cipher"))
+      const picture = () => app.captureSpans().lines.map(line => line.spans.map(span => [span.text, span.bg.toInts()]))
+      const first = picture()
       const before = start.mock.calls.findIndex(([, delay]) => delay === 80)
       expect(before).toBeGreaterThanOrEqual(0)
       act(() => app.mockInput.pressKey("\x02"))
@@ -151,8 +157,7 @@ test("the cube drop pauses in the sidebar and releases its timer after landing",
       })
       expect(stop).toHaveBeenCalledWith(start.mock.results[resumed].value)
       await app.renderOnce()
-      const picture = (frame: string) => frame.split("\n").filter(line => line.includes("█")).map(line => line.slice(25, 124))
-      expect(picture(app.captureCharFrame())).not.toEqual(picture(first))
+      expect(picture()).not.toEqual(first)
     } finally { await app.close() }
   } finally {
     start.mockRestore()
@@ -162,7 +167,7 @@ test("the cube drop pauses in the sidebar and releases its timer after landing",
   }
 })
 
-test("the orange stacks vary between new chats and stay with the draft across focus changes", async () => {
+test("the Western scenes vary between new chats and stay with the draft across focus changes", async () => {
   const original = process.env.CIPHER_REDUCED_MOTION
   process.env.CIPHER_REDUCED_MOTION = "1"
   const app = await launch("/work/cipher")
@@ -192,7 +197,7 @@ test("the orange stacks vary between new chats and stay with the draft across fo
   }
 })
 
-test("all four stacks use the top of tall panes and leave the input visible after a resize", async () => {
+test("all four sunsets use the top of tall panes and leave the input visible after a resize", async () => {
   const original = process.env.CIPHER_REDUCED_MOTION
   process.env.CIPHER_REDUCED_MOTION = "1"
   const app = await launch("/work/cipher")
@@ -204,13 +209,13 @@ test("all four stacks use the top of tall panes and leave the input visible afte
         await app.flush()
         const rows = app.captureCharFrame().split("\n")
         const first = rows.findIndex(line => line.includes("█"))
-        expect(first).toBeGreaterThanOrEqual(1)
-        expect(first).toBeLessThanOrEqual(2)
+        expect(first).toBe(0)
+        expect(rows.some(line => /[▀▄]/.test(line))).toBe(true)
         expect(rows.at(height - 3)).toContain("■ Message Cipher")
         expect(rows.at(height - 1)).toContain("new")
         if (height >= 46) {
-          const bottom = rows.findIndex(line => line.includes("┗━━━━╸"))
-          expect(bottom).toBeGreaterThanOrEqual(height - 14)
+          const bottom = rows.findLastIndex(line => line.includes("█"))
+          expect(bottom).toBeGreaterThan(height * 0.6)
           expect(bottom).toBeLessThan(height - 6)
         }
       }
