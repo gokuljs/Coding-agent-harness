@@ -52,7 +52,7 @@ from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
 from coding_agent.microvm import IsolationUnavailable
 from coding_agent.microvm_policy import ISOLATION_REQUIRED
-from coding_agent import recovery
+from coding_agent import recovery, session_store
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.spending import BudgetExceeded
@@ -813,6 +813,15 @@ class AgentSession:
             self.proposal = recovery.remember(self.saved_id, self._tools.root, files, reason,
                                               local=local, blocked=blocked)
 
+    async def publish_patch(self, apply):
+        if not self.saved_id:
+            await apply()
+            return
+        async with session_store.publication_lock(self._tools.root):
+            recovery.mark_applying(self.saved_id)
+            await apply()
+            self.forget_patch()
+
     def forget_patch(self):
         if self.proposal:
             recovery.forget(self.saved_id)
@@ -841,10 +850,9 @@ class AgentSession:
                     live = await self._review_patch()
                     if not live or live.patch != patch.files:
                         raise ValueError("The guest changed during review. Reopen this conversation.")
-                await patch.apply()
+                await self.publish_patch(patch.apply)
                 if live:
                     self._tools.baseline = live.snapshot
-                self.forget_patch()
                 self._publication("applied", patch.files._changes)
                 self._message("assistant", "Applied the reviewed patch. Verification remains incomplete.")
                 return
@@ -1125,8 +1133,7 @@ class AgentSession:
                     self._require_unattended_guest()
                     if not self.verification or patch.snapshot != self.verification.observed_files:
                         raise ActionBlocked("The MicroVM workspace changed after verification.")
-                    await patch.apply()
-                    self.forget_patch()
+                    await self.publish_patch(patch.apply)
                     self.result.files_modified = patch.file_count
         except BudgetExceeded:
             raise

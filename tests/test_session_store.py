@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import sqlite3
@@ -60,6 +61,27 @@ class SessionStoreTest(unittest.TestCase):
         self.assertCountEqual([row["id"] for row in store.summaries(None)], snapshots)
         for key, expected in snapshots.items():
             self.assertEqual(store.read(key), expected)
+
+    def test_parallel_writers_check_the_same_baseline_inside_the_lock(self):
+        from coding_agent.microvm_patch import PatchConflict, build_patch
+        from coding_agent.microvm_workspace import FileEntry
+
+        async def create(path, value):
+            proposed = build_patch([], [FileEntry("file", 0o644, value).wire(path)])
+            async with store.publication_lock(self.project):
+                await asyncio.sleep(.01)
+                try:
+                    proposed.apply(self.project)
+                except PatchConflict:
+                    return False
+                return True
+
+        async def exercise():
+            return await asyncio.gather(create("one", b"a"), create("two", b"b"), create("one", b"c"))
+
+        self.assertEqual(sum(asyncio.run(exercise())), 2)
+        self.assertIn((self.project / "one").read_bytes(), (b"a", b"c"))
+        self.assertEqual((self.project / "two").read_bytes(), b"b")
 
     def test_session_lock_rejects_only_a_second_owner_and_releases_on_exit(self):
         key = "a" * 32

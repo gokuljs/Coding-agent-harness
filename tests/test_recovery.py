@@ -37,6 +37,63 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         recovery.forget(self.key)
         self.assertIsNone(recovery.load(self.key, self.root))
 
+    async def test_only_marked_writes_are_reconciled_and_fully_applied_ones_are_cleared(self):
+        saved = recovery.remember(self.key, self.root, self.patch, "Review")
+        await saved.apply()
+        self.assertEqual(recovery.load(self.key, self.root).files, self.patch)
+        recovery.mark_applying(self.key)
+        self.assertIsNone(recovery.load(self.key, self.root))
+        (self.root / "bin/tool").unlink()
+        self.assertIsNone(recovery.load(self.key, self.root))
+
+    async def test_interrupted_write_keeps_conflicts_and_only_reviews_unfinished_files(self):
+        original = FileEntry("file", 0o644, b"old")
+        updated = FileEntry("file", 0o644, b"new")
+        files = build_patch([original.wire("edit"), original.wire("delete")],
+                            [updated.wire("edit"), updated.wire("done"), updated.wire("next")])
+        recovery.remember(self.key, self.root, files, "Review")
+        recovery.mark_applying(self.key)
+        (self.root / "done").write_bytes(updated.data)
+        (self.root / "edit").write_text("user edit")
+        saved = recovery.load(self.key, self.root)
+        self.assertEqual([c.path for c in saved.files._changes], ["edit", "next"])
+        self.assertFalse((self.root / "next").exists())
+        with self.assertRaises(PatchConflict):
+            await saved.apply()
+        self.assertEqual((self.root / "edit").read_text(), "user edit")
+        (self.root / "done").write_text("later")
+        (self.root / "edit").write_bytes(original.data)
+        await recovery.load(self.key, self.root).apply()
+        self.assertEqual((self.root / "done").read_text(), "later")
+        self.assertEqual((self.root / "next").read_bytes(), updated.data)
+
+    async def test_interrupted_directory_changes_pin_new_parent_and_skip_removed_entries(self):
+        (self.root / "old/sub").mkdir(parents=True)
+        (self.root / "old/sub/file").write_text("old")
+        work = TaskWorkspace(self.root)
+        self.addCleanup(work.close)
+        task = work.prepare()
+        (task / "new/sub").mkdir(parents=True)
+        (task / "old/sub/file").unlink()
+        (task / "old/sub").rmdir()
+        (task / "old").rmdir()
+        changes = work.changes()
+        recovery.remember(self.key, self.root, changes._files, "Review", local=changes)
+        recovery.mark_applying(self.key)
+        (self.root / "new").mkdir()
+        (self.root / "old/sub/file").unlink()
+        (self.root / "old/sub").rmdir()
+        saved = recovery.load(self.key, self.root)
+        self.assertEqual(saved.created, ("new/sub",))
+        self.assertEqual(saved.removed, ("old",))
+        self.assertTrue(saved.files.empty)
+        (self.root / "new").rename(self.root / "moved")
+        (self.root / "new").mkdir()
+        with self.assertRaises(PatchConflict):
+            await recovery.load(self.key, self.root).apply()
+        self.assertTrue((self.root / "old").is_dir())
+        self.assertFalse((self.root / "new/sub").exists())
+
     async def test_local_restores_empty_directories_and_checks_unreviewed_contents(self):
         (self.root / "obsolete").mkdir()
         (self.root / "obsolete/file").write_text("old")
@@ -69,6 +126,7 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         (self.root / "bin").rename(self.root / "old")
         (self.root / "bin").mkdir()
         recovery.remember(self.key, self.root, changes._files, "Conflict", local=changes)
+        recovery.mark_applying(self.key)
         with self.assertRaises(PatchConflict):
             await recovery.load(self.key, self.root).apply()
         self.assertFalse((self.root / "bin/tool").exists())

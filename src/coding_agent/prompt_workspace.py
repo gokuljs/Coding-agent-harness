@@ -103,8 +103,7 @@ class PromptWorkspace:
             raise PatchConflict("Publication declined. No changes were applied.")
         # The patch owns the exact bytes that were checked. Do not re-read
         # the private tree after approval or silently rebase onto user edits.
-        patch.apply()
-        session.forget_patch()
+        await session.publish_patch(lambda: _blocking(patch.apply))
         session.result.files_modified = patch.file_count
         session._publication("applied", patch._files._changes, verified=session.result.verification == "pass")
         return ""

@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 from . import session_store
 from .local_actions import _blocking
 from .microvm_patch import PatchConflict, WorkspacePatch, build_patch
-from .microvm_workspace import MAX_WORKSPACE_FILES, WorkspaceError, exportable, open_parent, path_parts
+from .microvm_workspace import MAX_WORKSPACE_FILES, WorkspaceError, exportable, open_parent, path_parts, read_entry
 from .task_workspace import TaskChanges, TaskWorkspace, _directory, _Snapshot
 from .workspace_identity import Identity
 
@@ -30,8 +30,8 @@ def _identity(info):
     return (info.st_dev, info.st_ino) if info else None
 
 
-def _directories(files, created, removed):
-    paths = {change.path for change in files._changes}
+def _directories(changes, created, removed):
+    paths = {change.path for change in changes}
     dirs = set(created) | set(removed)
     if (len(dirs) != len(created) + len(removed) or len(dirs) > MAX_WORKSPACE_FILES
             or any(not exportable(path_parts(path)) for path in dirs)):
@@ -111,7 +111,7 @@ def _proposal(root: Path, record: _Record) -> Proposal:
     # patches. Never trust a separately stored preview or filesystem path.
     files = build_patch(record.before, record.after)
     created, removed = record.created, record.removed
-    if (_directories(files, created, removed) != record.parents.keys()
+    if (_directories(files._changes, created, removed) != record.parents.keys()
             or any(record.parents[path] is not None for path in created)
             or any(record.parents[path] is None for path in removed)):
         raise WorkspaceError("Invalid directory identities in the saved proposal.")
@@ -120,6 +120,63 @@ def _proposal(root: Path, record: _Record) -> Proposal:
 
 def _table(db):
     db.execute("CREATE TABLE IF NOT EXISTS pending (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS pending_writes (session_id TEXT PRIMARY KEY)")
+
+
+def mark_applying(session_id: str) -> None:
+    """Commit the marker before touching the checkout, without rewriting the file blobs."""
+    with session_store.connect() as db:
+        _table(db)
+        result = db.execute("INSERT OR REPLACE INTO pending_writes SELECT session_id FROM pending WHERE session_id=?",
+                            (session_id,))
+        if not result.rowcount:
+            raise PatchConflict("The saved proposal is no longer available.")
+
+
+def _matches_after(fd, change):
+    try:
+        with open_parent(fd, change.parts) as parent:
+            limit = len(change.after.data) if change.after else 0
+            return read_entry(parent, change.parts[-1], limit=limit) == change.after
+    except FileNotFoundError:
+        return change.after is None
+    except (OSError, WorkspaceError):
+        # Unsafe, inaccessible or larger files remain conflicts against the
+        # original baseline. Never adopt their current contents as reviewed.
+        return False
+
+
+def _remaining(proposal: Proposal, record: _Record) -> _Record | None:
+    if proposal.blocked:
+        return record
+    try:
+        current = _inspect(proposal.root, proposal.expected, record.parents)
+    except PatchConflict:
+        return record
+    removed = set(record.removed)
+    for path, expected in record.parents.items():
+        if expected is not None and _identity(current.get(path)) != expected:
+            if path not in removed or path in current:
+                return record  # An original parent was replaced. Keep the conflict.
+    with _directory(proposal.root, proposal.expected) as fd:
+        changes = [c for c in proposal.files._changes if not _matches_after(fd, c)]
+    created = tuple(path for path in record.created if path not in current)
+    removed = tuple(path for path in record.removed if path in current)
+    if not (changes or created or removed):
+        return None
+    # Pin any directories already created by the interrupted write. The next
+    # approval must still see these exact parents and the original file bytes.
+    paths = _directories(changes, created, removed)
+    parents = {p: _identity(current.get(p)) for p in paths}
+    if (len(changes) == proposal.files.file_count and parents == record.parents
+            and created == record.created and removed == record.removed):
+        return record
+    pending = {c.path for c in changes}
+    return record.model_copy(update={
+        "before": [entry for entry in record.before if entry["path"] in pending],
+        "after": [entry for entry in record.after if entry["path"] in pending],
+        "parents": parents, "created": created, "removed": removed,
+    })
 
 
 def remember(session_id: str, root: Path, patch: WorkspacePatch, reason: str, *,
@@ -127,7 +184,7 @@ def remember(session_id: str, root: Path, patch: WorkspacePatch, reason: str, *,
     session_store.directory(root)
     created = local._created if local else ()
     removed = local._removed if local else ()
-    paths = _directories(patch, created, removed)
+    paths = _directories(patch._changes, created, removed)
     if local:
         task = local._task
         if task.root != root or task._before is None or task._action != local._action:
@@ -147,6 +204,7 @@ def remember(session_id: str, root: Path, patch: WorkspacePatch, reason: str, *,
     with session_store.connect() as db:
         _table(db)
         db.execute("INSERT OR REPLACE INTO pending VALUES (?, ?)", (session_id, record.model_dump_json()))
+        db.execute("DELETE FROM pending_writes WHERE session_id=?", (session_id,))
     return proposal
 
 
@@ -154,17 +212,30 @@ def load(session_id: str, root: Path) -> Proposal | None:
     session_store.directory(root)
     with session_store.connect() as db:
         _table(db)
-        row = db.execute("SELECT payload FROM pending WHERE session_id=?", (session_id,)).fetchone()
+        row = db.execute("SELECT payload, pending_writes.session_id FROM pending "
+                         "LEFT JOIN pending_writes USING(session_id) WHERE pending.session_id=?", (session_id,)).fetchone()
     if row is None:
         return None
     try:
         record = _Record.model_validate_json(row[0])
     except ValidationError:
         raise WorkspaceError("Cannot read the saved proposal.") from None
-    return _proposal(root, record)
+    proposal = _proposal(root, record)
+    if row[1] is None:
+        return proposal
+    remaining = _remaining(proposal, record)
+    with session_store.connect() as db:
+        if remaining is None:
+            db.execute("DELETE FROM pending WHERE session_id=?", (session_id,))
+        elif remaining is not record:
+            proposal = _proposal(root, remaining)
+            db.execute("UPDATE pending SET payload=? WHERE session_id=?", (remaining.model_dump_json(), session_id))
+        db.execute("DELETE FROM pending_writes WHERE session_id=?", (session_id,))
+    return proposal if remaining else None
 
 
 def forget(session_id: str) -> None:
     with session_store.connect() as db:
         _table(db)
+        db.execute("DELETE FROM pending_writes WHERE session_id=?", (session_id,))
         db.execute("DELETE FROM pending WHERE session_id=?", (session_id,))

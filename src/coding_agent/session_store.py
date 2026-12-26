@@ -1,5 +1,6 @@
 """Private conversation storage. Listing chats never deserializes a transcript."""
 
+import asyncio
 import fcntl
 import hashlib
 import json
@@ -8,7 +9,7 @@ import re
 import sqlite3
 import stat
 import time
-from contextlib import closing, contextmanager
+from contextlib import asynccontextmanager, closing, contextmanager
 from pathlib import Path
 
 from .workspace_identity import SessionError, identity
@@ -60,6 +61,27 @@ def session_lock(session_id):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise SessionError("This session is already open.") from None
+            yield
+        finally:
+            os.close(fd)
+
+
+@asynccontextmanager
+async def publication_lock(project: Path):
+    """Serialize the final version check and write, never model or verification work."""
+    device, inode = identity(project)
+    with lifecycle():
+        path = directory(project) / f"publish-{device}-{inode}.lock"
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            while True:
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    await asyncio.sleep(.015)
+            if identity(project) != (device, inode):
+                raise SessionError("The destination folder changed while waiting to publish.")
             yield
         finally:
             os.close(fd)
