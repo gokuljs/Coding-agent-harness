@@ -1,6 +1,7 @@
 """Private conversation storage. Listing chats never deserializes a transcript."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -78,7 +79,7 @@ def connect():
             os.close(fd)
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             version, = db.execute("PRAGMA user_version").fetchone()
-            if version in (0, 1):
+            if version in (0, 1, 2):
                 # Existing chats gain a preview on their next save. Never read or
                 # rewrite their transcripts to upgrade the schema at launch.
                 db.executescript("""
@@ -91,13 +92,33 @@ def connect():
                     CREATE INDEX IF NOT EXISTS recent_chats ON chats(project, updated DESC, id DESC);
                     CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, data TEXT NOT NULL);
                     CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, messages TEXT NOT NULL);
-                    PRAGMA user_version=2;
+                    CREATE TABLE IF NOT EXISTS prompt_receipts (
+                        session_id TEXT NOT NULL, request_id TEXT NOT NULL, digest BLOB NOT NULL,
+                        PRIMARY KEY (session_id, request_id)
+                    );
+                    PRAGMA user_version=3;
                     COMMIT;
                 """)
-            elif version != 2:
+            elif version != 3:
                 raise SessionError("This history needs a newer version of Cipher.")
             db.row_factory = sqlite3.Row
             yield db
+
+
+def claim_prompt(session_id: str, request_id: str, text: str) -> bool:
+    """Claim a validated prompt once, without storing a second copy of its text."""
+    digest = hashlib.sha256(text.encode()).digest()
+    key = session_id, request_id
+    with connect() as db:
+        cursor = db.execute("INSERT OR IGNORE INTO prompt_receipts VALUES (?, ?, ?)", (*key, digest))
+        if cursor.rowcount:
+            return True
+        previous, = db.execute(
+            "SELECT digest FROM prompt_receipts WHERE session_id=? AND request_id=?", key
+        ).fetchone()
+        if previous != digest:
+            raise SessionError("This request ID already belongs to another message.")
+        return False
 
 
 def _excerpts(messages):

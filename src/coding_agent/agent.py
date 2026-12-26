@@ -335,8 +335,11 @@ class AgentSession:
         if message.get("type") == "command":
             self._start_command(message.get("name"), message.get("argument", ""))
             return
-        waiting_prompt = self._command == "compact" and message.get("type") == "prompt"
-        if self._command and message.get("type") != "approval" and not waiting_prompt:
+        if message.get("type") == "prompt":
+            if error := self.queue_prompt(message):
+                self._error(error)
+            return
+        if self._command and message.get("type") != "approval":
             self._send({"type": "error", "message": "Finish the current command before sending a message."})
             return
         if message.get("type") == "steer" and "task_id" in message:
@@ -366,7 +369,7 @@ class AgentSession:
                 self._reviewing_patch = True
                 self._task = asyncio.create_task(self._drain(review_patch=True))
             return
-        if kind not in ("prompt", "steer"):
+        if kind != "steer":
             self._error("Unknown input message.")
             return
 
@@ -375,29 +378,39 @@ class AgentSession:
             self._error("Enter a message before sending it.")
             return
 
-        if kind == "steer":
-            if self._reviewing_patch:
-                self._error("Approve or deny the patch review before steering.")
-                return
-            if self._task is None:
-                self._error("Steering requires an active run.")
-                return
-            if "task_id" in message:
-                key = message["task_id"]
-                if (not self._in_turn or not isinstance(key, str) or not self._supervisor
-                        or not self._supervisor.scheduler.steer(key, text)):
-                    self._error("Choose an active assignment from /agents.")
-                else:
-                    self._emit({"type": "steering_applied", "text": text})
-                return
-            self._steering.append(text)
-            self._emit(
-                {"type": "queued", "kind": "steer", "count": len(self._steering), "text": text}
-            )
-            if self._approval is not None and not self._approval[1].done():
-                self._approval[1].set_result("steered")
+        if self._reviewing_patch:
+            self._error("Approve or deny the patch review before steering.")
             return
+        if self._task is None:
+            self._error("Steering requires an active run.")
+            return
+        if "task_id" in message:
+            key = message["task_id"]
+            if (not self._in_turn or not isinstance(key, str) or not self._supervisor
+                    or not self._supervisor.scheduler.steer(key, text)):
+                self._error("Choose an active assignment from /agents.")
+            else:
+                self._emit({"type": "steering_applied", "text": text})
+            return
+        self._steering.append(text)
+        self._emit(
+            {"type": "queued", "kind": "steer", "count": len(self._steering), "text": text}
+        )
+        if self._approval is not None and not self._approval[1].done():
+            self._approval[1].set_result("steered")
 
+    def queue_prompt(self, message: dict[str, Any], claim: Callable[[str], bool] | None = None) -> str | None:
+        """Return a refusal or accept once, without yielding between claim and enqueue."""
+        if self._closed:
+            return "This session is closed."
+        if self._command and self._command != "compact":
+            return "Finish the current command before sending a message."
+        text = message.get("text")
+        if not isinstance(text, str) or not text.strip():
+            return "Enter a message before sending it."
+        if claim and not claim(text):
+            return None
+        self._record("input", {"message": message})
         self._prompts.append(text)
         self._trace(lambda t: t.queue_prompt())
         if self._task is None:
@@ -406,6 +419,7 @@ class AgentSession:
             self._emit(
                 {"type": "queued", "kind": "prompt", "count": len(self._prompts), "text": text}
             )
+        return None
 
     def _start_command(self, name: object, argument: object) -> None:
         if name in ("feedback", "checks", "diagnostics") and self.feedback:
