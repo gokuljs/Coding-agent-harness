@@ -7,7 +7,6 @@ import math
 import os
 import pty
 import select
-import signal
 import statistics
 import struct
 import subprocess
@@ -110,8 +109,8 @@ def trial(home, project, count, submit=False):
         return times
     finally:
         if process.poll() is None:
-            os.write(master, b"\x03")
-            deadline = monotonic() + .6
+            os.write(master, b"\x1b\x03")
+            deadline = monotonic() + 2
             while process.poll() is None and monotonic() < deadline:
                 if select.select([master], [], [], .02)[0]:
                     try:
@@ -120,10 +119,7 @@ def trial(home, project, count, submit=False):
                     except OSError:
                         break
             if process.poll() is None:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
+                process.kill()
                 process.wait(timeout=5)
         os.close(master)
 
