@@ -1,4 +1,5 @@
 import asyncio
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -44,6 +45,25 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(e["type"] == "approval_required" for e in self.events))
         self.assertFalse(self.session._approve_all)
         return result
+
+    async def test_chat_keeps_its_own_versions_across_turns(self):
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(self.base / "state")))
+        self.session.restore_proposal("3" * 32)
+        original = self.root / "one.md"
+        original.write_text("before")
+        result = await self.perform(ToolCallPart("read", {"path": "one.md"}))
+        self.assertEqual(result.outcome, "completed", result.message)
+        original.write_text("another chat")
+        for value in ("first", "second"):
+            result = await self.perform(ToolCallPart("write", {"path": "two.md", "content": value}))
+            self.assertEqual(result.outcome, "completed", result.message)
+            self.assertEqual((self.root / "two.md").read_text(), value)
+        await self.perform(ToolCallPart("read", {"path": "one.md"}))
+        self.assertIn("before", self.session._history[-2].parts[0].content)
+        result = await self.perform(ToolCallPart("write", {"path": "one.md", "content": "late"}))
+        self.assertEqual(result.error_type, "PublicationFailed", result.message)
+        self.assertIsNotNone(self.session.proposal)
+        self.assertEqual(original.read_text(), "another chat")
 
     async def test_sandboxed_edits_and_commands_need_no_prompt(self):
         result = await self.perform(

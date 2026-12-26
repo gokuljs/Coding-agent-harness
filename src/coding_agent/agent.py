@@ -219,6 +219,7 @@ class AgentSession:
         self._workspace: PromptWorkspace | None = None
         self._pending_patch: PendingPatch | None = None
         self.saved_id: str | None = None
+        self.local_snapshot = None
         self.proposal: recovery.Proposal | None = None
         self._specialist = False
         self._supervisor: Supervisor | None = None
@@ -820,6 +821,9 @@ class AgentSession:
         async with session_store.publication_lock(self._tools.root):
             recovery.mark_applying(self.saved_id)
             await apply()
+            if self.local_snapshot is not None:
+                patch = self.proposal
+                self.local_snapshot.advance(self._tools.root, patch.files, patch.created, patch.removed)
             self.forget_patch()
 
     def forget_patch(self):
@@ -1426,6 +1430,9 @@ class AgentSession:
                 if self._local and self.verification and not self._specialist:
                     staged = name in {"write", "edit", "bash"} or (
                         name == "delegate" and self._supervisor and self._supervisor.may_write(arguments))
+                    if self.saved_id and name in {"read", "grep", "glob", "delegate", "service", "terminal",
+                                                  "review_integration", LANGUAGE_TOOL.name}:
+                        staged = True
                     if staged and not self._workspace:
                         work = PromptWorkspace(self)
                         try:

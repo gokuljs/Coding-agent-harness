@@ -46,7 +46,9 @@ class PromptWorkspace:
     async def enter(self, session: "AgentSession"):
         if not os.path.samestat(self.local.dependencies.identity, self.work.root.stat()):
             raise PatchConflict("The selected folder was replaced. Start a new session.")
-        await _blocking(self.work.prepare)
+        await _blocking(self.work.prepare, baseline=session.local_snapshot)
+        if session.saved_id:
+            session.local_snapshot = self.work._before
         local = LocalActions(WorkspaceTools(self.work.path), session._review_changes, private=True)
         session._local = local
         session._services.root = self.work.path
