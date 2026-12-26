@@ -1,9 +1,9 @@
-"""Read-only, bounded previews for the selected session's Git changes."""
+"""Bounded previews for a session's pending patch or Git changes."""
 
 import json
 import os
 
-from .microvm_patch import _Change, _preview_change
+from .microvm_patch import WorkspacePatch, _Change, _preview_change
 from .microvm_workspace import FileEntry, WorkspaceError, exportable, open_parent, path_parts, read_entry
 from .sessions import fingerprint
 from .trace_payloads import _mask_text
@@ -80,7 +80,15 @@ def _preview(data, path, folder, base, committed, index, merged):
     if path in merged:
         sections.append(("Merged", blob(base.get(path)), tip))
     sections.extend([("Staged", tip, staged), ("Working tree", staged, current)])
-    before = sections[0][1]
+    record = data.publications.get(path)
+    published = (record is not None and record.verified and record.before == fingerprint(tip)
+                 and record.after == fingerprint(current))
+    owned = tip == staged and ((path in merged and tip == current) or published)
+    return _row(path, parts, sections, owned)
+
+
+def _row(path, parts, sections, owned):
+    before, current = sections[0][1], sections[-1][2]
     status = "A" if before is None and current is not None else "D" if before and current is None else "M"
     patches = []
     additions = deletions = 0
@@ -88,17 +96,55 @@ def _preview(data, path, folder, base, committed, index, merged):
         if old == new:
             continue
         patch = _preview_change(_Change(path, parts, old, new), 3)
-        patches.append(f"{name}\n{patch}")
+        patches.append(f"{name}\n{patch}" if name else patch)
         # Count the displayed stages before truncation, excluding the file headers.
         body = patch.partition("\n@@ ")[2]
         additions += body.count("\n+")
         deletions += body.count("\n-")
-    record = data.publications.get(path)
-    published = (record is not None and record.verified and record.before == fingerprint(tip)
-                 and record.after == fingerprint(current))
-    owned = tip == staged and ((path in merged and tip == current) or published)
     return {"path": path, "text": _mask_text("\n".join(patches)).expandtabs(4), "owned": owned,
             "status": status, "additions": additions, "deletions": deletions}
+
+
+def _bounded(paths, preview, **metadata):
+    rows = []
+    truncated = False
+    remaining = _LIMIT - len(json.dumps({**metadata, "files": [], "truncated": False}))
+    for path in paths:
+        if len(rows) >= _MAX_FILES:
+            truncated = True
+            break
+        try:
+            row = preview(path)
+        except (ValueError, OSError):
+            row = dict(path=path, text="Preview unavailable for this size or file type.", owned=False)
+            truncated = True
+        if len(json.dumps(row)) + 2 > remaining:
+            truncated = True
+            row["text"] = row["text"][:max(0, (remaining - 1024) // 12)] + "\n[Preview truncated]"
+        remaining -= len(json.dumps(row)) + 2
+        if remaining < 0:
+            break
+        rows.append(row)
+    return {**metadata, "files": rows, "truncated": truncated}
+
+
+def patch_preview(patch: WorkspacePatch) -> dict:
+    """Show the saved before/after bytes without consulting the live folder."""
+    visible = {}
+    for change in patch._changes:
+        if _visible(change.path):
+            visible[change.path] = change
+            if len(visible) > _MAX_FILES:
+                break
+
+    def preview(path):
+        change = visible[path]
+        for entry in (change.before, change.after):
+            if entry and (entry.kind != "file" or len(entry.data) > _MAX_BLOB):
+                raise WorkspaceError("Cannot preview this file.")
+        return _row(path, change.parts, [("", change.before, change.after)], False)
+
+    return _bounded(visible, preview, pending=True)
 
 
 def changes(data) -> dict:
@@ -121,29 +167,13 @@ def changes(data) -> dict:
     paths = sorted(p for p in paths if _visible(p))
     if not paths:
         return {"branch": label, "files": [], "truncated": False}
-    truncated = len(paths) > _MAX_FILES
-    paths = paths[:_MAX_FILES]
-    wanted = set(paths)
+    wanted = set(paths[:_MAX_FILES])
     base = _objects(root, wanted, data.base_commit) if merged else {}
     committed = _objects(root, wanted, commit) if commit else {}
     index = _objects(root, wanted)
-    rows = []
-    remaining = _LIMIT - 64 - len(json.dumps(label))
     folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        for path in paths:
-            try:
-                row = _preview(data, path, folder, base, committed, index, merged)
-            except (ValueError, OSError):
-                row = dict(path=path, text="Preview unavailable for this size or file type.", owned=False)
-                truncated = True
-            if len(json.dumps(row)) + 2 > remaining:
-                truncated = True
-                row["text"] = row["text"][:max(0, (remaining - 1024) // 12)] + "\n[Preview truncated]"
-            remaining -= len(json.dumps(row)) + 2
-            if remaining < 0:
-                break
-            rows.append(row)
+        return _bounded(paths, lambda path: _preview(data, path, folder, base, committed, index, merged),
+                        branch=label)
     finally:
         os.close(folder)
-    return {"branch": label, "files": rows, "truncated": truncated}

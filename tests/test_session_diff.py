@@ -1,6 +1,10 @@
 import json
+import unittest
 
 from coding_agent import sessions
+from coding_agent.microvm_patch import _diff_entries
+from coding_agent.microvm_workspace import FileEntry
+from coding_agent.session_diff import patch_preview
 from tests.test_session_integration import integrate, publish
 from tests.test_session_worktrees import Repository, git
 
@@ -8,6 +12,45 @@ from tests.test_session_worktrees import Repository, git
 def inspect(saved):
     from coding_agent.session_diff import changes
     return changes(saved.data)
+
+
+class PendingPreview(unittest.TestCase):
+    def test_saved_changes_show_counts_without_a_checkout_or_git(self):
+        old = FileEntry("file", 0o644, b"old\n")
+        new = FileEntry("file", 0o644, b"new\n")
+        patch = _diff_entries({"edit": old, "delete": old}, {"edit": new, "add": new}, context=3)
+        result = patch_preview(patch)
+        self.assertTrue(result["pending"])
+        self.assertFalse(result["truncated"])
+        self.assertNotIn("branch", result)
+        self.assertFalse(any(row["owned"] for row in result["files"]))
+        self.assertEqual([(r["path"], r["status"], r["additions"], r["deletions"]) for r in result["files"]],
+                         [("add", "A", 1, 0), ("delete", "D", 0, 1), ("edit", "M", 1, 1)])
+        self.assertIn("-old\n+new", result["files"][2]["text"])
+
+    def test_saved_changes_hide_private_paths_and_mask_contents(self):
+        private = FileEntry("file", 0o644, b"private content")
+        files = {path: private for path in (".env", ".cipher/config", ".codex/memo", "bad\x1bpath")}
+        files["link"] = FileEntry("symlink", 0o777, b"private target")
+        files["binary"] = FileEntry("file", 0o644, b"\x00private data")
+        files["public"] = FileEntry("file", 0o644, b"token=hidden-value\n\x1b[31m")
+        result = patch_preview(_diff_entries({}, files, context=3))
+        self.assertEqual([row["path"] for row in result["files"]], ["binary", "link", "public"])
+        self.assertTrue(result["truncated"])
+        self.assertIn("[redacted]", str(result))
+        for text in ("private", "hidden-value", "\x1b", ".cipher", ".env"):
+            self.assertNotIn(text, str(result))
+
+    def test_saved_changes_limit_file_count_and_json_size(self):
+        rows = {str(i): FileEntry("file", 0o644, b"x") for i in range(101)}
+        result = patch_preview(_diff_entries({}, rows, context=3))
+        self.assertTrue(result["truncated"])
+        self.assertEqual(len(result["files"]), 100)
+        big = FileEntry("file", 0o644, ('"🐍' * 24000).encode())
+        result = patch_preview(_diff_entries({}, {"big": big}, context=3))
+        self.assertTrue(result["truncated"])
+        self.assertLessEqual(len(json.dumps(result).encode()), 128 * 1024)
+        self.assertIn("[Preview truncated]", result["files"][0]["text"])
 
 
 class SessionDiff(Repository):

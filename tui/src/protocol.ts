@@ -114,7 +114,7 @@ export type ChangedFile = {
 export type WorkerEvent =
   | { type: "recent_messages"; messages: { role: "user" | "assistant"; text: string }[] }
   | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
-  | { type: "changes"; branch?: string; files: ChangedFile[]; truncated: boolean; error?: boolean }
+  | { type: "changes"; branch?: string; pending?: boolean; files: ChangedFile[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }
   | { type: "session_opened"; id: string; workspace: string; original_workspace?: string; model: string; title?: string }
   | Agent
@@ -196,8 +196,10 @@ export function parseWorkerEvent(line: string): WorkerEvent {
     }
     case "changes":
       if (!Array.isArray(data.files) || data.files.length > 100 || typeof data.truncated !== "boolean") break
+      if (data.pending !== undefined && typeof data.pending !== "boolean") break
       return {
         type: data.type, truncated: data.truncated, error: data.error === true,
+        ...(data.pending !== undefined && { pending: data.pending }),
         ...(data.branch !== undefined && { branch: string("branch") }),
         files: data.files.map((file): ChangedFile => {
           if (!file || typeof file.path !== "string" || typeof file.text !== "string" || typeof file.owned !== "boolean")
