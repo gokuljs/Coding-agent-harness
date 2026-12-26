@@ -3,7 +3,7 @@ import { useKeyboard } from "@opentui/react"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { colors, visibleText } from "./display"
 import { BoxLoader } from "./loader"
-import type { ExecutionMode, WorkerEvent } from "./protocol"
+import { HISTORY_PAGE, type ExecutionMode, type WorkerEvent } from "./protocol"
 import type { WorkerStatus } from "./header"
 import type { StartWorker, WorkerConnection } from "./worker"
 
@@ -40,7 +40,7 @@ export interface Chat {
 }
 
 export type WorkerFactory = (folder: string, resume?: string, execution?: ExecutionMode, eager?: boolean) => StartWorker
-export const HISTORY_PAGE = 64
+export { HISTORY_PAGE }
 export type History = (workspace: string, offset?: number, toEnd?: boolean) => Promise<SavedChat[]>
 
 export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | undefined {

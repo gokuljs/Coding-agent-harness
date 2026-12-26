@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
-import { parseWorkerEvent, type WorkerEvent, type WorkerRequest } from "./protocol"
-import { HISTORY_PAGE, type History, type SavedChat } from "./sessions"
+import { HISTORY_PAGE, parseWorkerEvent, type WorkerEvent, type WorkerRequest } from "./protocol"
+import type { History, SavedChat } from "./sessions"
 import type { SetupState } from "./setup-request"
 
 export interface WorkerConnection {

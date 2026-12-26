@@ -1,3 +1,5 @@
+export const HISTORY_PAGE = 64
+
 export const commands = ["context", "feedback", "verify", "checks", "diagnostics", "trust", "memory", "skills", "microcompact", "compact", "clear", "exit"] as const
 
 export type WorkerRequest =
