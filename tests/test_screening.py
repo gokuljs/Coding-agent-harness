@@ -3,7 +3,21 @@
 import json
 import unittest
 
-from coding_agent.trace_screen import screen_transcript
+from coding_agent.redaction import contains_credentials, mask, mask_text
+from coding_agent.screening import screen_transcript
+
+
+class CredentialMasking(unittest.TestCase):
+    def test_local_output_and_structured_history_hide_tokens(self):
+        data = {"clientToken": "hidden", "input_tokens": 8, "text": "API_KEY=secret"}
+        self.assertTrue(contains_credentials(data))
+        self.assertEqual(mask(data), {"clientToken": "[redacted]", "input_tokens": 8, "text": "API_KEY=[redacted]"})
+        self.assertEqual(json.loads(mask_text(json.dumps(data))), mask(data))
+        self.assertFalse(contains_credentials({"input_tokens": 8}))
+
+    def test_token_flags_cover_prefixed_names(self):
+        flags = ["--access-token", "never-share", "--refresh_token", "another-secret"]
+        self.assertEqual(screen_transcript(flags), ["--access-token", "[redacted]", "--refresh_token", "[redacted]"])
 
 
 class TranscriptScreen(unittest.TestCase):

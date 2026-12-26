@@ -7,7 +7,7 @@ import re
 from itertools import pairwise
 from typing import Any
 
-from .trace_payloads import _CREDENTIAL_NAME, _MASKED, _SECRET, _structured_text
+from .redaction import _CREDENTIAL_NAME, _MASKED, _SECRET, _structured_text
 
 
 # Include values on the following line, quoted shell assignments, and CLI flags.

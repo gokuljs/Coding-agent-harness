@@ -13,7 +13,7 @@ from pathlib import Path
 
 from ..microvm_patch import WorkspacePatch
 from ..microvm_workspace import FileEntry, open_parent, read_entry
-from ..trace_payloads import _mask_text
+from ..redaction import mask_text
 from .corrections import temporary, verified_lessons
 from .extraction import Suggestion, prompt_and_exclusions, redact, suggestions
 from .markdown import DIRECTORY, INDEX, MAX_FILE_BYTES, proposal
@@ -156,7 +156,7 @@ class ProjectMemory:
         if startup:
             text = "".join(text.splitlines(keepends=True)[:200])
         try:
-            text = _mask_text(text) if parts == ("AGENTS.md",) else redact(text)
+            text = mask_text(text) if parts == ("AGENTS.md",) else redact(text)
         except RecursionError:
             raise ValueError("The file contains deeply nested data.") from None
         return "".join(c for c in text if c.isprintable() or c in "\n\r\t")

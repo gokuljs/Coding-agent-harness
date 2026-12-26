@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import math
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from time import monotonic
@@ -13,10 +15,32 @@ from pydantic_ai.messages import ModelResponse
 from pydantic_ai.usage import RequestUsage
 
 from .context.limits import ModelLimits
-from .trace_payloads import _price, model_label
+from .redaction import mask_text
 
 if TYPE_CHECKING:
     from .microvm import MicroVMTools
+
+
+def _price(response: ModelResponse) -> tuple[float, str] | None:
+    """Prefer an available USD cost. Only estimate when we have measurable usage."""
+    try:
+        if response.usage.cost is not None:
+            amount, source = float(response.usage.cost), "usage"
+        elif response.usage.total_tokens and response.provider_name and not response.usage.unmeasured_requests:
+            amount, source = float(response.cost().total_price), "estimate"
+        else:
+            return None
+    except Exception:
+        # Continue counting tokens when model pricing is unavailable.
+        return None
+    return (amount, source) if math.isfinite(amount) and amount >= 0 else None
+
+
+def model_label(value: str | None) -> str | None:
+    """Keep credentials and unexpected text out of saved usage labels."""
+    if value and re.fullmatch(r"[a-zA-Z0-9_./:@+-]{1,160}", value) and mask_text(value) == value:
+        return value
+    return None
 
 
 class BudgetExceeded(RuntimeError):

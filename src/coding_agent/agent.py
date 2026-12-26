@@ -59,7 +59,7 @@ from coding_agent.spending import BudgetExceeded
 from coding_agent.supervisor import Supervisor
 from coding_agent.tools import CommandResult, ToolArgumentError, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
-from coding_agent.trace_payloads import contains_credentials
+from coding_agent.redaction import contains_credentials
 
 
 class InputLimitExceeded(ValueError):

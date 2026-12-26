@@ -15,7 +15,7 @@ from .conversation_titles import conversation_title
 from .feedback.state import CheckResult, Run
 from . import session_store as store
 from .session_store import summaries as list_sessions
-from .trace_payloads import _mask
+from .redaction import mask
 from .worktrees import SessionError, Workspace, checkout_root, identity, reserve, validate_workspace
 
 
@@ -177,8 +177,8 @@ class SessionFile:
         self.data.refresh_title()
         payload = self.data.model_dump(mode="json")
         # Keep credentials and permissions out of resumable conversation history.
-        payload["messages"] = _mask(payload["messages"])
-        payload["checks"] = _mask(payload["checks"])
+        payload["messages"] = mask(payload["messages"])
+        payload["checks"] = mask(payload["checks"])
         Snapshot.model_validate(payload)
         try:
             store.save(self.id, payload)

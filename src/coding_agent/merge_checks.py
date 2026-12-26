@@ -12,7 +12,7 @@ from .feedback.verification import assess
 from .local_actions import _blocking
 from .microvm import MicroVMTools
 from .microvm_workspace import collect_workspace, decode_manifest, exportable, path_parts
-from .trace_payloads import _mask_text
+from .redaction import mask_text
 
 
 async def _sync_fork(session, guest, access, target):
@@ -36,7 +36,7 @@ async def _sync_fork(session, guest, access, target):
         if not tool.approval:
             return False
         decision = await session._request_approval(
-            name, "Prepare a temporary AWS copy for merge checks.\n" + _mask_text(tool.approval),
+            name, "Prepare a temporary AWS copy for merge checks.\n" + mask_text(tool.approval),
             tool_call_id=uuid4().hex,
         )
         if decision != "approved":

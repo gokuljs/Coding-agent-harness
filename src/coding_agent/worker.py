@@ -33,7 +33,7 @@ from coding_agent.sessions import SessionError, list_sessions, open_session
 from coding_agent.settings import load_settings
 from coding_agent.telemetry import Invocation, SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
-from coding_agent.trace_payloads import _mask_text
+from coding_agent.redaction import mask_text
 from coding_agent.workspace_identity import identity
 
 
@@ -81,7 +81,7 @@ def _emit(event: dict[str, Any]) -> None:
 
 
 def _sandbox_activity(label: str, text: str) -> None:
-    masked = _mask_text(text)
+    masked = mask_text(text)
     if len(masked) > 15000:
         masked = masked[:15000] + "\n[Activity truncated]"
     _emit({"type": "sandbox_activity", "label": label, "text": masked})

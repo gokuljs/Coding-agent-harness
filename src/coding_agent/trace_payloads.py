@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
-import math
-import re
 from typing import TYPE_CHECKING, Any
 
 from opentelemetry.util.types import AttributeValue
+
+from .redaction import mask
+from .spending import _price, model_label
 
 if TYPE_CHECKING:
     from pydantic_ai.messages import ModelResponse
@@ -17,33 +18,12 @@ PAYLOAD_PART_BYTES = 64 * 1024
 _NATIVE_ATTRIBUTE_BYTES = 64 * 1024
 _NATIVE_TEXT_BYTES = 4 * 1024
 _OVERFLOW = "[See the ordered Cipher transcript parts for the complete content.]"
-_MASKED = "[redacted]"
 _USAGE_ATTRIBUTES = {
     "gen_ai.usage.input_tokens",
     "gen_ai.usage.output_tokens",
     "gen_ai.usage.cache_creation.input_tokens",
     "gen_ai.usage.cache_read.input_tokens",
 }
-_CREDENTIAL_NAME = (
-    r"(?:authorization|password|passwd|passphrase|cookie|credentials?|"
-    r"(?:api|private|signing|hmac)[._-]?key|(?:access|refresh|bearer|logfire)[._-]?token|"
-    r"token|secret)"
-)
-_CREDENTIAL_KEY = re.compile(rf"(?:^|[._-]){_CREDENTIAL_NAME}(?:$|[._-])", re.IGNORECASE)
-_ASSIGNMENT = re.compile(
-    rf"(?P<label>(?<![A-Za-z0-9]){_CREDENTIAL_NAME}[\"']?[ \t]*[:=][ \t]*)"
-    r"(?:\[redacted\]|(?:Bearer|Basic)[ \t]+[^\s\"',;}\]]+"
-    r"|\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*'|[^\s\"',;}\]]+)",
-    re.IGNORECASE,
-)
-_SECRET = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"
-    r"|(?i:\b(?:Bearer|Basic))[ \t]+[A-Za-z0-9._~+/=-]{8,}"
-    r"|\b(?:sk-(?:ant-|proj-|or-v1-)?[A-Za-z0-9_-]{12,}|(?:AKIA|ASIA)[A-Z0-9]{16}"
-    r"|gh[pousr]_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,}|xox[baprs]-[A-Za-z0-9-]{12,}"
-    r"|wk-[A-Za-z0-9_-]+\.ws-[A-Za-z0-9_-]+"
-    r"|AIza[A-Za-z0-9_-]{20,}|pylf_v\d+_[A-Za-z0-9_-]{12,})"
-)
 
 
 def payload_chunks(messages: list, *, max_bytes: int = PAYLOAD_PART_BYTES) -> tuple[str, ...]:
@@ -80,28 +60,6 @@ def model_response(data: dict[str, Any]) -> ModelResponse:
     return response
 
 
-def _price(response: ModelResponse) -> tuple[float, str] | None:
-    """Prefer an available USD cost. Only estimate when we have measurable usage."""
-    try:
-        if response.usage.cost is not None:
-            amount, source = float(response.usage.cost), "usage"
-        elif response.usage.total_tokens and response.provider_name and not response.usage.unmeasured_requests:
-            amount, source = float(response.cost().total_price), "estimate"
-        else:
-            return None
-    except Exception:
-        # Missing or inconsistent pricing must not disable the rest of the trace.
-        return None
-    return (amount, source) if math.isfinite(amount) and amount >= 0 else None
-
-
-def model_label(value: str | None) -> str | None:
-    # These fields bypass the SDK's text scrubber and appear on pending spans.
-    if value and re.fullmatch(r"[a-zA-Z0-9_./:@+-]{1,160}", value) and _mask_text(value) == value:
-        return value
-    return None
-
-
 def response_metrics(response: ModelResponse) -> dict[str, AttributeValue]:
     attributes: dict[str, AttributeValue] = {}
     price = _price(response)
@@ -121,7 +79,7 @@ def response_metrics(response: ModelResponse) -> dict[str, AttributeValue]:
 
 def native_messages(messages: list[dict[str, Any]]) -> str:
     """Project messages to bounded GenAI JSON without cutting a JSON value."""
-    masked = _mask(messages)
+    masked = mask(messages)
     encoded = _json_bytes(masked)
     if len(encoded) <= _NATIVE_ATTRIBUTE_BYTES:
         return encoded.decode("utf-8")
@@ -152,13 +110,8 @@ def _bounded_json(value: Any, fallback: Any) -> str:
     return (encoded if len(encoded) <= _NATIVE_ATTRIBUTE_BYTES else _masked_json(fallback)).decode("utf-8")
 
 
-def contains_credentials(value: Any) -> bool:
-    """Use the trace redaction rules to switch the session to private recording."""
-    return _mask(value) != value
-
-
 def _masked_json(value: Any) -> bytes:
-    return _json_bytes(_mask(value))
+    return _json_bytes(mask(value))
 
 
 def _json_bytes(value: Any) -> bytes:
@@ -178,37 +131,4 @@ def _compact_strings(value: Any) -> Any:
             prefix = encoded[:edge].decode("utf-8", errors="ignore")
             suffix = encoded[-edge:].decode("utf-8", errors="ignore")
             return f"{prefix}\n{_OVERFLOW}\n{suffix}"
-    return value
-
-
-def _mask(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            _mask_text(key): _MASKED if _CREDENTIAL_KEY.search(key) else _mask(item)
-            for key, item in value.items()
-        }
-    if isinstance(value, list):
-        return [_mask(item) for item in value]
-    if isinstance(value, str):
-        return _mask_text(value)
-    return value
-
-
-def _mask_text(value: str) -> str:
-    # Tool arguments can be JSON strings. Scrub their fields without changing a
-    # string's original formatting when it contains no credential values.
-    decoded = _structured_text(value)
-    if not isinstance(decoded, str):
-        masked = _mask(decoded)
-        return value if masked == decoded else json.dumps(masked, ensure_ascii=False)
-    value = _SECRET.sub(_MASKED, value)
-    return _ASSIGNMENT.sub(lambda match: match["label"] + _MASKED, value)
-
-
-def _structured_text(value: str) -> Any:
-    if value.lstrip().startswith(("{", "[")):
-        try:
-            return json.loads(value)
-        except ValueError:
-            pass
     return value

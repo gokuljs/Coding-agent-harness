@@ -13,7 +13,7 @@ from .microvm_workspace import FileEntry, exportable, open_parent, path_parts, r
 from .recording import serialize_model_response
 from .session_store import directory as _folder
 from .settings import KEYS
-from .trace_screen import screen_transcript
+from .screening import screen_transcript
 from .worktrees import branch, checkout_root, git, project_identity, revision
 
 _INSTRUCTIONS = (
