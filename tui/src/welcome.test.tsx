@@ -1,10 +1,11 @@
 import { testRender } from "@opentui/react/test-utils"
-import { expect, test } from "bun:test"
+import { expect, spyOn, test } from "bun:test"
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
+import { landingFrame } from "./cubes"
 import type { WorkerEvent, WorkerRequest } from "./protocol"
 import type { SetupState } from "./setup"
 
@@ -87,7 +88,7 @@ test("the first prompt shares the screen with live panels and yields to a transc
     expect(frame).toContain("test-model")
     expect(frame).toContain("Ctrl+N new")
     expect(frame).toContain("┏━━━━╸  ━━┳━━")
-    expect(frame).not.toContain("▀")
+    expect(frame).toContain("▀")
     const row = frame.split("\n").findIndex(s => s.includes("┗━━━━╸"))
     expect(row).toBeGreaterThan(15)
     const cursor = app.captureSpans().lines[row].spans.find(s => s.text.trim() === "━━")
@@ -109,11 +110,75 @@ test("the first prompt shares the screen with live panels and yields to a transc
   } finally { await app.close() }
 })
 
+test("the cube drop pauses in the sidebar and releases its timer after landing", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "0"
+  const start = spyOn(globalThis, "setInterval")
+  const stop = spyOn(globalThis, "clearInterval")
+  try {
+    const app = await launch("/work/cipher")
+    try {
+      const first = await app.waitForFrame(f => f.includes("■ Message Cipher"))
+      const before = start.mock.calls.findIndex(([, delay]) => delay === 80)
+      expect(before).toBeGreaterThanOrEqual(0)
+      act(() => app.mockInput.pressKey("\x02"))
+      expect(stop).toHaveBeenCalledWith(start.mock.results[before].value)
+      act(() => app.mockInput.pressTab())
+      const resumed = start.mock.calls.findIndex(([, delay], i) => i > before && delay === 80)
+      expect(resumed).toBeGreaterThan(before)
+      const [advance] = start.mock.calls[resumed]
+      act(() => {
+        for (let i = 0; i < landingFrame; i++) advance()
+      })
+      expect(stop).toHaveBeenCalledWith(start.mock.results[resumed].value)
+      await app.renderOnce()
+      const picture = (frame: string) => frame.split("\n").filter(line => line.includes("▀")).map(line => line.slice(32, 112))
+      expect(picture(app.captureCharFrame())).not.toEqual(picture(first))
+    } finally { await app.close() }
+  } finally {
+    start.mockRestore()
+    stop.mockRestore()
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
+  }
+})
+
+test("the orange stacks vary between new chats and stay with the draft across focus changes", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "1"
+  const app = await launch("/work/cipher")
+  try {
+    act(() => app.resize(80, 24))
+    const picture = (frame: string) => frame.split("\n").slice(0, 18).map(row => row.slice(24)).join("\n")
+    const first = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
+    expect(first).toContain("▀")
+    expect(app.captureSpans().lines.some(line => line.spans.some(span =>
+      span.text.includes("▀") && span.fg.toInts()[0] === 255 && span.bg.toInts()[0] > 0))).toBe(true)
+    await app.mockInput.typeText("Keep this draft")
+    await app.waitForFrame(f => f.includes("■ Keep this draft"))
+    act(() => app.mockInput.pressKey("\x0e"))
+    const next = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
+    expect(next).toContain("▀")
+    expect(next).not.toBe(first)
+    act(() => app.mockInput.pressKey("\x02"))
+    act(() => app.mockInput.pressKey("END"))
+    act(() => app.mockInput.pressEnter())
+    const restored = await app.waitForFrame(f => f.includes("■ Keep this draft"))
+    expect(picture(restored)).toBe(first)
+    expect(app.sent).toEqual([])
+  } finally {
+    await app.close()
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
+  }
+})
+
 test("narrow welcome keeps the folder name and the input in view", async () => {
   const app = await launch("/work/" + "長い名前".repeat(12) + "/cipher")
   try {
     act(() => app.resize(40, 18))
     const frame = await app.waitForFrame(f => f.includes("C I P H E R"))
+    expect(frame).toContain("▀")
     expect(frame).toMatch(/openai · test-model +….*\/cipher/)
     expect(frame).toContain("■ Message Cipher")
     expect(frame).toContain("^N new")

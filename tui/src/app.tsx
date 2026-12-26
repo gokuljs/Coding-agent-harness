@@ -300,7 +300,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (!confirm && !modal) focus("chat") }}>
-            <Session offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
+            <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
               enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
                 if (previewBanner) throw new Error("Settings are unavailable in the offline preview.")
@@ -334,6 +334,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
 }
 
 interface SessionProps {
+  chatKey: number
   offline: boolean
   height: number
   merged?: number
@@ -352,7 +353,7 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, hasList, hasChanges,
+function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, hasList, hasChanges,
   onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
   const composer = useRef<TextareaRenderable>(null)
@@ -1025,7 +1026,8 @@ function Session({ offline, workspace, startWorker, onSwitch, onExit, devLogPath
   return (
     <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
       {welcome ? <box flexGrow={1} minHeight={0} overflow="hidden" flexDirection="column">
-        <WelcomeArt width={width} height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0) - menu.rows.length} />
+        <WelcomeArt chatKey={chatKey} active={enabled} width={width}
+          height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0) - menu.rows.length} />
         {warning && <text paddingX={2} marginBottom={1} fg={colors.attention}>! {visibleText(warning)}</text>}
         <Identity width={width} workspace={workspace} provider={preferences.provider} model={context?.model || preferences.model} />
         <box height={1} flexShrink={0} />
