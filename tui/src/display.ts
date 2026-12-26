@@ -1,6 +1,7 @@
 export const colors = {
   background: "#000000",
   panel: "#080808",
+  alternateRow: "#0f0f0f",
   selected: "#141414",
   focused: "#202020",
   secondary: "#858e96",
