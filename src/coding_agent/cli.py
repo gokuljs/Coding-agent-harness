@@ -15,6 +15,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--execution", choices=("local", "microvm"))
     parser.add_argument("--dev", action="store_true")
     commands = parser.add_subparsers(dest="command")
+    reset = commands.add_parser("reset", help="Clear Cipher’s private local data across all projects.")
+    reset.add_argument("--yes", action="store_true", help="Confirm removal, including unfinished work.")
+    reset.add_argument("--legacy-only", action="store_true", help="Remove only old JSON chats.")
     models = commands.add_parser("models", help="List models from the configured provider.")
     models.add_argument("--resume", metavar="SESSION_ID", default=argparse.SUPPRESS,
                         help="List models from this session's provider.")
@@ -41,6 +44,9 @@ def main(argv: Sequence[str] | None = None) -> int:
             except (OSError, SessionError) as error:
                 parser.error(str(error))
         os.execv(launcher, [str(launcher), *options])
+
+    if args.command == "reset":
+        return _reset(args)
 
     if args.command == "run":
         from .run import run_task
@@ -71,6 +77,38 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"cipher: Could not list models ({type(error).__name__}).", file=sys.stderr)
         return 1
     return 0
+
+
+def _reset(args):
+    from pathlib import Path
+    from .reset import clean_legacy, reset_all, reset_warning
+    from .workspace_identity import SessionError
+
+    workspace = Path(args.workspace or ".").resolve()
+    try:
+        print("Remove old JSON chats only." if args.legacy_only else reset_warning(workspace))
+        if not args.yes:
+            if not sys.stdin.isatty():
+                print("Reset cancelled. Use --yes to confirm without a terminal.", file=sys.stderr)
+                return 2
+            if input("Continue? [y/N] ").strip().lower() not in ("y", "yes"):
+                print("Reset cancelled.")
+                return 1
+        if args.legacy_only:
+            clean_legacy(workspace)
+            print("Removed old JSON chats.")
+        else:
+            reset_all(workspace)
+            print("Cleared local Cipher data. Run cipher to open setup.")
+        return 0
+    except SessionError as error:
+        print(f"Reset stopped. {error}", file=sys.stderr)
+    except (ValueError, OSError):
+        print("Reset could not finish. Check your private data directories and retry.", file=sys.stderr)
+    except (KeyboardInterrupt, EOFError):
+        print("Reset interrupted.", file=sys.stderr)
+        return 130
+    return 1
 
 
 if __name__ == "__main__":

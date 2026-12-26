@@ -1,4 +1,7 @@
+import io
 import json
+from contextlib import redirect_stdout, redirect_stderr
+from types import SimpleNamespace
 import os
 import subprocess
 import sys
@@ -7,12 +10,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import AsyncMock, patch
 
-from coding_agent import providers, settings, setup
+from coding_agent import cli, providers, session_store, settings, setup
 
 
 class Setup(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.home = Path(self.enterContext(TemporaryDirectory())).resolve()
+        self.enterContext(patch("pwd.getpwuid", return_value=SimpleNamespace(pw_dir=str(self.home))))
         self.project = self.home / "project"
         self.project.mkdir()
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}, clear=True))
@@ -66,6 +70,33 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         await self.send("trace", tracing=True, token="token-to-protect")
         self.assertTrue((await self.send("status"))["tracing"])
         self.assertNotIn("token-to-protect", json.dumps(await self.send("status")))
+
+    async def test_reset_preview_and_unconfirmed_cli_do_not_clear_anything(self):
+        await self.send("save", **self.candidate)
+        before = settings.read_profile()
+        status = await self.send("reset_preview")
+        self.assertTrue(status["resetWarning"])
+        with patch.object(sys, "stdin", io.StringIO("y\n")), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            self.assertNotEqual(cli.main(["reset"]), 0)
+        self.assertEqual(settings.read_profile(), before)
+        with patch("sys.stdin.isatty", return_value=True), patch("builtins.input", return_value=""), \
+                redirect_stdout(io.StringIO()):
+            self.assertNotEqual(cli.main(["reset"]), 0)
+        self.assertEqual(settings.read_profile(), before)
+
+    async def test_cli_reset_and_setup_use_the_same_storage_lock(self):
+        await self.send("save", **self.candidate)
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            with session_store.session_lock("a" * 32):
+                with self.assertRaisesRegex(setup.SetupError, "session|open|running"):
+                    await self.send("reset")
+                self.assertNotEqual(cli.main(["reset", "--yes"]), 0)
+                self.assertTrue(settings.read_profile())
+            self.assertEqual(cli.main(["reset", "--legacy-only", "--yes"]), 0)
+            self.assertTrue(settings.read_profile())
+            self.assertEqual(cli.main(["reset", "--yes"]), 0)
+            self.assertFalse(settings.read_profile())
+            self.assertFalse((await self.send("status"))["complete"])
 
     async def test_reset_forgets_all_saved_credentials_and_reopens_setup(self):
         await self.send("save", **self.candidate, tracing=True, token="private-trace", execution="microvm")

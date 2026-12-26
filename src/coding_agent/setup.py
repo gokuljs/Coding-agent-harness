@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .settings import KEYS, credential_for, destination, load_settings, read_profile, reset_profile, save_profile
+from .settings import KEYS, credential_for, destination, load_settings, read_profile, save_profile
 
 
 # Offline suggestions only. Access and tool support are checked independently.
@@ -95,10 +95,28 @@ def _trace_options(request, env):
 
 
 async def handle(request: dict) -> dict:
+    if request.get("action") in ("save", "trace"):
+        from .session_store import lifecycle
+        with lifecycle():
+            return await _handle(request)
+    return await _handle(request)
+
+
+async def _handle(request: dict) -> dict:
     workspace = Path(_field(request, "workspace")).resolve()
     action = request.get("action")
-    if action == "reset":
-        reset_profile(workspace)
+    if action in {"reset", "reset_preview"}:
+        from .reset import reset_all, reset_warning
+        from .workspace_identity import SessionError
+
+        try:
+            if action == "reset_preview":
+                return {**_status({}, {}), "resetWarning": reset_warning(workspace)}
+            reset_all(workspace)
+        except SessionError as error:
+            raise SetupError(str(error)) from None
+        except (OSError, ValueError):
+            raise SetupError("Reset could not finish. Check the private data directories and retry.") from None
         return _status({}, load_settings())
     profile = read_profile(workspace)
     env = load_settings()
