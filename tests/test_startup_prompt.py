@@ -50,7 +50,7 @@ class StartupPrompt(unittest.IsolatedAsyncioTestCase):
             with (patch.object(worker.sys, "stdin", SimpleNamespace(buffer=reader)),
                   patch.object(worker, "_emit", emit)):
                 async with asyncio.timeout(5):
-                    result = await worker._run_session(self, WorkspaceTools(self.folder), None, None, {}, saved)
+                    result = await worker._run_session(self, WorkspaceTools(self.folder), None, {}, saved)
         self.assertEqual(result, 0)
         return [e for e in events if e["type"].startswith("prompt_") or e["type"] == "error"]
 

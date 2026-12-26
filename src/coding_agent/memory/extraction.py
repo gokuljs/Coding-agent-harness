@@ -6,7 +6,7 @@ import json
 import re
 from dataclasses import dataclass
 
-from ..trace_payloads import _mask_text
+from ..redaction import mask_text
 
 
 _TOPICS = ("architecture", "commands", "conventions", "corrections", "debugging", "decisions")
@@ -46,7 +46,7 @@ def redact(text: str) -> str:
     )
     return "".join(
         "[redacted]\n" if _SENSITIVE.search(line) else line
-        for line in _mask_text(text).splitlines(keepends=True)
+        for line in mask_text(text).splitlines(keepends=True)
     )
 
 

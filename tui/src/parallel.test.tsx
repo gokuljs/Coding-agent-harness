@@ -14,8 +14,8 @@ import { checkoutPreview, deferredWorker, savedChats, workerLauncher, type Worke
 const project = resolve(import.meta.dir, "../..")
 const setup: SetupState = {
   complete: true, provider: "self-hosted", model: "offline-test", execution: "local",
-  endpoint: "http://127.0.0.1:1/v1", region: "", tracing: false,
-  credentials: [], logfireAvailable: false, catalogs: {},
+  endpoint: "http://127.0.0.1:1/v1", region: "",
+  credentials: [], catalogs: {},
 }
 
 test.each([".", "exp"])("live chats in %s share on-disk changes and keep pending proposals private", async subdir => {
@@ -27,7 +27,7 @@ test.each([".", "exp"])("live chats in %s share on-disk changes and keep pending
     HOME: home, XDG_STATE_HOME: join(home, "state"), XDG_CONFIG_HOME: join(home, "config"),
     CIPHER_RECORDINGS_DIR: join(home, "recordings"), CIPHER_EXECUTION: "local",
     CODING_AGENT_PROVIDER: setup.provider, CODING_AGENT_MODEL: setup.model, CODING_AGENT_API_KEY: "dummy",
-    CODING_AGENT_BASE_URL: setup.endpoint, CIPHER_CONTEXT_WINDOW: "80000", LOGFIRE_SEND_TO_LOGFIRE: "false",
+    CODING_AGENT_BASE_URL: setup.endpoint, CIPHER_CONTEXT_WINDOW: "80000",
     UV_CACHE_DIR: join(home, "cache"), UV_OFFLINE: "1", UV_NO_SYNC: "1", CIPHER_BROWSER: "0", CIPHER_SOCRATICODE_ROOT: "",
   }
   const spawn = Bun.spawn

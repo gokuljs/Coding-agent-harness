@@ -8,7 +8,7 @@ import type { SetupInput, SetupRequest, SetupState } from "./setup"
 
 const setup: SetupState = {
   complete: true, provider: "openai", model: "original", endpoint: "", region: "us-west",
-  execution: "local", tracing: true, credentials: ["openai"], logfireAvailable: true,
+  execution: "local", credentials: ["openai"],
   catalogs: { openai: ["original"], anthropic: ["sonnet-test"] },
 }
 
@@ -19,7 +19,6 @@ async function render(width = 80, height = 24, onReset?: () => void) {
     actions.push(input)
     return {
       ...setup, provider: input.provider ?? setup.provider, model: input.model ?? setup.model,
-      tracing: input.tracing ?? setup.tracing,
     }
   }
   const workerFor: WorkerFactory = () => emit => {
@@ -64,37 +63,12 @@ test("Esc leaves settings on a narrow terminal and restores keyboard focus to th
     await app.wait("› Provider and model")
     app.resize(80, 24)
     app.down()
-    expect(await app.wait("› Logfire tracing")).toContain("Esc")
+    expect(await app.wait("› Sandbox and upload permissions")).toContain("Esc")
     await app.back()
     await app.wait("■ Message Cipher")
     await app.submit("next request")
     expect(app.workers[0].sent).toEqual([{ type: "prompt", text: "next request" }])
-    expect(app.actions.some(action => action.action === "save" || action.action === "trace")).toBe(false)
-  } finally { await app.close() }
-})
-
-test("Skip disables Logfire on both live workers without sending a prompt", async () => {
-  const app = await render()
-  try {
-    act(() => app.keys.pressKey("\x02"))
-    await app.wait("▸ conversations")
-    await app.enter()
-    app.open(1)
-    await app.wait("■ Message Cipher")
-    await app.submit("/settings")
-    await app.wait("› Provider and model")
-    app.down()
-    await app.enter()
-    await app.wait("› Connect personal Logfire")
-    act(() => app.keys.pressArrow("up"))
-    await app.wait("› Skip")
-    await app.enter()
-    await app.wait("■ Message Cipher")
-    expect(app.actions.at(-1)).toMatchObject({ action: "trace", tracing: false })
-    expect(app.workers).toHaveLength(2)
-    for (const worker of app.workers) {
-      expect(worker.sent).toEqual([{ type: "tracing_changed", enabled: false }])
-    }
+    expect(app.actions.some(action => action.action === "save")).toBe(false)
   } finally { await app.close() }
 })
 
@@ -122,7 +96,7 @@ for (const choice of ["continue", "fresh"] as const) {
       expect(original.sent).toEqual([])
       if (choice === "fresh") app.down()
       await app.enter()
-      expect(original.sent).toEqual([{
+      expect(original.sent).toEqual(choice === "fresh" ? [] : [{
         type: "switch_model", provider: "anthropic", model: "sonnet-test", endpoint: "", region: "us-west", choice,
       }])
       expect(original.closed).toBe(false)

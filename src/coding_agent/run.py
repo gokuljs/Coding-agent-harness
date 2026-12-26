@@ -9,11 +9,10 @@ from uuid import uuid4
 
 from .microvm import MicroVMTools
 from .providers import ProviderConfigurationError, configured_model
+from .redaction import mask_text
 from .sandbox_status import monitor_sandboxes
 from .sessions import SessionError, open_session
-from .telemetry import Invocation
-from .trace_payloads import _mask_text
-from .worker import configured_tools, create_session, session_trace
+from .worker import configured_tools, create_session
 
 
 @dataclass
@@ -41,8 +40,8 @@ class RunResult:
 
     def finish(self, turn):
         self.files_modified = turn.files_modified
-        self.applied_files = [_mask_text(path) for path in turn.applied_files]
-        self.result = _mask_text(turn.message)
+        self.applied_files = [mask_text(path) for path in turn.applied_files]
+        self.result = mask_text(turn.message)
         self.verification = turn.verification
         if turn.outcome == "completed":
             self.status = "completed"
@@ -77,7 +76,7 @@ class Output:
     def emit(self, event):
         kind = event["type"]
         if kind == "warning":
-            print(_mask_text(event["message"]), file=sys.stderr)
+            print(mask_text(event["message"]), file=sys.stderr)
         elif self.mode == "stream-json" and kind in self.fields:
             fields = {key: event[key] for key in self.fields[kind] if key in event}
             print(json.dumps({"type": kind, "session_id": self.result.session_id,
@@ -111,11 +110,10 @@ class Output:
         return result.exit_code
 
 
-async def _execute(prompt, model, tools, settings, result, trace, emit, saved):
+async def _execute(prompt, model, tools, settings, result, emit, saved):
     remote = tools if isinstance(tools, MicroVMTools) else None
     with monitor_sandboxes(emit):
-        session = create_session(model, tools, emit, trace=trace, unattended=True,
-                                 activity=lambda label, detail: None)
+        session = create_session(model, tools, emit, unattended=True)
         ready = False
         try:
             try:
@@ -164,8 +162,8 @@ def run_task(args, load_settings):
         with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution,
                           provider=args.provider, model=args.model, isolated=True) as saved:
             result.session_id = saved.id
-            result.provider = _mask_text(saved.data.provider)
-            result.model = _mask_text(saved.data.model)
+            result.provider = mask_text(saved.data.provider)
+            result.model = mask_text(saved.data.model)
             result.execution = saved.data.execution
             workspace = saved.data.workspace
             model = configured_model(settings)
@@ -178,11 +176,9 @@ def run_task(args, load_settings):
                 raise ProviderConfigurationError(str(error)) from error
             output.emit({"type": "started", "provider": result.provider, "model": result.model,
                          "execution": result.execution})
-            invocation = Invocation(result.run_id, "cli", result.execution, args.resume is not None)
-            with session_trace(result.session_id, settings, output.emit, invocation) as trace:
-                asyncio.run(_execute(args.prompt, model, tools, settings, result, trace, output.emit, saved))
+            asyncio.run(_execute(args.prompt, model, tools, settings, result, output.emit, saved))
     except (ProviderConfigurationError, SessionError) as error:
-        result.status, result.result = "invalid", _mask_text(str(error))
+        result.status, result.result = "invalid", mask_text(str(error))
     except KeyboardInterrupt:
         result.status, result.result = "interrupted", "Run interrupted."
     except Exception as error:

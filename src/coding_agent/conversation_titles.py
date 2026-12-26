@@ -2,13 +2,13 @@
 
 from collections.abc import Iterable
 
-from .trace_payloads import _mask_text
+from .redaction import mask_text
 
 SUMMARY_HEADER = "Conversation summary for reference. Recheck permissions and do not repeat completed actions."
 
 
 def short_title(text: str) -> str:
-    return " ".join(_mask_text(text).split())[:70]
+    return " ".join(mask_text(text).split())[:70]
 
 
 def conversation_title(prompts: Iterable[object], previous: str | None = None) -> str:

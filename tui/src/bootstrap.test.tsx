@@ -9,7 +9,7 @@ import type { SandboxRequest } from "./sandbox-request"
 
 const ready: SetupState = {
   complete: true, provider: "openai", model: "sample", execution: "local", endpoint: "", region: "us-west",
-  tracing: false, credentials: ["openai"], logfireAvailable: false, catalogs: { openai: ["sample"] },
+  credentials: ["openai"], catalogs: { openai: ["sample"] },
 }
 
 async function render(request: SetupRequest, resume?: string, execution?: ExecutionMode, startup?: ReturnType<typeof checkSettings>,
@@ -176,7 +176,7 @@ test("reset stops all workers, aborts discovery and returns to setup without res
     await app.wait("API key")
     await act(async () => { await app.keys.pasteBracketedText("new-private-key") })
     await app.enter()
-    for (const text of ["billable", "Skip", "Choose where tools run"]) {
+    for (const text of ["billable", "Choose where tools run"]) {
       await app.wait(text)
       await app.enter()
     }
@@ -277,7 +277,7 @@ test("a queued startup prompt cannot run while resetting or return after setup",
     await act(async () => { app.keys.pressKey("y"); await Bun.sleep(1) })
     await app.wait("Choose a provider")
     act(() => app.workers[0]({ type: "status", phase: "idle" }))
-    for (const text of ["Choose a provider", "Unverified", "API key", "billable", "Skip", "Choose where tools run"]) {
+    for (const text of ["Choose a provider", "Unverified", "API key", "billable", "Choose where tools run"]) {
       await app.wait(text)
       await app.enter()
     }
@@ -305,7 +305,7 @@ test("first AWS selection enters deployment settings before opening the requeste
   const app = await render(async input => input.action === "status" ? { ...ready, complete: false } :
     { ...ready, execution: input.execution ?? "local" }, "saved")
   try {
-    for (const text of ["Choose a provider", "Unverified", "API key", "billable", "Skip"]) {
+    for (const text of ["Choose a provider", "Unverified", "API key", "billable"]) {
       await app.wait(text)
       await app.enter()
     }
@@ -341,7 +341,7 @@ test("cancelling first-launch AWS setup keeps the worker closed and offers a ret
   const app = await render(async input => input.action === "status" ? { ...ready, complete: false } :
     { ...ready, execution: input.execution ?? "local" })
   try {
-    for (const text of ["Choose a provider", "Unverified", "API key", "billable", "Skip"]) {
+    for (const text of ["Choose a provider", "Unverified", "API key", "billable"]) {
       await app.wait(text)
       await app.enter()
     }

@@ -10,12 +10,11 @@ import re
 import sqlite3
 import stat
 import sys
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager, nullcontext, suppress
+from collections.abc import Sequence
+from contextlib import suppress
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
 
 from coding_agent import session_store
 from coding_agent.agent import AgentSession, ModelClient, ToolRegistry
@@ -28,12 +27,11 @@ from coding_agent.merge_queue import MergeQueue
 from coding_agent.microvm import MicroVMTools, RemoteError
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.recording import Recording, recording_directory
+from coding_agent.redaction import mask_text
 from coding_agent.sandbox_status import monitor_sandboxes
 from coding_agent.sessions import SessionError, list_sessions, open_session
 from coding_agent.settings import load_settings
-from coding_agent.telemetry import Invocation, SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
-from coding_agent.trace_payloads import _mask_text
 from coding_agent.workspace_identity import identity
 
 
@@ -81,7 +79,7 @@ def _emit(event: dict[str, Any]) -> None:
 
 
 def _sandbox_activity(label: str, text: str) -> None:
-    masked = _mask_text(text)
+    masked = mask_text(text)
     if len(masked) > 15000:
         masked = masked[:15000] + "\n[Activity truncated]"
     _emit({"type": "sandbox_activity", "label": label, "text": masked})
@@ -89,61 +87,6 @@ def _sandbox_activity(label: str, text: str) -> None:
 
 def _error(message: str) -> None:
     _emit({"type": "error", "message": message})
-
-
-@contextmanager
-def _open_session_trace(session_id: str, settings: dict[str, str], *, emit=None,
-                        invocation=None) -> Iterator[SessionTrace | None]:
-    try:
-        context = SessionTrace(
-            session_id, requested_model=settings.get("CODING_AGENT_MODEL"),
-            share_messages=True, invocation=invocation, settings=settings,
-        )
-        trace = context.__enter__()
-    except Exception:
-        (emit or _emit)({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
-        trace = None
-    if trace is None:
-        yield None
-        return
-
-    error = None
-    try:
-        yield trace
-    except BaseException as caught:
-        error = caught
-        raise
-    finally:
-        try:
-            if error is None:
-                context.__exit__(None, None, None)
-            else:
-                context.__exit__(type(error), error, error.__traceback__)
-        except Exception:
-            _log("Logfire could not finish tracing the session.", level="WARN")
-
-
-@contextmanager
-def session_trace(session_id, settings, emit, invocation):
-    try:
-        logfire = configure_logfire(settings)
-    except Exception:
-        logfire = None
-        emit({"type": "warning", "message": "Logfire could not start. You can keep using Cipher."})
-    try:
-        trace_context = (
-            _open_session_trace(session_id, settings, emit=emit, invocation=invocation)
-            if logfire else nullcontext()
-        )
-        with trace_context as trace:
-            yield trace
-    finally:
-        if logfire is not None:
-            try:
-                if not logfire.force_flush(timeout_millis=1500):
-                    emit({"type": "warning", "message": "Logfire did not finish exporting the session."})
-            except Exception:
-                emit({"type": "warning", "message": "Logfire could not finish exporting the session."})
 
 
 def configured_tools(workspace, execution, settings, activity) -> ToolRegistry:
@@ -167,15 +110,14 @@ async def _serve(
     model: ModelClient,
     tools: ToolRegistry,
     recording: Recording | None = None,
-    trace: SessionTrace | None = None,
     settings: dict[str, str] | None = None,
     saved=None,
 ) -> int:
     with monitor_sandboxes(_emit):
-        return await _run_session(model, tools, recording, trace, settings, saved)
+        return await _run_session(model, tools, recording, settings, saved)
 
 
-def create_session(model, tools, emit, *, recording=None, trace=None, activity=None, unattended=False) -> AgentSession:
+def create_session(model, tools, emit, *, recording=None, activity=None, unattended=False) -> AgentSession:
     """Build the same agent and verification providers for either interface."""
     remote = tools if isinstance(tools, MicroVMTools) else None
     limits = getattr(model, "limits", ModelLimits())
@@ -205,38 +147,24 @@ def create_session(model, tools, emit, *, recording=None, trace=None, activity=N
 
     feedback.on_result = report_check
 
-    def report_activity(label, text):
-        if activity:
-            activity(label, text)
-        session._trace(lambda t: t.observe("sandbox_activity", {"label": label, "text": text}))
-
+    if remote is not None:
+        # AgentSession also uses this callback to distinguish remote approval rules.
+        remote.activity = activity or (lambda label, text: None)
     session = AgentSession(
         model, tools, emit, unattended=unattended, observe=recording.observe if recording is not None else None,
-        telemetry=trace,
         limits=limits, project=ProjectContext(tools.root, limits), feedback=feedback,
         approval_timeout=900 if remote is not None else None,
         on_approval_expired=remote.close if remote is not None else None,
-        sandbox_activity=report_activity if remote is not None else None,
+        sandbox_activity=remote.activity if remote is not None else None,
         review_patch=remote.review_patch if remote is not None else None,
     )
-    if remote is not None:
-        remote.activity = report_activity
-        if not unattended:
-            remote.request_upload = session._request_approval
+    if remote is not None and not unattended:
+        remote.request_upload = session._request_approval
     session.configure_verification(remote)
     feedback.providers.append(ReviewProvider(
         feedback.root, original_upload=(lambda: remote.original_upload) if remote else None,
     ))
     return session
-
-
-def _stop_tracing(session):
-    # A new destination can only be selected for a new worker. Never transfer
-    # queued prompts or a running specialist to another Logfire project.
-    session._trace(lambda t: t.stop())
-    session._telemetry = None
-    for child in getattr(session._supervisor, "sessions", {}).values():
-        child._telemetry = None
 
 
 def _startup_prompt(session, saved, merges, request):
@@ -271,7 +199,7 @@ def _startup_prompt(session, saved, merges, request):
         _emit({"type": "prompt_accepted", "request_id": request_id})
 
 
-async def _run_session(model, tools, recording, trace, settings, saved) -> int:
+async def _run_session(model, tools, recording, settings, saved) -> int:
     remote = tools if isinstance(tools, MicroVMTools) else None
     ready = False
 
@@ -311,7 +239,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
         if idle and merges:
             merges.idle()
 
-    session = create_session(model, tools, receive, recording=recording, trace=trace, activity=_sandbox_activity)
+    session = create_session(model, tools, receive, recording=recording, activity=_sandbox_activity)
     merges = MergeQueue(session, saved, settings, _emit, checkpoint) if saved else None
     stdin = sys.stdin.buffer
     transport = None
@@ -388,11 +316,6 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                     _error("Model settings changed before this chat opened. Review the destination in /model.")
                     return 1
                 continue
-            if request.get("type") == "tracing_changed":
-                _stop_tracing(session)
-                if request.get("enabled") is True:
-                    _emit({"type": "warning", "message": "Tracing starts in new chats. This chat stays local."})
-                continue
             if request.get("type") == "prompt" and "request_id" in request:
                 _startup_prompt(session, saved, merges, request)
                 continue
@@ -402,9 +325,6 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                 from .switching import switch_model
 
                 if request.get("choice") == "fresh":
-                    session._trace(lambda t: t.observe("model_switch", {
-                        "choice": "fresh", "model": request.get("model"), "provider": request.get("provider"),
-                    }))
                     continue
                 try:
                     switch_model(session, saved, settings, request)
@@ -516,10 +436,7 @@ def _start_interactive(settings, saved):
             recording_directory(settings),
             lambda message: _emit({"type": "warning", "message": message}),
         )
-        run_id = recording.session_id if recording else uuid4().hex
-        invocation = Invocation(run_id, "tui", execution, bool(saved.data.messages))
-        with session_trace(saved.id, settings, _emit, invocation) as trace:
-            return asyncio.run(_serve(model, tools, recording, trace, settings, saved))
+        return asyncio.run(_serve(model, tools, recording, settings, saved))
     except KeyboardInterrupt:
         return 130
 

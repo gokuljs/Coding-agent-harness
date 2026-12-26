@@ -122,38 +122,34 @@ Review [provider tests](../../tests/test_model_providers.py) for OpenAI, Anthrop
 
 ### Task 8: Preserve session costs
 
-[Usage tests](../../tests/test_usage_history.py) cover per-model spending and older snapshots. An unavailable price stays unknown. Session costs remain available with tracing disabled.
+[Usage tests](../../tests/test_usage_history.py) cover per-model spending and older snapshots. An unavailable price stays unknown.
 
 ### Task 9: Review a new model destination
 
 [Continue](../../tests/test_switching.py) keeps the live tools, workspace, history and costs. The new provider receives the previous context on the next request. If local compatibility checks fail, the current worker keeps its previous model. [Start fresh](../../tui/src/preferences.test.tsx) opens a separate chat and keeps the old one available.
 
-### Task 10: Control Logfire export
-
-Connecting a personal project enables full traces in new chats. Prompts, replies and tool output may contain private code. [Skip](../../tests/test_setup_tracing.py) stops active tracing and discards buffered transcript text. It cannot recall previously exported events.
-
-### Task 11: Select or provision AWS images
+### Task 10: Select or provision AWS images
 
 Follow the [MicroVM guide](../../infra/microvm/README.md). Review the account, region, image versions and deployment plan before approval. The [deployment tests](../../tests/test_microvm_deploy.py) reject a changed plan.
 
-### Task 12: Review uploads and patches
+### Task 11: Review uploads and patches
 
 [Upload tests](../../tests/test_microvm_access.py) cover shared project grants, revocation and cancellation. Use `/apply` in the owning chat to review saved proposals. Other guest state expires with the guest. Review [task approvals](../../APPROVALS.md) for the scope of each decision.
 
-### Task 13: Check older linked sessions
+### Task 12: Check older linked sessions
 
 The following merge and resolution checks apply only to older sessions with registered linked checkouts. [The coordinator](../../tests/test_session_integration.py) builds a disposable combined worktree and checks both revisions again before publishing. [Fresh checks](../../tests/test_merge_checks.py) must run and pass. A documentation-only change with no applicable checks stays separate. Unsupported AWS file changes, including binary replacements, also block the merge. Inspect the child worktree when automatic verification cannot proceed.
 
-### Task 14: Approve the exact conflict resolution
+### Task 13: Approve the exact conflict resolution
 
 [The resolver](../../tests/test_resolution.py) sends eligible conflicting text to the session model without tools or chat history. This can incur model charges. The [worker](../../tests/test_worker_merge.py) shows the tested diff and requires a separate decision. Denial, cancellation or changed files invalidate that review.
 
-### Task 15: Run the checks
+### Task 14: Run the checks
 
 Use Bun 1.3.14 or later. The Python tests need working native isolation and loopback. The Terraform tests use a mocked provider. See the MicroVM guide for optional Linux guest and local package checks.
 
 ```sh
 (cd tui && bun test && bun run typecheck)
-LOGFIRE_SEND_TO_LOGFIRE=false uv run --locked python -m unittest discover -s tests -v
+uv run --locked python -m unittest discover -s tests -v
 (cd infra/microvm && terraform init -backend=false -lockfile=readonly && terraform fmt -check -recursive && terraform validate && terraform test)
 ```

@@ -30,7 +30,7 @@ def seed(home, project, count, endpoint=OFFLINE):
     profile = home / ".config/cipher/settings.json"
     profile.parent.mkdir(mode=0o700, parents=True)
     profile.write_text(json.dumps(dict(version=1, complete=True, provider="self-hosted", model="test",
-                                       endpoint=endpoint, execution="local", tracing=False)))
+                                       endpoint=endpoint, execution="local")))
     profile.chmod(0o600)
     from coding_agent import session_store
 
@@ -55,7 +55,7 @@ def environment(home, endpoint):
     return dict(PATH=os.environ["PATH"], HOME=str(home), TERM="xterm-256color", LANG="en_US.UTF-8",
                XDG_STATE_HOME=str(home / ".local/state"), XDG_CONFIG_HOME=str(home / ".config"),
                UV_OFFLINE="1", UV_NO_SYNC="1", UV_CACHE_DIR=os.environ.get("UV_CACHE_DIR", str(home / ".cache/uv")),
-               CIPHER_EXECUTION="local", LOGFIRE_SEND_TO_LOGFIRE="false", CIPHER_SOCRATICODE_ROOT="",
+               CIPHER_EXECUTION="local", CIPHER_SOCRATICODE_ROOT="",
                CODING_AGENT_PROVIDER="self-hosted", CODING_AGENT_MODEL="test", CODING_AGENT_API_KEY="fixture-only",
                CODING_AGENT_BASE_URL=endpoint, AWS_EC2_METADATA_DISABLED="true")
 

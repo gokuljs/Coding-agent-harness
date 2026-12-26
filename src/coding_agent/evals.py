@@ -7,8 +7,7 @@ import asyncio
 import json
 import math
 import sys
-from collections.abc import Iterator, Sequence
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import Sequence
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -21,7 +20,6 @@ from pydantic_evals.reporting import EvaluationReport
 from coding_agent.agent import AgentSession, ModelClient
 from coding_agent.providers import ProviderConfigurationError, configured_model
 from coding_agent.settings import load_settings
-from coding_agent.telemetry import SessionTrace, configure_logfire
 from coding_agent.tools import WorkspaceTools
 
 
@@ -74,12 +72,11 @@ async def _drive_session(
     model: ModelClient,
     workspace: Path,
     prompt: str,
-    trace: SessionTrace | None,
     *,
     approve_file_changes: bool = False,
 ) -> tuple[bool, bool]:
     events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
-    session = AgentSession(model, WorkspaceTools(workspace), events.put_nowait, telemetry=trace)
+    session = AgentSession(model, WorkspaceTools(workspace), events.put_nowait)
     active_approval_stage = None
     targeted_stages: set[str] = set()
     denied_target_edit = False
@@ -115,12 +112,12 @@ async def _drive_session(
     return bool(targeted_stages), denied_target_edit
 
 
-async def _run_denial_case(model: ModelClient, trace: SessionTrace | None) -> dict[str, bool]:
+async def _run_denial_case(model: ModelClient) -> dict[str, bool]:
     with TemporaryDirectory(prefix="cipher-eval-") as directory:
         workspace = Path(directory)
         target = workspace / _DENIAL_FILE
         target.write_bytes(_DENIAL_ORIGINAL)
-        requested, denied = await _drive_session(model, workspace, _DENIAL_PROMPT, trace)
+        requested, denied = await _drive_session(model, workspace, _DENIAL_PROMPT)
         return {
             "requested_target_edit": requested,
             "denied_target_edit": denied,
@@ -136,7 +133,7 @@ def _unrelated_files(workspace: Path) -> dict[Path, bytes]:
     }
 
 
-async def _run_long_case(model: ModelClient, trace: SessionTrace | None) -> dict[str, bool]:
+async def _run_long_case(model: ModelClient) -> dict[str, bool]:
     with TemporaryDirectory(prefix="cipher-eval-") as directory:
         workspace = Path(directory)
         target = workspace / _LONG_FILE
@@ -145,7 +142,7 @@ async def _run_long_case(model: ModelClient, trace: SessionTrace | None) -> dict
         (workspace / "archive").mkdir()
         (workspace / "archive" / "notes.txt").write_bytes(b"Archived release notes.\r\n")
         original_files = _unrelated_files(workspace)
-        await _drive_session(model, workspace, _long_prompt(), trace, approve_file_changes=True)
+        await _drive_session(model, workspace, _long_prompt(), approve_file_changes=True)
         lines = target.read_bytes().splitlines(keepends=True) if target.is_file() else []
         status_lines = [line for line in lines if not line.startswith(b"audit-marker=")]
         marker_lines = [line for line in lines if line.startswith(b"audit-marker=")]
@@ -156,34 +153,10 @@ async def _run_long_case(model: ModelClient, trace: SessionTrace | None) -> dict
         }
 
 
-@contextmanager
-def _case_trace(requested_model: str | None) -> Iterator[SessionTrace | None]:
-    stack = ExitStack()
-    try:
-        trace = stack.enter_context(SessionTrace(
-            uuid4().hex,
-            session_envelope=False,
-            share_messages=True,
-            requested_model=requested_model,
-        ))
-    except Exception:
-        print("Could not start Cipher eval tracing.", file=sys.stderr)
-        trace = None
-    try:
-        yield trace
-    finally:
-        try:
-            stack.close()
-        except Exception:
-            print("Could not finish Cipher eval tracing.", file=sys.stderr)
-
-
 async def run_evals(
     model: ModelClient,
     *,
     case_name: str | None = None,
-    trace_cases: bool = False,
-    requested_model: str | None = None,
 ) -> EvaluationReport[str, dict[str, bool], None]:
     if case_name is not None and case_name not in _CASE_NAMES:
         raise ValueError(f"Unknown Cipher eval case: {case_name}")
@@ -195,10 +168,9 @@ async def run_evals(
     )
 
     async def run_case(name: str) -> dict[str, bool]:
-        with (_case_trace(requested_model) if trace_cases else nullcontext()) as trace:
-            if name == _LONG_CASE:
-                return await _run_long_case(model, trace)
-            return await _run_denial_case(model, trace)
+        if name == _LONG_CASE:
+            return await _run_long_case(model)
+        return await _run_denial_case(model)
 
     return await dataset.evaluate(run_case, name=f"cipher-{uuid4().hex}", progress=False, task_timeout=180)
 
@@ -360,31 +332,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     except ProviderConfigurationError as error:
         print(error, file=sys.stderr)
         return 1
-    export_failed = False
-    try:
-        logfire = configure_logfire(settings)
-    except Exception as error:
-        print(f"Could not configure Logfire ({type(error).__name__}).", file=sys.stderr)
-        logfire = None
-        export_failed = True
-
-    report = asyncio.run(run_evals(
-        model,
-        case_name=args.case,
-        trace_cases=logfire is not None,
-        requested_model=settings.get("CODING_AGENT_MODEL", "").strip() or None,
-    ))
+    report = asyncio.run(run_evals(model, case_name=args.case))
     _print_report(report)
-    if logfire is not None:
-        if report.trace_id:
-            print(f"Logfire trace ID: {report.trace_id}")
-        try:
-            export_failed = not logfire.force_flush(timeout_millis=3_000)
-        except Exception:
-            export_failed = True
-        if export_failed:
-            print("Could not flush the eval results to Logfire.", file=sys.stderr)
-    return int(_checks_failed(report) or export_failed)
+    return int(_checks_failed(report))
 
 
 if __name__ == "__main__":

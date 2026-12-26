@@ -9,9 +9,6 @@ from statistics import median
 from tempfile import TemporaryDirectory
 from time import monotonic_ns
 
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, ToolReturnPart, UserPromptPart
 from pydantic_ai.usage import RequestUsage
 
@@ -20,7 +17,6 @@ from .context.limits import ModelLimits
 from .feedback.engine import FeedbackEngine
 from .feedback.state import Check, CheckResult, Finding
 from .roles import BUILTINS
-from .telemetry import SessionTrace
 from .tools import WorkspaceTools
 
 _SIMPLE = {"server.toml": "status = 401\n"}
@@ -145,7 +141,7 @@ class _Model:
         elif len(paths) > 1 and any(t.name == "delegate" for t in allowed):
             reply = [ToolCallPart("delegate", {"tasks": [
                 {"role": "implementer",
-                 "assignment": f"Create {name} with {self.targets[name]!r}. Assignment-private-canary."}
+                 "assignment": f"Create {name} with {self.targets[name]!r}."}
                 for name in paths
             ]})]
         else:
@@ -180,34 +176,24 @@ async def _trial(root: Path, case: str, index: int, mode: str, live: ModelClient
         elif event["type"] == "approval_required" or event.get("phase") == "idle":
             events.put_nowait(event)
 
-    exporter = InMemorySpanExporter()
-    provider = TracerProvider(shutdown_on_exit=False)
-    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    session = AgentSession(model, WorkspaceTools(root), receive, feedback=engine)
     try:
-        with SessionTrace("fixture", tracer=provider.get_tracer("cipher")) as trace:
-            session = AgentSession(model, WorkspaceTools(root), receive, feedback=engine, telemetry=trace)
-            try:
-                session.configure_verification()
-                session.enable_supervision(budgets, roles={role.name: role for role in BUILTINS})
-                start = monotonic_ns()
-                async with asyncio.timeout(180 if live else 20):
-                    await session.handle({"type": "prompt", "text": prompt})
-                    while (event := await events.get()).get("phase") != "idle":
-                        allow = event["name"] in {"write", "edit", "apply_changes"}
-                        if not allow:
-                            model.violations.add("unexpected_approval")
-                        await session.handle({"type": "approval", "approval_id": event["approval_id"],
-                                              "approved": allow})
-            except TimeoutError:
-                timed_out = True
-            finally:
-                await session.close()
+        session.configure_verification()
+        session.enable_supervision(budgets, roles={role.name: role for role in BUILTINS})
+        start = monotonic_ns()
+        async with asyncio.timeout(180 if live else 20):
+            await session.handle({"type": "prompt", "text": prompt})
+            while (event := await events.get()).get("phase") != "idle":
+                allow = event["name"] in {"write", "edit", "apply_changes"}
+                if not allow:
+                    model.violations.add("unexpected_approval")
+                await session.handle({"type": "approval", "approval_id": event["approval_id"],
+                                      "approved": allow})
+    except TimeoutError:
+        timed_out = True
     finally:
-        provider.shutdown()
+        await session.close()
     violations = model.violations
-    if any(canary in span.to_json() for span in exporter.get_finished_spans()
-           for canary in (_MARKER, "Assignment-private-canary")):
-        violations.add("private_trace")
     if agents and mode == "solo":
         violations.add("ignored_solo")
     notes = root / "notes.txt"

@@ -6,7 +6,7 @@ import type { SetupState } from "./setup"
 
 const setup: SetupState = {
   provider: "offline", model: "demo", execution: "microvm", complete: true, credentials: [],
-  endpoint: "", region: "", catalogs: {}, tracing: false, logfireAvailable: false,
+  endpoint: "", region: "", catalogs: {},
 }
 const patch: ChangedFile = {
   path: "src/cart.ts", status: "M", owned: true, additions: 2, deletions: 1,

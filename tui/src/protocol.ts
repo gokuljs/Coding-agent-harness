@@ -5,8 +5,7 @@ export const commands = ["context", "feedback", "verify", "checks", "diagnostics
 export type WorkerRequest =
   | { type: "bind_model"; provider: string; model: string; endpoint: string; region: string }
   | { type: "merge" }
-  | { type: "switch_model"; provider: string; model: string; endpoint: string; region: string; choice: "continue" | "fresh" }
-  | { type: "tracing_changed"; enabled: boolean }
+  | { type: "switch_model"; provider: string; model: string; endpoint: string; region: string; choice: "continue" }
   | { type: "changes" }
   | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }

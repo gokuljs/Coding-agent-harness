@@ -146,17 +146,13 @@ class Supervisor:
         self.usage()
 
     def usage(self):
-        event = {"type": "usage", "prompt_id": self.prompt_id, **self.spending.totals()}
-        self.root._send(event)
-        self.root._trace(lambda t: t.observe("usage", event))
+        self.root._send({"type": "usage", "prompt_id": self.prompt_id, **self.spending.totals()})
 
     def _retry(self, key, attempt):
         detail = f"Retrying a temporary model error. Attempt {attempt} of 2."
         if not key:
             self.root._send({"type": "warning", "message": detail})
-            self.root._trace(lambda t: t.observe("model_retry", {"attempt": attempt}))
             return
-        self.sessions[key]._trace(lambda t: t.observe("model_retry", {"attempt": attempt}))
         self.retries[key] = self.retries.get(key, 0) + 1
         self._progress(key, detail, "retry")
 
@@ -181,7 +177,6 @@ class Supervisor:
                  "repairs": self.repairs.get(key, 0),
                  "retries": data["retries"] + self.retries.get(key, 0)}
         self.root._send(event)
-        self.root._trace(lambda t: t.observe("agent", event))
 
     def context(self, session, tools):
         task = session._assignment
@@ -392,9 +387,8 @@ class Supervisor:
                 "conflicts": self.conflicts if task.role == "integration-agent" else [],
             })
         engine.on_result = lambda run, result: self._progress(task.id, f"{run.check.name} {result.status}")
-        telemetry = self.root._trace(lambda t: t.specialist(task.id, prompt, role.model))
         child = AgentSession(
-            self.spending.wrap(model, task.id), tools, receive, feedback=engine, telemetry=telemetry,
+            self.spending.wrap(model, task.id), tools, receive, feedback=engine,
             project=project, limits=limits, trust=self.root.trust, sandbox_activity=self.root._sandbox_activity,
             max_model_calls=self.root._max_model_calls,
         )

@@ -46,7 +46,6 @@ from coding_agent.feedback.inspection import inspect_feedback
 from coding_agent.feedback.permissions import TrustStore, VerificationCommand
 from coding_agent.feedback.providers.lsp import LANGUAGE_TOOL
 from coding_agent.feedback.session import VerificationSession
-from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
@@ -59,7 +58,7 @@ from coding_agent.spending import BudgetExceeded
 from coding_agent.supervisor import Supervisor
 from coding_agent.tools import CommandResult, ToolArgumentError, WorkspaceTools
 from coding_agent.tools import PreparedTool as LocalTool
-from coding_agent.trace_payloads import contains_credentials
+from coding_agent.redaction import contains_credentials
 
 
 class InputLimitExceeded(ValueError):
@@ -92,24 +91,6 @@ class ReviewedPatch(Protocol):
     def preview(self) -> str: ...
 
     async def apply(self) -> None: ...
-
-
-class AgentTelemetry(Protocol):
-    share_messages: bool
-
-    def specialist(self, task: str, prompt: str, model: str | None) -> "AgentTelemetry | None": ...
-
-    def queue_prompt(self) -> None: ...
-
-    def cancel_queued(self) -> None: ...
-
-    def start_turn(self, prompt: str) -> None: ...
-
-    def finish_turn(self, outcome: str, error_type: str | None = None) -> None: ...
-
-    def observe(
-        self, kind: str, data: dict[str, Any], *, tool_call_id: str | None = None,
-    ) -> None: ...
 
 
 SYSTEM_PROMPTS = {
@@ -171,7 +152,6 @@ class AgentSession:
         limits: ModelLimits | None = None,
         max_model_calls: int = 40,
         observe: Callable[[str, dict[str, Any]], None] | None = None,
-        telemetry: AgentTelemetry | None = None,
         approval_timeout: float | None = None,
         on_approval_expired: Callable[[], Awaitable[None]] | None = None,
         sandbox_activity: Callable[[str, str], None] | None = None,
@@ -202,16 +182,6 @@ class AgentSession:
         self._send = emit
         self._max_model_calls = max_model_calls
         self._observe = observe
-        self._telemetry = telemetry
-        if feedback and telemetry:
-            report = feedback.on_result
-
-            def report_check(run: Run, result: CheckResult) -> None:
-                if report:
-                    report(run, result)
-                self._trace(lambda t: t.observe("check_result", self._check_metrics(feedback, run, result)))
-
-            feedback.on_result = report_check
         self._approval_timeout = approval_timeout
         self._on_approval_expired = on_approval_expired
         self._sandbox_activity = sandbox_activity
@@ -357,7 +327,6 @@ class AgentSession:
                     self._active_prompt.cancel()
             elif self._prompts and not self._command and not self._reviewing_patch:
                 self._prompts.popleft()
-                self._trace(lambda t: t.cancel_queued())
                 self._message("assistant", "Prompt cancelled.")
             else:
                 self._error("There is no active prompt.")
@@ -417,7 +386,6 @@ class AgentSession:
             return None
         self._record("input", {"message": message})
         self._prompts.append(text)
-        self._trace(lambda t: t.queue_prompt())
         if self._task is None:
             self._task = asyncio.create_task(self._drain())
         else:
@@ -535,25 +503,9 @@ class AgentSession:
             self._send({"type": "message", "role": "assistant",
                         "text": f"{count} memory {noun} pending · /memory to review"})
 
-    async def _generate_context(self, purpose: str, prompt: str) -> str:
-        # Automatic compaction belongs to the active prompt. Explicit local
-        # commands and maintenance requests stay out of the replay tape.
-        async def request(prepared: PreparedRequest) -> ModelResponse:
-            if not self._in_turn or not self._telemetry:
-                return await self._model.request(prepared.messages, prepared.tools)
-            self._trace(lambda t: t.observe("model_request", {"messages": prepared.messages, "purpose": purpose}))
-            try:
-                response = await self._model.request(prepared.messages, prepared.tools)
-            except (Exception, asyncio.CancelledError) as error:
-                error_type = type(error).__name__
-                self._trace(lambda t: t.observe("model_error", {"type": error_type}))
-                raise
-            self._trace(lambda t: t.observe("model_response", {
-                "response": serialize_model_response(response), "purpose": purpose,
-            }))
-            return response
-
-        return await generate(request, self._meter, prompt)
+    async def _generate_context(self, prompt: str) -> str:
+        # Compaction and memory requests stay out of the replay tape.
+        return await generate(lambda request: self._model.request(request.messages, request.tools), self._meter, prompt)
 
     async def _compact(self) -> bool:
         if not self._meter or len(self._history) < 3:
@@ -564,7 +516,7 @@ class AgentSession:
         self._notify_pending = True
         try:
             source = transcript(self._history, self._meter)
-            text = await self._generate_context("summary", SUMMARY_PROMPT + source)
+            text = await self._generate_context(SUMMARY_PROMPT + source)
             summary = parse_summary(text)
             fresh = TokenMeter(self._meter.limits)
             current = fresh.snapshot(self._prepare())["used"]
@@ -608,7 +560,7 @@ class AgentSession:
                 data["history_change"] = self._history_change
             return data
 
-        self._record("model_request", payload, prepared=request)
+        self._record("model_request", payload)
         self._history_change = None
 
     async def _extract(self, *, clearing: bool) -> bool:
@@ -619,7 +571,7 @@ class AgentSession:
             return True
         while True:
             try:
-                await self._project.memory.extract(source, lambda prompt: self._generate_context("memory", prompt))
+                await self._project.memory.extract(source, self._generate_context)
                 self._update_pending()
                 return True
             except ValueError:
@@ -661,9 +613,7 @@ class AgentSession:
             self._pending_patch.close()
             self._pending_patch = None
         self._set_approval_state(False)
-        while self._prompts:
-            self._prompts.popleft()
-            self._trace(lambda t: t.cancel_queued())
+        self._prompts.clear()
         self._steering.clear()
         if self._task is not None:
             self._task.cancel()
@@ -785,14 +735,10 @@ class AgentSession:
             while self._prompts:
                 prompt = self._prompts.popleft()
                 history = list(self._history)
-                previous_turn = self._turn_id
                 self._active_prompt = asyncio.create_task(self._run_turn(prompt))
                 try:
                     await self._active_prompt
                 except asyncio.CancelledError:
-                    # A task cancelled before its first step never entered _run_turn.
-                    if self._turn_id == previous_turn:
-                        self._trace(lambda t: t.cancel_queued())
                     if self._closed or asyncio.current_task().cancelling():
                         raise
                     # Never send a half-finished tool exchange on the next turn.
@@ -908,7 +854,6 @@ class AgentSession:
         if self._project:
             self._project.invoke(prompt)
             self._private |= self._project.private
-        self._trace(lambda telemetry: telemetry.start_turn(prompt))
         outcome: TurnOutcome = "failed"
         error_type = None
         self._in_turn = True
@@ -955,7 +900,6 @@ class AgentSession:
                     self._publication("review" if self._verified_guest is not None or self.proposal else "unchanged")
                 self.result.outcome = outcome
                 self.result.error_type = error_type
-                self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
 
     async def _finish_task(self, outcome: TurnOutcome) -> None:
         try:
@@ -1217,10 +1161,6 @@ class AgentSession:
                     if self._steering:
                         self._apply_steering()
                         continue
-                    if self._supervisor and not self._specialist:
-                        self._trace(lambda t: t.observe("verdict", {
-                            "status": verdict.action if verdict else "pass", "repairs": self.feedback.repair_attempts,
-                        }))
                     if verdict:
                         self._private = True
                         self._record("verification", {"action": verdict.action})
@@ -1333,9 +1273,7 @@ class AgentSession:
     async def _run_tool(
         self, call: ToolCallPart, *, skip_reason: str | None = None
     ) -> ToolReturnPart:
-        self._record(
-            "tool_action", {"name": call.tool_name, "arguments": call.args}, tool_call_id=call.tool_call_id,
-        )
+        self._record("tool_action", {"name": call.tool_name, "arguments": call.args})
         try:
             result = (
                 self._result(call, skip_reason, "interrupted")
@@ -1344,7 +1282,7 @@ class AgentSession:
         except asyncio.CancelledError:
             self._record("tool_outcome", {
                 "name": call.tool_name, "outcome": "interrupted", "content": "The session closed.",
-            }, tool_call_id=call.tool_call_id)
+            })
             raise
         if result.outcome == "denied":
             self._denials.append(f"{call.tool_name} denied.")
@@ -1352,45 +1290,15 @@ class AgentSession:
             self.feedback.on_tool(call.tool_name, result.outcome, str(result.content))
         self._record("tool_outcome", {
             "name": call.tool_name, "outcome": result.outcome, "content": result.content,
-        }, tool_call_id=call.tool_call_id)
+        })
         return result
 
-    @staticmethod
-    def _check_metrics(engine: FeedbackEngine, run: Run, result: CheckResult) -> dict[str, Any]:
-        # Check identifiers include paths. Export only the category and counts.
-        name = run.check.name.removeprefix("baseline:").partition(":")[0]
-        metrics = {
-            # A retry can use an equal Run at the same revision. Match callbacks by identity.
-            "run_key": id(run),
-            "name": name if name in {"lint", "tests", "build", "review", "lsp"} else "other",
-            "baseline": run.check.name.startswith("baseline:"), "status": result.status,
-            "revision": run.revision, "duration_ms": result.duration_ms, "repairs": engine.repair_attempts,
-        }
-        if result.status != "running" and run.check in engine.state.results:
-            diff = engine.comparison(run.check)
-            metrics.update(new=len(diff.new), existing=len(diff.existing),
-                           resolved=len(diff.resolved), unknown=len(diff.unknown))
-        return metrics
-
-    def _trace[T](self, apply: Callable[[AgentTelemetry], T]) -> T | None:
-        if self._telemetry is None:
-            return
-        try:
-            return apply(self._telemetry)
-        except Exception:
-            self._telemetry = None
-            with suppress(Exception):
-                self._send({"type": "warning", "message": "Logfire tracing failed. You can keep using Cipher."})
-
-    def _record(
-        self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]], *, tool_call_id: str | None = None,
-        prepared: PreparedRequest | None = None,
-    ) -> None:
+    def _record(self, kind: str, data: dict[str, Any] | Callable[[], dict[str, Any]]) -> None:
         # Project commands are local controls. Their previews, decisions and auxiliary
         # requests never become prompts or tape inputs that replay could act on.
         if self._command and kind != "session_close":
             return
-        if self._observe is None and self._telemetry is None:
+        if self._observe is None:
             return
         payload = data() if callable(data) else data
         # Protect the original model call before an edit preview or a checker
@@ -1407,22 +1315,8 @@ class AgentSession:
             or (kind == "output" and payload["event"]["type"] not in ("queued", "steering_applied"))
         ):
             return
-        if self._observe is not None:
-            recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
-            self._observe(kind, recorded)
-        # Replay deliberately omits project instructions. Logfire needs the actual
-        # prepared messages, and screens the full conversation before export.
-        target = self
-        if kind == "approval_decision" or (
-            kind in ("input", "output")
-            and payload.get("event", payload.get("message", {})).get("type") in (
-                "approval", "approval_required", "approval_resolved",
-            )
-        ):
-            target = self._requester
-        target._trace(lambda t: t.observe(
-            kind, {**payload, "messages": prepared.messages} if prepared else payload, tool_call_id=tool_call_id,
-        ))
+        recorded = private_event(kind, payload) if self._private and kind != "session_close" else payload
+        self._observe(kind, recorded)
 
     def _emit(self, event: dict[str, Any]) -> None:
         self._record("output", {"event": event})
@@ -1457,7 +1351,7 @@ class AgentSession:
 
         try:
             arguments = self._arguments(call)
-            self._record("tool_prepare", {"name": name, "arguments": arguments}, tool_call_id=call_id)
+            self._record("tool_prepare", {"name": name, "arguments": arguments})
             try:
                 if self.unattended and name == _BLOCKED.name:
                     reason = arguments.get("reason")
@@ -1508,7 +1402,7 @@ class AgentSession:
             except (Exception, asyncio.CancelledError) as error:
                 self._record("tool_prepare_error", {
                     "type": type(error).__name__, "message": str(error),
-                }, tool_call_id=call_id)
+                })
                 raise
             eligible = (self._in_turn and getattr(prepared, "auto_eligible", False) is True
                         and not destructive_git(name, arguments))
@@ -1525,7 +1419,7 @@ class AgentSession:
             self._record("tool_prepared", {
                 "approval": approval, **({"auto_eligible": True} if eligible else {}),
                 **({"automatic": True} if automatic else {}),
-            }, tool_call_id=call_id)
+            })
             if self._steering:
                 return self._result(call, _STEERED, "interrupted")
             if approval is not None and not automatic:
@@ -1555,7 +1449,7 @@ class AgentSession:
                 monitor.repairs.reserve(monitor.max_repair_attempts)
             with self._stage("tool", name):
                 self._emit({"type": "tool", "name": name, "phase": "started", "text": ""})
-                self._record("tool_execute", {"name": name}, tool_call_id=call_id)
+                self._record("tool_execute", {"name": name})
                 try:
                     result = None
                     try:
@@ -1568,7 +1462,7 @@ class AgentSession:
                 except (Exception, asyncio.CancelledError) as error:
                     self._record("tool_execute_error", {
                         "type": type(error).__name__, "message": str(error),
-                    }, tool_call_id=call_id)
+                    })
                     raise
                 payload = {"result": str(result)}
                 if isinstance(result, CommandResult):
@@ -1577,7 +1471,7 @@ class AgentSession:
                         "exit_code": result.exit_code, "duration_ms": result.duration_ms,
                         "truncated": result.truncated, "timed_out": result.timed_out,
                     }
-                self._record("tool_executed", payload, tool_call_id=call_id)
+                self._record("tool_executed", payload)
         except (ActionBlocked, BudgetExceeded) as error:
             self._blocker = error
             return self._finish_tool(call, str(error), "denied" if isinstance(error, ActionBlocked) else "interrupted")
@@ -1649,7 +1543,7 @@ class AgentSession:
                         except Exception:
                             self._error("Could not confirm sandbox shutdown. AWS cleanup is still configured.")
                 stage.outcome = "interrupted" if resolved in ("steered", "expired", "cancelled") else resolved
-                self._record("approval_decision", {"name": name, "decision": resolved}, tool_call_id=tool_call_id)
+                self._record("approval_decision", {"name": name, "decision": resolved})
                 if self._sandbox_activity is not None and not self._command:
                     self._sandbox_activity(f"Approval {resolved}", f"Turn {self._turn_id} · {name} · {tool_call_id}")
                 return resolved

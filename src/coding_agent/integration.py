@@ -13,7 +13,7 @@ from .microvm_patch import _safe_text
 from .microvm_workspace import FileEntry, exportable, open_parent, path_parts, read_entry
 from .session_store import directory as store_directory
 from .sessions import SessionError, fingerprint
-from .trace_payloads import _mask_text
+from .redaction import mask_text
 from .worktrees import activity_lease, branch, check_drivers, git, head, revision, validate_workspace
 
 _AUTHOR = {"GIT_AUTHOR_NAME": "Cipher", "GIT_AUTHOR_EMAIL": "cipher@localhost",
@@ -282,7 +282,7 @@ def _preview(saved, tree, latest, source, tested):
                 "--no-renames", "--text", latest, tested, "--")
     if len(patch) > 128 * 1024 or b"\0" in patch:
         raise SessionError("The resolution needs a manual review because the full text diff cannot be shown.")
-    return _safe_text(_mask_text(
+    return _safe_text(mask_text(
         f"Merge the reviewed resolution into {saved.data.parent_branch} locally?\n"
         f"Session {saved.id}\nParent {latest}\nChild {source}\n"
         f"Combined verification passed for {tested}.\n\n{patch.decode()}"

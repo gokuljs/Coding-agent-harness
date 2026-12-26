@@ -141,10 +141,10 @@ class Controls(unittest.TestCase):
             self.assertFalse(read_profile())
 
     def test_protocol_never_exposes_keys_or_dispatches_unknown_requests(self):
-        save_profile({"logfire_token": "dummy-logfire-secret"}, credential=("openai", "sensitive"))
+        save_profile({"old_token": "dummy-secret"}, credential=("openai", "sensitive"))
         output = io.StringIO()
         serve(self.workspace, io.StringIO('{"action":"status"}\n{"action":"unknown"}\n'), output)
         text = output.getvalue()
         self.assertNotIn("sensitive", text)
-        self.assertNotIn("dummy-logfire-secret", text)
+        self.assertNotIn("dummy-secret", text)
         self.assertIn("error", json.loads(text.splitlines()[-1]))

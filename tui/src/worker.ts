@@ -115,7 +115,7 @@ export function workerLauncher(
           } catch {
             child.kill()
           }
-          // Let the worker finalize the tape and flush pending traces before terminating it.
+          // Let the worker finalize the tape before terminating it.
           const gracePeriod = remoteExecution ? 20000 : 3000
           const terminate = setTimeout(() => child.kill("SIGTERM"), gracePeriod)
           const force = setTimeout(() => child.kill("SIGKILL"), gracePeriod + 500)
@@ -182,7 +182,7 @@ async function historyQuery(project: string, workspace: string, ...args: string[
   const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
   const child = Bun.spawn({
     cmd: [python, "-I", "-m", "coding_agent.session_history", workspace, ...args],
-    // Keep tracing plugins out of this short-lived local title reader.
+    // Avoid loading Pydantic plugins in the short-lived local title reader.
     env: { ...process.env, PYDANTIC_DISABLE_PLUGINS: "__all__" },
     cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
   })

@@ -1,6 +1,5 @@
 """Resolve text conflicts only inside a private, disposable merge candidate."""
 
-import asyncio
 import os
 from pathlib import Path
 
@@ -10,10 +9,9 @@ from .context.usage import count_tokens
 from .local_actions import _blocking
 from .microvm_patch import _diff_entries
 from .microvm_workspace import FileEntry, exportable, open_parent, path_parts, read_entry
-from .recording import serialize_model_response
+from .screening import screen_transcript
 from .session_store import directory as _folder
 from .settings import KEYS
-from .trace_screen import screen_transcript
 from .worktrees import branch, checkout_root, git, project_identity, revision
 
 _INSTRUCTIONS = (
@@ -70,16 +68,7 @@ async def _replacement(session, path, entry, credentials):
     if limit and count_tokens(content) + count_tokens(_INSTRUCTIONS) + 12 > limit:
         raise ValueError("The conflict exceeds the model context limit.")
     messages = [ModelRequest(parts=[SystemPromptPart(_INSTRUCTIONS), UserPromptPart(content)])]
-    session._trace(lambda t: t.observe("model_request", {"messages": messages, "purpose": "resolution"}))
-    try:
-        response = await session._model.request(messages, [])
-    except (Exception, asyncio.CancelledError) as error:
-        name = type(error).__name__
-        session._trace(lambda t: t.observe("model_error", {"type": name}))
-        raise
-    session._trace(lambda t: t.observe("model_response", {
-        "response": serialize_model_response(response), "purpose": "resolution",
-    }))
+    response = await session._model.request(messages, [])
     if response.finish_reason not in (None, "stop") or any(
             not isinstance(part, (TextPart, ThinkingPart)) for part in response.parts):
         raise ValueError("The provider did not return a complete text replacement.")
@@ -100,7 +89,7 @@ async def resolve_conflicts(session, workspace: Path, paths: list[str]) -> bool:
     """Use the live metered model, without tools, conversation history or replay tape."""
     if session._in_turn or not session._supervisor:
         return False
-    names = (*KEYS.values(), "LOGFIRE_TOKEN", "GEMINI_API_KEY", "MODAL_PROXY_TOKEN_SECRET",
+    names = (*KEYS.values(), "GEMINI_API_KEY", "MODAL_PROXY_TOKEN_SECRET",
              "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN")
     credentials = {session._supervisor.settings.get(name, "").strip() for name in names} - {""}
     try:
@@ -108,20 +97,12 @@ async def resolve_conflicts(session, workspace: Path, paths: list[str]) -> bool:
     except (ValueError, OSError):
         return False
 
-    session._trace(lambda t: t.start_turn("Resolve the pending session merge conflicts."))
-    outcome, error_type = "failed", None
     try:
         after = {path: await _replacement(session, path, entry, credentials) for path, entry in before.items()}
         await _blocking(_apply, workspace, info, before, after)
-        outcome = "completed"
         return True
-    except asyncio.CancelledError:
-        outcome = "interrupted"
-        raise
-    except Exception as error:
+    except Exception:
         # Provider errors may contain prompts, keys or endpoint details.
-        error_type = type(error).__name__
         return False
     finally:
-        session._trace(lambda t: t.finish_turn(outcome, error_type))
         session._supervisor.usage()

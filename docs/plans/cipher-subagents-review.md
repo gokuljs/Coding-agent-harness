@@ -80,7 +80,7 @@ A problem has up to three repair attempts or the lower project setting. Agents s
 
 Check [baseline handling](../../tests/test_combined_evidence.py), [repair limits](../../tests/test_repair_limits.py), and the combined regression and handoff cases in [the supervisor tests](../../tests/test_supervisor.py).
 
-### Task 5: Track cost and inspect the run
+### Task 5: Track session costs
 
 All spending settings are optional USD amounts. Both budgets last for the session and are unlimited by default. The scheduler adds no token cap.
 
@@ -94,13 +94,7 @@ All spending settings are optional USD amounts. Both budgets last for the sessio
 
 Actual billing depends on the provider. Unknown costs are displayed as unknown. A configured model cap blocks further calls if remaining funds cannot be established. The guest estimate is counted once across concurrent agents. Local work has no guest charge.
 
-A configured `LOGFIRE_TOKEN` now enables full tracing in every workspace, including existing installations. Set `LOGFIRE_SEND_TO_LOGFIRE=false` or remove the token to disable exports. The old `CIPHER_LOGFIRE_MESSAGES` setting no longer controls capture.
-
-In Logfire Live, filter by `service_name = 'cipher'`. Find the prompt’s `invoke_agent Cipher` trace and expand `execute_tool delegate` to follow nested agents, waits, model calls, retries, checks and tool results. Each follow-up starts a new trace with the same `gen_ai.conversation.id`.
-
-Activity appears during the run. When the prompt finishes, Cipher attaches the screened transcript, including project instructions, source code, tool arguments and command output. Each model call’s **Model messages** entry shows its new input and response. The `cipher.reused_messages` count tells you how many messages the call reused from the start of the previous input. Large transcripts have ordered parts. If screening fails, only activity is exported. Automatic filtering can miss secrets, so use a project that can receive the contents of your workspaces.
-
-Check [cost accounting](../../tests/test_spending.py) and [trace privacy](../../tests/test_agent_trace.py).
+Check [cost accounting](../../tests/test_spending.py) and [saved usage history](../../tests/test_usage_history.py).
 
 ### Task 6: Compare outcomes
 
@@ -109,8 +103,8 @@ Run these commands from the repository root with the native sandbox available.
 ```sh
 uv sync --locked
 .venv/bin/python -m unittest discover -s tests -v
-LOGFIRE_SEND_TO_LOGFIRE=false .venv/bin/coding-agent-eval --suite feedback
-LOGFIRE_SEND_TO_LOGFIRE=false .venv/bin/coding-agent-eval --suite agents --trials 2
+.venv/bin/coding-agent-eval --suite feedback
+.venv/bin/coding-agent-eval --suite agents --trials 2
 (cd tui && bun test && bun run typecheck)
 ```
 

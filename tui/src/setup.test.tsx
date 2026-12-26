@@ -4,8 +4,8 @@ import { act } from "react"
 import { Setup, type SetupInput, type SetupResult, type SetupState } from "./setup"
 
 const initial: SetupState = {
-  complete: false, provider: "openai", model: "", region: "us-west", endpoint: "", tracing: false,
-  execution: "local", credentials: [], logfireAvailable: false, catalogs: {
+  complete: false, provider: "openai", model: "", region: "us-west", endpoint: "",
+  execution: "local", credentials: [], catalogs: {
     openai: ["first", "second"], anthropic: ["sonnet"], google: ["gemini"], openrouter: ["vendor/model"],
     modal: ["my-model.us-west.modal.direct"], "self-hosted": ["local-model"],
   },
@@ -51,7 +51,7 @@ async function display(mode: "first" | "model" | "settings" = "first", width = 8
   }
 }
 
-test("setup filters before credentials, masks input, retries verification and skips tracing", async () => {
+test("setup masks credentials and goes from successful verification directly to execution", async () => {
   const app = await display()
   try {
     await app.wait("OpenAI")
@@ -75,11 +75,17 @@ test("setup filters before credentials, masks input, retries verification and sk
     await app.enter()
     await app.wait("billable")
     await app.enter()
-    await app.wait("Skip")
+    expect(await app.wait("› Local")).toContain("Esc back")
+    await app.back()
+    await app.wait("› second")
+    expect(app.sent.at(-1)?.action).toBe("verify")
     await app.enter()
-    await app.wait("Local")
+    await app.wait("› Local")
     await app.enter()
-    expect(app.sent.at(-1)).toMatchObject({ action: "save", tracing: false, execution: "local", model: "second", key: "fixed-private-key" })
+    expect(app.sent.at(-1)).toEqual({
+      action: "save", provider: "openai", model: "second", key: "fixed-private-key",
+      endpoint: "", region: "us-west", execution: "local",
+    })
     expect(app.done).toHaveLength(1)
     expect(JSON.stringify(app.done)).not.toContain("fixed-private-key")
   } finally { await app.close() }
@@ -131,20 +137,16 @@ test("escaping a pending refresh ignores the stale response and leaves settings 
   } finally { await app.close() }
 })
 
-test("settings exposes sandbox and tracing without replacing the selected model", async () => {
-  const app = await display("settings")
+test("settings opens sandbox permissions without changing the model", async () => {
+  const app = await display("settings", 48, 16)
   try {
-    await app.wait("Sandbox")
+    await app.wait("› Provider and model")
     app.down()
+    expect(await app.wait("› Sandbox and upload permissions")).toContain("Enter select")
     await app.enter()
-    await app.wait("Skip")
-    app.down()
-    await app.enter()
-    await app.wait("write token")
-    await app.paste("trace-secret")
-    expect(await app.wait("•••")).not.toContain("trace-secret")
-    await app.enter()
-    expect(app.sent).toEqual([{ action: "trace", tracing: true, token: "trace-secret" }])
+    expect(app.sandbox()).toBe(true)
+    expect(app.sent).toEqual([])
+    expect(app.done).toEqual([])
   } finally { await app.close() }
 })
 
@@ -169,9 +171,8 @@ test("Modal uses the selected region and offers a discovered hostname before any
     expect(frame).not.toContain("ws-private")
     expect(app.sent).toHaveLength(1)
     await app.enter()
-    await app.wait("Skip")
+    await app.wait("› Local")
     expect(app.sent.at(-1)).toMatchObject({ action: "verify", region: "eu-west", model: "custom.eu-west.modal.direct" })
-    await app.enter()
     app.down()
     await app.enter()
     expect(app.sent.at(-1)).toMatchObject({ execution: "microvm" })

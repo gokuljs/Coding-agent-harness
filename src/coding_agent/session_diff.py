@@ -6,7 +6,7 @@ import os
 from .microvm_patch import WorkspacePatch, _Change, _preview_change
 from .microvm_workspace import FileEntry, WorkspaceError, exportable, open_parent, path_parts, read_entry
 from .sessions import fingerprint
-from .trace_payloads import _mask_text
+from .redaction import mask_text
 from .worktrees import branch, check_drivers, git, head, revision, validate_workspace
 
 _LIMIT = 128 * 1024
@@ -17,7 +17,7 @@ _MAX_BLOB = 512 * 1024
 def _visible(path):
     try:
         parts = path_parts(path)
-        return (path.isprintable() and _mask_text(path) == path and exportable(parts)
+        return (path.isprintable() and mask_text(path) == path and exportable(parts)
                 and not {".cipher", ".codex"}.intersection(p.lower() for p in parts))
     except WorkspaceError:
         return False
@@ -101,7 +101,7 @@ def _row(path, parts, sections, owned):
         body = patch.partition("\n@@ ")[2]
         additions += body.count("\n+")
         deletions += body.count("\n-")
-    return {"path": path, "text": _mask_text("\n".join(patches)).expandtabs(4), "owned": owned,
+    return {"path": path, "text": mask_text("\n".join(patches)).expandtabs(4), "owned": owned,
             "status": status, "additions": additions, "deletions": deletions}
 
 
@@ -155,7 +155,7 @@ def changes(data) -> dict:
         return {"files": [], "truncated": False}
     check_drivers(root)
     label = branch(root) or "detached HEAD"
-    label = _mask_text(label)[:256] if label.isprintable() else ""
+    label = mask_text(label)[:256] if label.isprintable() else ""
     commit = head(root)
     diff = ("diff", "--name-only", "--relative", "--no-renames", "--no-ext-diff", "--no-textconv")
     paths = (_paths(root, *diff) | _paths(root, *diff, "--cached")

@@ -30,7 +30,7 @@ def _candidate(settings, request):
     if not reviewed_destination(latest, request):
         raise ValueError
     provider, model = request["provider"], request["model"]
-    # Refresh only model inputs. Keep the execution, trust, telemetry and spending
+    # Refresh only model inputs. Keep the execution, trust and spending
     # policy of this worker, including the shell-only specialist allowlist.
     new = {**settings, "CODING_AGENT_PROVIDER": provider, "CODING_AGENT_MODEL": model}
     for key in (KEYS[provider], "CODING_AGENT_BASE_URL", "MODAL_REGION"):
@@ -118,10 +118,6 @@ def switch_model(session, saved, settings, request):
     supervisor.spending._provider = provider
     session._model, session._meter = measured, meter
     session._project, session._private = preview._project, preview._private
-    session._trace(lambda trace: trace.protect_settings(replacement))
-    session._trace(lambda trace: trace.observe("model_switch", {
-        "provider": provider, "model": model, "choice": "continue",
-    }))
     session._send(context)
     if context["input_limit"] is None:
         session._send({"type": "warning", "message": "The new model's context limit is unknown. Use /compact if needed."})
