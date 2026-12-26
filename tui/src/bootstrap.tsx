@@ -7,12 +7,13 @@ import type { ExecutionMode } from "./protocol"
 import { Sandbox } from "./sandbox"
 import type { SandboxConnection } from "./sandbox-request"
 import type { History, WorkerFactory } from "./sessions"
-import { Setup, type SetupRequest, type SetupState } from "./setup"
+import { checkSettings, Setup, type SetupRequest, type SetupState } from "./setup"
 
 interface BootstrapProps {
   workspace: string
   workerFor: WorkerFactory
   requestFor: (workspace: string) => SetupRequest
+  startup?: ReturnType<typeof checkSettings>
   connectSandbox?: (workspace: string) => SandboxConnection
   history?: History
   resume?: string
@@ -39,8 +40,9 @@ function Startup({ error, retry, exit, resetting }: { error: string; retry: () =
   )
 }
 
-export function Bootstrap({ requestFor, workspace, workerFor, execution, connectSandbox, ...props }: BootstrapProps) {
+export function Bootstrap({ requestFor, workspace, workerFor, execution, connectSandbox, startup, ...props }: BootstrapProps) {
   const request = useMemo(() => requestFor(workspace), [workspace, requestFor])
+  const firstCheck = useRef(startup)
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState("")
   const [setup, setSetup] = useState<SetupState>()
@@ -50,13 +52,14 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   const [chosenMode, setChosenMode] = useState<ExecutionMode>()
 
   useEffect(() => {
-    const controller = new AbortController()
+    const { controller, status } = firstCheck.current ?? checkSettings(request)
+    firstCheck.current = undefined
     pending.current = controller
     const { signal } = controller
     async function check() {
       let initial: SetupState
       try {
-        initial = await request({ action: "status" }, signal)
+        initial = await status
       } catch (cause) {
         if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Could not read private settings.")
         return

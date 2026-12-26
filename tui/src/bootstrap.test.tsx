@@ -2,6 +2,7 @@ import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
 import { act } from "react"
 import { Bootstrap } from "./bootstrap"
+import { checkSettings } from "./setup-request"
 import type { SetupInput, SetupRequest, SetupState } from "./setup"
 import type { ExecutionMode, WorkerRequest } from "./protocol"
 import type { SandboxRequest } from "./sandbox-request"
@@ -11,7 +12,7 @@ const ready: SetupState = {
   tracing: false, credentials: ["openai"], logfireAvailable: false, catalogs: { openai: ["sample"] },
 }
 
-async function render(request: SetupRequest, resume?: string, execution?: ExecutionMode) {
+async function render(request: SetupRequest, resume?: string, execution?: ExecutionMode, startup?: ReturnType<typeof checkSettings>) {
   const opened: { folder: string; resume?: string; mode?: ExecutionMode }[] = []
   const closed: string[] = []
   const sent: WorkerRequest[] = []
@@ -20,7 +21,7 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
   let exited = false
   const start = Promise.withResolvers<void>()
   const terminal = await testRender(
-    <Bootstrap workspace="/work" resume={resume} execution={execution}
+    <Bootstrap workspace="/work" resume={resume} execution={execution} startup={startup}
       requestFor={() => async (input, signal) => {
         requests.push(input)
         await start.promise
@@ -58,6 +59,32 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
     },
   }
 }
+
+test("startup consumes an early settings check once and retries failures with a new request", async () => {
+  const startup = checkSettings(async () => { throw new Error("Private settings unavailable.") })
+  // A quick read can finish before the renderer loads.
+  await Bun.sleep(1)
+  const app = await render(async () => ready, undefined, undefined, startup)
+  try {
+    await app.wait("Enter retry")
+    expect(app.requests).toHaveLength(0)
+    expect(app.opened).toHaveLength(0)
+    await app.enter()
+    await app.wait("■ Message Cipher")
+    expect(app.requests.map(item => item.action)).toEqual(["status", "refresh"])
+  } finally { await app.close() }
+})
+
+test("exiting during the initial settings check cancels it without opening a worker", async () => {
+  const startup = checkSettings(() => new Promise(() => {}))
+  const app = await render(async () => ready, undefined, undefined, startup)
+  try {
+    await app.wait("Checking private settings")
+    expect(app.requests).toHaveLength(0)
+    expect(app.opened).toHaveLength(0)
+  } finally { await app.close() }
+  expect(startup.controller.signal.aborted).toBe(true)
+})
 
 test("no worker opens while checking settings or after cancelling the first launch", async () => {
   const status = Promise.withResolvers<SetupState>()

@@ -1,10 +1,6 @@
-import { createCliRenderer } from "@opentui/core"
-import { createRoot } from "@opentui/react"
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
-import { Bootstrap } from "./bootstrap"
-import { Preview } from "./preview"
-import { setupRequest } from "./setup"
+import { checkSettings, setupRequest } from "./setup-request"
 import { checkoutPreview, deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
@@ -37,13 +33,20 @@ async function main() {
   const workspace = values.preview ? "" : resolveWorkspace(values.workspace)
   const projectRoot = fileURLToPath(new URL("../../", import.meta.url))
   const devLogPath = process.env.CIPHER_DEV_LOG_PATH || undefined
+  const requestFor = (folder: string) => setupRequest(projectRoot, folder)
+  // Read local settings while OpenTUI loads. Preview never starts a Python process.
+  const startup = values.preview ? undefined : checkSettings(requestFor(workspace))
+  const [{ createCliRenderer }, { createRoot }, { Bootstrap }, { Preview }] = await Promise.all([
+    import("@opentui/core"), import("@opentui/react"), import("./bootstrap"), import("./preview"),
+  ])
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
   const history = (folder: string) => savedChats(projectRoot, folder)
   renderer.once("destroy", () => root.unmount())
   root.render(values.preview ? <Preview onExit={() => renderer.destroy()} /> :
     <Bootstrap
-      requestFor={folder => setupRequest(projectRoot, folder)}
+      requestFor={requestFor}
+      startup={startup}
       execution={values.execution}
       workspace={workspace}
       history={history}

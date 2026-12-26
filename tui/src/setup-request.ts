@@ -32,6 +32,14 @@ export interface SetupInput {
 
 export type SetupRequest = (input: SetupInput, signal?: AbortSignal) => Promise<SetupState>
 
+export function checkSettings(request: SetupRequest) {
+  const controller = new AbortController()
+  const status = request({ action: "status" }, controller.signal)
+  // A fast failure can precede the first render. Bootstrap handles it on mount.
+  void status.catch(() => {})
+  return { controller, status }
+}
+
 // The launcher has already synced this environment. Never send credentials to the
 // conversation worker, argv, developer log, or the environment of a later call.
 export function setupRequest(projectRoot: string, workspace: string): SetupRequest {
