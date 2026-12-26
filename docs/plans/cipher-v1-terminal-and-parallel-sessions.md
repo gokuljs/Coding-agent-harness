@@ -10,7 +10,11 @@ Run `./start.sh --preview` to try a sample Git diff and upload review without a 
 
 Open and saved chats appear together, newest activity first. The highlighted background marks the active chat. The arrow tracks keyboard selection even when a reply moves a row. **Review** means a decision is waiting. Set `CIPHER_REDUCED_MOTION=1` to use a static box.
 
-Cipher uses bold titles and quieter model labels. Your terminal controls the font family and size. For a compact Mac setup, try SF Mono at 13 pt with bold enabled. In [cmux](https://cmux.com/docs/configuration), `font-family = SF Mono` and `font-size = 13` apply to all terminals that share the Ghostty configuration.
+## Use the Cipher font
+
+On macOS, import [Cipher.terminal](../../tui/Cipher.terminal) in Terminal → Settings → Profiles. Open a window with the Cipher profile and run `./start.sh` from the project. The profile uses 15 pt PT Mono, a black background and an orange cursor. It leaves your default profile unchanged.
+
+Other terminals use their own font settings. Choose PT Mono with bold enabled for the same text style throughout Cipher.
 
 ## Try two chats
 
