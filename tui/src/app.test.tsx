@@ -963,10 +963,12 @@ test("project upload shows the full destination, consent scope and costs before 
     expect(frame).toContain("Review project upload")
     expect(frame).toContain("Tab review")
     expect(frame).toMatch(/Project +\/work\/example/)
-    expect(frame.replace(/\s+/g, "")).toContain(image)
+    expect(frame).toContain("┌─ Review project upload")
+    const body = frame.replaceAll("│", "")
+    expect(body.replace(/\s+/g, "")).toContain(image)
     expect(frame).toMatch(/Version +1\.0/)
     expect(frame).toMatch(/AWS profile +default credentials/)
-    expect(frame.replace(/\s+/g, " ")).toContain("future sessions in this project's linked worktrees.")
+    expect(body.replace(/\s+/g, " ")).toContain("future sessions in this project's linked worktrees.")
     expect(frame).toContain("AWS charges may apply.")
     expect(frame).toContain("Revoke future uploads in /sandbox.")
     expect(frame).toContain("Files already sent cannot be recalled.")
@@ -1023,6 +1025,43 @@ test("sandbox activity stays in the transcript without taking approval focus", a
 
     act(() => terminal.mockInput.pressEnter())
     expect(sent).toEqual([{ type: "approval", approval_id: "a1", approved: false }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("short reviews fit their content and long previews keep the decision and recent messages visible", async () => {
+  const { terminal, emit, sent } = await renderApp(108, 24)
+  const keys = terminal.mockInput
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "user", text: "Fix the login test" })
+      emit({ type: "message", role: "assistant", text: "I found the missing expiry check." })
+      emit({ type: "approval_required", approval_id: "a", name: "edit", details: "auth.py\n+ check_expiry()" })
+    })
+    await keys.typeText("keep this draft")
+    act(() => keys.pressKey(f2))
+    const small = await terminal.waitForFrame(f => f.includes("Needs review"))
+    const rows = small.split("\n")
+    const diff = rows.findIndex(row => row.includes("+ check_expiry()"))
+    expect(small).toContain("Fix the login test")
+    expect(rows[diff + 1]).toContain("Approve once")
+    expect(small).toContain("keep this draft")
+    act(() => {
+      emit({ type: "approval_resolved", approval_id: "a" })
+      emit({ ...upload, details: "line\n".repeat(40) + "Last line of consent" })
+    })
+    act(() => keys.pressTab())
+    const long = await terminal.waitForFrame(f => f.includes("▸ Deny"))
+    expect(long).toContain("I found the missing expiry check.")
+    expect(long).toContain("Allow project")
+    for (let i = 0; i < 12; i++) act(() => keys.pressKey("\x1b[6~"))
+    const end = await terminal.waitForFrame(f => f.includes("Last line of consent"))
+    expect(end).toContain("▸ Deny")
+    expect(end).toContain("keep this draft")
+    expect(sent).toEqual([])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

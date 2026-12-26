@@ -417,7 +417,9 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     back: "Back",
     confirmTrust: "Trust command",
   }
-  const stacked = choices.reduce((total, choice) => total + labels[choice].length + 4, 0) > width
+  const framedReview = width >= 56 && height >= 18
+  const reviewWidth = Math.max(1, width - (framedReview ? 8 : width >= 56 ? 4 : 2))
+  const stacked = choices.reduce((total, choice) => total + labels[choice].length + 4, 0) - 2 > reviewWidth
   const surfaces: Focus[] = ["composer"]
   if (approval) surfaces.push("review")
   if (agents.length || agentOpen) surfaces.push("agents")
@@ -1033,9 +1035,12 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const footer = footerHint()
   const scopeHint = width < 66 ? "This folder · this session" : "Approve all covers this folder for this session."
   const patchTitle = executionMode === "local" ? "Review local patch" : "Review sandbox patch"
+  const reviewTitle = approval && (reviewFocused ? "▸ " : "") + (memory?.title ?? (upload ? "Review project upload"
+    : approval.name === "apply_patch" ? patchTitle : approval.name === "merge_conflict" ? "Review resolved conflict"
+    : "Review " + visibleText(approval.name).replace(/[\n\t]+/g, " ")))
   const trustHint = "Trust across tasks. Revoke with /trust."
-  const separateTrust = canTrust && allowAll && width < scopeHint.length + 20
-  const hintRows = confirmingTrust ? Math.ceil(trustHint.length / Math.max(1, width - 2))
+  const separateTrust = canTrust && allowAll && reviewWidth < scopeHint.length + 18
+  const hintRows = confirmingTrust ? Math.ceil(trustHint.length / reviewWidth)
     : separateTrust ? 2 : canTrust || allowAll ? 1 : 0
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
   const compactReview = approval && height <= 12 && controlRows >= 4
@@ -1049,10 +1054,17 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = bodyRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
     - (verification ? 1 : 0) - (showSummary ? 1 : 0)
-  // Give consent details the available rows. Other previews leave space for the latest message.
-  const uploadFields = upload && lineWidth >= 56 && reviewSpace >= 16
+  // A short preview should not push messages off screen. Long reviews scroll
+  // independently, leaving the latest reply and the decision controls visible.
+  const uploadFields = upload && reviewWidth >= 56 && reviewSpace >= 16
   const previewLimit = uploadFields ? 14 : upload ? 11 : 10
-  const reviewRows = Math.max(1, Math.min(previewLimit, upload ? reviewSpace : reviewSpace - 2))
+  const previewLines = useMemo(() => {
+    if (!approval || upload) return previewLimit
+    return visibleText(approval.details).split("\n", previewLimit).reduce((rows, line) =>
+      rows + Math.max(1, Math.ceil(Bun.stringWidth(line) / reviewWidth)), 0)
+  }, [approval, upload, previewLimit, reviewWidth])
+  const reserve = entries.length && height >= 20 ? 3 : 0
+  const reviewRows = Math.max(1, Math.min(previewLines, previewLimit, reviewSpace - reserve))
   const collapseReview = transcriptFocused && reviewSpace < 1
   const tightReview = !!approval && !collapseReview && reviewSpace <= 0
 
@@ -1148,15 +1160,14 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
           visible={!collapseReview && !inspecting}
           flexShrink={0}
           flexDirection="column"
-          paddingX={inset}
+          marginX={framedReview ? inset : 0}
+          paddingX={framedReview ? 1 : inset}
           backgroundColor={colors.background}
-          border={tightReview ? [] : ["top"]}
-          borderColor={colors.edge}
+          border={framedReview ? true : tightReview ? [] : ["top"]}
+          title={framedReview ? " " + reviewTitle + " " : undefined}
+          borderColor={reviewFocused ? colors.accent : framedReview ? colors.secondary : colors.edge}
         >
-          <text fg={colors.attention} truncate>
-            {reviewFocused ? "▸ " : ""}{memory?.title ?? (upload ? "Review project upload" : approval.name === "apply_patch" ? patchTitle :
-              approval.name === "merge_conflict" ? "Review resolved conflict" : `Review ${visibleText(approval.name)}`)}
-          </text>
+          {!framedReview && <text fg={colors.attention} truncate>{reviewTitle}</text>}
           <scrollbox
             key={approval.approval_id}
             ref={preview}
@@ -1167,7 +1178,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
               trackOptions: { backgroundColor: colors.panel, foregroundColor: colors.muted },
             } : { visible: false }}
           >
-            {upload ? <UploadDetails text={approval.details} width={lineWidth} roomy={uploadFields} />
+            {upload ? <UploadDetails text={approval.details} width={reviewWidth} roomy={uploadFields} />
               : <text fg={colors.text} wrapMode="char">{visibleText(approval.details)}</text>}
           </scrollbox>
           {reviewFeedback
