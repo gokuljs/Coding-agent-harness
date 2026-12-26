@@ -1,13 +1,13 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useMemo, useReducer, useRef, useState } from "react"
-import { AgentInspector, AgentSummary, byPriority, price, updateAgent, usageDetails } from "./agents"
+import { AgentInspector, AgentSummary, byPriority, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
 import { ActivityPane, type ActivityMode } from "./activity-pane"
 import { contextDetails } from "./context"
 import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageFinished, type Verification, type WorkerEvent } from "./protocol"
+import { parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageFinished, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 import { Changes } from "./changes"
 import { ActivityLine, transcriptRows, type StageEntry } from "./transcript"
@@ -30,7 +30,6 @@ function resetBlocker(chats: Chat[]) {
   }
 }
 
-const composerHint = "Message Cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
 function memoryReview(name?: string) {
@@ -303,7 +302,8 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (split && !confirm && !modal) focus("chat") }}>
-            <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
+            <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start}
+              devLogPath={devLogPath} merged={c.merged} pendingPatch={c.review}
               activity={c === active ? activity : undefined} showActivity={focus} onToggleActivity={toggleActivity} background={background}
               canSplit={canSplit} enabled={c === active && !split && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
@@ -341,6 +341,7 @@ interface SessionProps {
   offline: boolean
   height: number
   merged?: number
+  pendingPatch?: boolean
   preferences?: SetupState
   onConfig: (mode: Preferences) => void
   workspace: string
@@ -361,7 +362,7 @@ interface SessionProps {
 }
 
 function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
-  canSplit, activity, showActivity, onToggleActivity, background, onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
+  canSplit, activity, showActivity, onToggleActivity, background, onSessions, onChanges, onConfig, preferences, merged, pendingPatch }: SessionProps) {
   const renderer = useRenderer()
   const activityFocused = activity === "list" || activity === "detail"
   const fullActivity = !canSplit && activityFocused
@@ -978,9 +979,6 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const upload = approval?.name === "upload_project"
   const tallInput = height >= 14 && !approval
   const flatInput = welcome || (!!preferences && connected && !activeGrant)
-  const totals = !activity && usage?.models && (usage.tokens || usage.model_cost) && width >= 56
-    ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : price(usage.model_cost)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
-    : ""
   const contextReport = entries.at(-1)?.type === "context"
   const inset = width >= 56 ? 2 : 1
   const sectionGap = height >= 28 && !inspecting && !contextReport ? 1 : 0
@@ -1005,42 +1003,39 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   function placeholder() {
     if (preferences && status === "disconnected") return "Ctrl+B Sessions · /settings · /sandbox"
     if (!connected) return "Waiting for the worker"
-    if (flatInput && (approval || offline)) return "Message Cipher…"
-    if (flatInput) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
     if (activeGrant) return width >= 33 ? "Message Cipher · /approvals off" : "/approvals off"
-    if (lineWidth >= composerHint.length) return composerHint
-    return hints("Message Cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
+    return welcome && !offline && width >= 44 ? "Message Cipher…  @ files  / commands" : "Message Cipher…"
   }
 
   function footerHint() {
-    if (activityFocused) return hints("Esc back", "Ctrl+B Sessions", "Ctrl+G Changes")
+    if (activityFocused) return ""
     if (picking) return pickerHint
     if (switching) return "Switching workspace…"
     if (confirmWorkspace) return "Enter switch · Esc cancel"
     if (!connected) return "Ctrl+C exit"
     if (choosingExit) return hints(width < 40 ? "↑↓" : "↑↓ select", "Enter confirm", "Esc cancel")
-    if (inspecting) return agents.length ? hints("↑↓ select", "Esc back", "PgUp/PgDn details", "Tab transcript") : "Esc back"
+    if (inspecting) return agents.length ? hints("↑↓ select", "Esc back", "PgUp/PgDn details") : "Esc back"
     if (agentsFocused) return hints("Enter inspect", "Esc back", "Tab transcript")
     const nextPane = agents.length ? "Tab agents" : "Tab transcript"
-    const toggle = activity ? "Ctrl+T hide" : "Ctrl+T Activity"
+    const panelHint = activity ? "Ctrl+B chats" : "Ctrl+T Activity"
     if (checking) return transcriptFocused
       ? hints("Esc stop checks", "Tab compose", "PgUp/PgDn scroll")
-      : hints("Esc stop checks", nextPane, toggle, "/cancel", "Enter send")
+      : hints("Esc stop checks", nextPane, panelHint)
     if (reviewFocused) {
-      if (reviewFeedback) return hints("Esc compose", nextPane, "PgUp/PgDn preview", "Ctrl+C exit")
+      if (reviewFeedback) return hints("Esc compose", nextPane, "PgUp/PgDn preview")
       const escape = confirmingTrust ? "Esc back" : memory ? "Esc cancel" : "Esc compose"
       if (upload) return lineWidth < 38 ? hints(arrows, "Enter", "PgUp/PgDn", "Esc")
         : hints(lineWidth < 52 ? arrows : `${arrows} select`, "Enter confirm", "PgUp/PgDn", lineWidth < 52 ? "Esc" : "Esc compose")
       return hints(width < 41 ? arrows : `${arrows} select`, "Enter confirm", escape, "PgUp/PgDn preview", nextPane)
     }
-    const details = hasDetails ? [showDetails ? "Ctrl+O summary" : "Ctrl+O details"] : []
-    if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", ...details, "Ctrl+C copy/exit")
-    if (memory || approval?.name === "apply_patch") return hints("Tab review", toggle, "/context", "Ctrl+C copy/exit")
-    if (approval) return hints("Tab review", "Enter send", "/steer", toggle, "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
-    if (status === "model" || status === "tool") return hints("Enter send", nextPane, toggle, "/cancel", ...details, "/steer", "Shift+Enter newline")
-    return executionMode === "microvm" || (executionMode === "local" && status === "idle")
-      ? hints("Enter send", nextPane, toggle, ...details, "/apply review patch", "Ctrl+B Sessions", "Ctrl+G Changes", "/steer", "Ctrl+C exit")
-      : hints("Enter send", nextPane, toggle, ...details, "Ctrl+B Sessions", "Ctrl+G Changes", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
+    const details = showDetails ? "Ctrl+O summary" : "Ctrl+O details"
+    if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", hasDetails ? details : panelHint)
+    if (memory || approval?.name === "apply_patch") return hints("Tab review", panelHint)
+    if (approval) return hints("Tab review", "Enter send", "/steer")
+    if (status === "model" || status === "tool") return hints("Enter send", activity ? nextPane : panelHint, "/cancel")
+    if (pendingPatch) return hints("Enter send", "/apply review patch", panelHint)
+    const action = hasDetails && !agents.length ? details : nextPane
+    return activity ? hints("Enter send", action, panelHint) : hints("Enter send", panelHint, action)
   }
 
   const footer = footerHint()
@@ -1224,8 +1219,6 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
           <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
         </box>
       )}
-      {composerFocused && flatInput && !welcome && !approval && totals && <text height={1} flexShrink={0}
-        paddingX={3} truncate wrapMode="none" fg={colors.muted}>{totals}</text>}
       {picking && <box marginX={width > 48 ? 2 : 0} flexShrink={0}>
         <Mentions menu={menu} />
       </box>}
@@ -1234,7 +1227,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
         flexDirection="row"
         flexShrink={0}
         border={flatInput || tightReview ? [] : ["top"]}
-        title={composerFocused && !flatInput && !tightReview ? (totals ? ` ▸ Message · ${totals} ` : " ▸ Message ") : undefined}
+        title={composerFocused && !flatInput && !tightReview ? " ▸ Message " : undefined}
         borderColor={composerFocused ? colors.accent : colors.edge}
         backgroundColor={flatInput ? colors.panel : colors.background}
         marginX={flatInput && width > 48 ? inset : 0}
@@ -1281,7 +1274,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       {conversation}
       {activity && (canSplit || fullActivity) && <ActivityPane mode={activity} width={paneWidth} height={height}
         full={fullActivity} agents={ordered} index={selectedIndex} approval={approval} background={background}
-        chatFocus={activeFocus} entries={entries} context={context} usage={usage} history={history} verification={verification} scroll={detail} />}
+        entries={entries} context={context} usage={usage} history={history} verification={verification} scroll={detail} />}
     </box>
   )
 }

@@ -137,6 +137,40 @@ test("Activity follows the first message and leaves the sunset full width after 
   } finally { await app.close() }
 })
 
+test("a wide chat keeps usage and command lists out of the composer with or without Activity", async () => {
+  const app = await launch("/work/cipher")
+  const bottom = (view: string) => view.trimEnd().split("\n").slice(-5).map(line => line.trimEnd())
+  try {
+    act(() => {
+      app.resize(156, 46)
+      app.emit({ type: "execution_mode", mode: "microvm" })
+      app.emit({ type: "message", role: "user", text: "Check the workspace" })
+      app.emit({ type: "sandbox_activity", label: "Tool requested", text: "Turn 1 · bash · call_123\npwd" })
+      app.emit({ type: "usage", prompt_id: "p", tokens: 12858, model_cost: 0.06, infrastructure_cost: null,
+        elapsed_ms: 50000, models: [{ provider: "custom", model: "test", cost: 0.06, source: "estimate" }] })
+    })
+    const split = await app.waitForFrame(f => f.includes("ACTIVITY") && f.includes("Check the workspace"))
+    expect(split).toMatch(/Tokens +12,858/)
+    expect(split).toMatch(/Model cost +~\$0.06/)
+    expect(bottom(split).at(-1)?.split("│")[0].trim()).toBe("Enter send · Ctrl+O details · Ctrl+B chats")
+    act(() => app.mockInput.pressKey("\x14"))
+    const full = await app.waitForFrame(f => f.includes("Check the workspace") && !f.includes("ACTIVITY"))
+    expect(bottom(full).at(-1)?.trim()).toBe("Enter send · Ctrl+T Activity · Ctrl+O details")
+    for (const frame of [split, full]) {
+      const composer = bottom(frame).join("\n")
+      expect(composer).toContain("■ Message Cipher…")
+      expect(composer).not.toMatch(/tokens|usage|\$|@ files|\/ commands|\/apply|\/steer|Ctrl\+C|Ctrl\+G/i)
+    }
+    act(() => app.resize(40, 18))
+    const narrow = await app.waitForFrame(f => f.includes("Check the workspace") && !f.includes("Ctrl+O details"))
+    expect(bottom(narrow).at(-1)?.trim()).toBe("Enter send · Ctrl+T Activity")
+    act(() => app.emit({ type: "status", phase: "tool" }))
+    const running = await app.waitForFrame(f => f.includes("/cancel"))
+    expect(bottom(running).at(-1)?.trim()).toBe("Enter send · Ctrl+T Activity · /cancel")
+    expect(app.sent).toEqual([])
+  } finally { await app.close() }
+})
+
 test("sunset frames fill the grid without seams between rows", () => {
   for (const [width, height] of [[170, 54], [156, 40], [121, 29], [80, 18], [40, 12], [33, 9]]) {
     for (const chat of [1, 2, 3, 4]) {

@@ -11,7 +11,6 @@ export type ActivityMode = "watch" | "list" | "detail"
 
 interface ActivityProps {
   mode: ActivityMode
-  chatFocus: "composer" | "transcript" | "review" | "agents"
   width: number
   height: number
   full: boolean
@@ -51,7 +50,7 @@ function RecentTool({ tool }: { tool: StageEntry }) {
   </box>
 }
 
-export function ActivityPane({ mode, chatFocus, width, height, full, agents, index, approval, background,
+export function ActivityPane({ mode, width, height, full, agents, index, approval, background,
   entries, history, context, usage, verification, scroll }: ActivityProps) {
   const inner = Math.max(1, width - 4)
   const selected = mode === "detail" ? agents[index] : undefined
@@ -70,17 +69,16 @@ export function ActivityPane({ mode, chatFocus, width, height, full, agents, ind
   const showUsage = height >= 16 && (!selected || height >= 22)
   const readings = showUsage ? usageRows(context, usage, expanded) : 0
   // Keep the bottom controls pinned and the selected row in view even in a short terminal.
-  const available = height - 2 - (background ? 3 : 2) - (approval ? 1 + gap : 0)
+  const footerRows = Number(focused || !!background) + Number(focused) + Number(!!background)
+  const available = height - 2 - footerRows - (approval ? 1 + gap : 0)
     - (readings ? readings + gap : 0) - (verification && !selected ? 1 : 0)
   const tools = !selected && recent.length ? recent.slice(0, Math.max(0, Math.min(expanded ? 6 : 3, available - (agents.length ? 4 : 1)))) : []
   const space = available - (tools.length ? tools.length + gap + 1 : 0)
   const roomy = expanded && !selected && space >= 2 * agents.length + 2
   const capacity = Math.max(1, Math.floor((space - 1 - (selected ? 6 : 0)) / (roomy ? 2 : 1)))
   const line = "─".repeat(Math.max(0, inner))
-  const hint = selected ? "PgUp/PgDn scroll  Esc back" : !agents.length ? "Ctrl+B chats  Ctrl+G changes" :
-    focused ? (inner < 32 ? "↑↓ move  Enter view  Esc back" : "↑↓ move  Enter inspect  Esc back") :
-    chatFocus === "transcript" ? "Shift+Tab agents" :
-    chatFocus === "composer" && approval ? "Tab review, then Tab agents" : "Tab agents  ·  Enter inspect"
+  const hint = selected ? "PgUp/PgDn scroll  Esc back" : !agents.length ? "Esc back" :
+    inner < 32 ? "↑↓ move  Enter view  Esc back" : "↑↓ move  Enter inspect  Esc back"
 
   return <box width={width} height="100%" flexShrink={0} flexDirection="column"
     border={full ? [] : ["left"]} borderColor={focused ? colors.accent : colors.edge}
@@ -110,15 +108,15 @@ export function ActivityPane({ mode, chatFocus, width, height, full, agents, ind
       </text>}
       {!agents.length && !tools.length && !approval && !verification &&
         <text fg={colors.muted}>No tools or agents yet.</text>}
-      <box flexGrow={1} />
     </>}
     {!!readings && <box marginTop={gap} flexShrink={0}>
       <ActivityUsage width={inner} context={context} usage={usage} history={history} expanded={expanded} />
     </box>}
-    <text height={1} fg={colors.edge}>{line}</text>
+    {!selected && <box flexGrow={1} />}
+    {footerRows > 0 && <text height={1} fg={colors.edge}>{line}</text>}
     {!!background && <text height={1} fg={colors.attention} truncate wrapMode="none">
       ! {background} other {background === 1 ? "chat" : "chats"} to review  Ctrl+B
     </text>}
-    <text height={1} fg={colors.muted} truncate wrapMode="none">{hint}</text>
+    {focused && <text height={1} fg={colors.muted} truncate wrapMode="none">{hint}</text>}
   </box>
 }
