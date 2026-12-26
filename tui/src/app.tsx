@@ -71,10 +71,13 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const [selected, setSelected] = useState(chats[0].key)
   const active = chats.find(c => c.key === selected) ?? chats[0]
   // Opening conversations during startup shares the local history read.
-  const loadHistory = useMemo(() => {
+  const loadHistory = useMemo<History | undefined>(() => {
     if (!history) return
     let pending: ReturnType<History> | undefined
-    return () => pending ??= history(active.project).finally(() => { pending = undefined })
+    return (project, offset, toEnd) => {
+      if (offset) return history(project, offset, toEnd)
+      return pending ??= history(project).finally(() => { pending = undefined })
+    }
   }, [history, active.project])
   const [edited, setEdited] = useState<SetupState>()
   const [modal, configure] = useState<Preferences>()

@@ -5,6 +5,7 @@ import sqlite3
 import re
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -13,9 +14,9 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Text
 from .conversation_titles import conversation_title
 from .feedback.state import CheckResult, Run
 from . import session_store as store
-from .session_history import Summary, list_sessions as list_sessions
+from .session_store import summaries as list_sessions
 from .trace_payloads import _mask
-from .worktrees import SessionError, checkout_root, identity, reserve, validate_workspace
+from .worktrees import SessionError, Workspace, checkout_root, identity, reserve, validate_workspace
 
 
 def fingerprint(entry):
@@ -28,6 +29,14 @@ class Publication(BaseModel):
     before: str | None
     after: str | None
     verified: bool
+
+
+class Summary(Workspace):
+    version: Literal[1] = 1
+    execution: Literal["local", "microvm"]
+    provider: str
+    model: str
+    title: str | None = None
 
 
 class Snapshot(Summary):

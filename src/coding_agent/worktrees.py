@@ -8,11 +8,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-Identity = tuple[int, int]
-
-
-class SessionError(ValueError):
-    """A session or its workspace cannot be opened safely."""
+from .workspace_identity import Identity, SessionError, identity
 
 
 class Workspace(BaseModel):
@@ -33,11 +29,6 @@ class Workspace(BaseModel):
     tested_commit: str | None = None
     integrated_commit: str | None = None
     integration: str = "primary"
-
-
-def identity(path: Path) -> Identity:
-    info = path.stat()
-    return info.st_dev, info.st_ino
 
 
 def git(root, *args, stdin=None, check=True, env=None):

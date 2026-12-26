@@ -10,7 +10,7 @@ import time
 from contextlib import closing, contextmanager
 from pathlib import Path
 
-from .worktrees import SessionError, identity
+from .workspace_identity import SessionError, identity
 
 
 def directory(workspace=None):

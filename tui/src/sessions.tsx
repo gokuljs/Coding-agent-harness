@@ -40,7 +40,8 @@ export interface Chat {
 }
 
 export type WorkerFactory = (folder: string, resume?: string, execution?: ExecutionMode, eager?: boolean) => StartWorker
-export type History = (workspace: string) => Promise<SavedChat[]>
+export const HISTORY_PAGE = 64
+export type History = (workspace: string, offset?: number, toEnd?: boolean) => Promise<SavedChat[]>
 
 export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | undefined {
   switch (event.type) {
@@ -114,20 +115,39 @@ export function SessionList({ chats, active, focused, width, height, history, hi
   select: (chat?: Chat | SavedChat) => void; close: (chat: Chat) => void
   cursor?: string; setCursor: (value: string | undefined) => void
 }) {
-  const [saved, setSaved] = useState<SavedChat[]>()
+  const [page, setPage] = useState<{ project: string; items: SavedChat[]; more: boolean }>()
+  const saved = page?.project === active.project && history ? page.items : undefined
+  const more = saved && page?.more
+  const nextPage = useRef<((toEnd: boolean) => void) | undefined>(undefined)
+  const [seekEnd, setSeekEnd] = useState(false)
   const pressed = useRef<string | null>(null)
   const [failed, setFailed] = useState(false)
   const message = !history ? "" : failed ? "History unavailable" : saved ? "" : "Loading history…"
   useEffect(() => {
+    setSeekEnd(false)
     if (!history) return
+    const project = active.project
     let live = true
     setFailed(false)
-    history(active.project).then(items => {
-      if (live) setSaved(items)
-    }, () => {
-      if (live) { setSaved(undefined); setFailed(true) }
-    })
-    return () => { live = false }
+    // Keep the last page visible during a refresh. Only one read per offset
+    // may be in flight, even if several navigation keys arrive together.
+    function read(offset: number, toEnd = false) {
+      nextPage.current = undefined
+      const pending = offset ? history!(project, offset, toEnd) : history!(project)
+      pending.then(items => {
+        if (!live) return
+        const more = !toEnd && items.length === HISTORY_PAGE
+        if (more) nextPage.current = end => read(offset + HISTORY_PAGE, end)
+        setPage(previous => ({ project, more, items: offset ? [...(previous?.items ?? []), ...items] : items }))
+      }, () => {
+        if (!live) return
+        if (!offset) setPage(undefined)
+        setFailed(true)
+        setSeekEnd(false)
+      })
+    }
+    read(0)
+    return () => { live = false; nextPage.current = undefined }
   }, [active.project, history, historyVersion])
 
   const summaries = useMemo(() => {
@@ -162,7 +182,20 @@ export function SessionList({ chats, active, focused, width, height, history, hi
   const first = Math.max(0, Math.min(rows.length - capacity, anchor - Math.floor(capacity / 2)))
   const currentRow = rows[current - 1]
 
+  useEffect(() => {
+    if (!visible || !focused || disabled || failed) {
+      setSeekEnd(false)
+      return
+    }
+    if (more && (seekEnd || first + capacity >= rows.length)) nextPage.current?.(seekEnd)
+    if (seekEnd && !more && (saved || !history)) {
+      setCursor(rows.length ? rowKey(rows[rows.length - 1]) : undefined)
+      setSeekEnd(false)
+    }
+  }, [visible, focused, disabled, failed, more, seekEnd, first, capacity, rows, saved, history, setCursor])
+
   function move(position: number) {
+    setSeekEnd(false)
     setCursor(position ? rowKey(rows[position - 1]) : undefined)
   }
 
@@ -176,7 +209,10 @@ export function SessionList({ chats, active, focused, width, height, history, hi
       key.name === "pageup" ? -capacity : key.name === "pagedown" ? capacity : 0
     if (step) move(Math.max(0, Math.min(current + step, rows.length)))
     else if (key.name === "home") move(0)
-    else if (key.name === "end") move(rows.length)
+    else if (key.name === "end") {
+      move(rows.length)
+      if (history && (!saved || more)) setSeekEnd(true)
+    }
     else if (key.name === "return" || key.name === "enter") choose(currentRow)
     else if (key.name === "x") {
       if (currentRow && "key" in currentRow) close(currentRow)
@@ -207,10 +243,14 @@ export function SessionList({ chats, active, focused, width, height, history, hi
   if (!visible) return null
   const newSelected = focused && current === 0
   return <box width={width} height="100%" flexShrink={0} paddingX={padding} paddingTop={compact ? 0 : 1}
-    backgroundColor={colors.panel} flexDirection="column">
+    backgroundColor={colors.panel} flexDirection="column" onMouseScroll={event => {
+      if (!focused || disabled) return
+      if (event.scroll?.direction === "up") move(Math.max(0, current - 3))
+      if (event.scroll?.direction === "down") move(Math.min(rows.length, current + 3))
+    }}>
     <box height={compact ? 1 : 2} flexDirection="row" justifyContent="space-between">
       <text fg={colors.text}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>conversations</b></text>
-      <text fg={colors.secondary}>{rows.length}</text>
+      <text fg={colors.secondary}>{rows.length}{more ? "+" : ""}</text>
     </box>
     <text height={1} marginBottom={compact ? 0 : 1} selectable={false} fg={colors.text}
       bg={newSelected ? colors.focused : colors.panel} {...mouse(0)}>

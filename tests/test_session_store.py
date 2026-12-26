@@ -116,3 +116,21 @@ class SessionStoreTest(unittest.TestCase):
         path.chmod(0o644)
         with self.assertRaises(SessionError):
             store.read(key)
+
+    def test_listing_does_not_scan_or_open_legacy_snapshots(self):
+        legacy = self.home / "state/cipher/sessions"
+        legacy.mkdir(parents=True, mode=0o700)
+        for i in range(1000):
+            with (legacy / f"{i:032x}.json").open("wb") as stream:
+                stream.truncate(128 * 1024)
+        store.save("a" * 32, self.snapshot("New chat"))
+        original = os.open
+
+        def checked_open(name, *args, **kwargs):
+            self.assertNotIn(str(legacy), str(name))
+            return original(name, *args, **kwargs)
+
+        with patch("os.open", side_effect=checked_open), patch("os.scandir", side_effect=AssertionError), \
+                patch("pathlib.Path.open", side_effect=AssertionError):
+            rows = store.summaries(self.project, include_titles=True, limit=64)
+        self.assertEqual([row["title"] for row in rows], ["New chat"])

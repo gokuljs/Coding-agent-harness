@@ -2,7 +2,7 @@ import { TextAttributes } from "@opentui/core"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, test } from "bun:test"
 import { act, useState } from "react"
-import { SessionList, updateChat, type Chat, type SavedChat } from "./sessions"
+import { HISTORY_PAGE, SessionList, updateChat, type Chat, type History, type SavedChat } from "./sessions"
 
 const chat: Chat = {
   key: 1, id: "1".repeat(32), label: "Build TypeScript tools", project: "/work", folder: "/work",
@@ -13,21 +13,24 @@ const saved: SavedChat = {
   title: "Fix the login page", model: "sonnet", provider: "anthropic", updated_at: Date.now() / 1000 - 125,
 }
 
-async function render(width: number, height: number, focused: boolean, chats: Chat[], history?: SavedChat[], disabled = false, active = chats[0]) {
+async function render(width: number, height: number, focused: boolean, chats: Chat[], history?: SavedChat[] | History, disabled = false, active = chats[0]) {
   const opened: (Chat | SavedChat | undefined)[] = []
   const closed: Chat[] = []
   const pending = Promise.withResolvers<SavedChat[]>()
-  const load = () => pending.promise
+  const load = typeof history === "function" ? history : () => pending.promise
+  let refresh: () => void
   function Sidebar() {
     const [cursor, setCursor] = useState<string>()
+    const [version, setVersion] = useState(0)
+    refresh = () => setVersion(v => v + 1)
     return <SessionList chats={chats} active={active} width={width} height={height}
-      focused={focused} disabled={disabled} history={load} cursor={cursor} setCursor={setCursor}
+      focused={focused} disabled={disabled} history={load} historyVersion={version} cursor={cursor} setCursor={setCursor}
       select={row => opened.push(row)} close={row => closed.push(row)} />
   }
-  const terminal = await testRender(<Sidebar />, { width, height, useMouse: true })
-  if (history) await act(async () => pending.resolve(history))
+  const terminal = await act(async () => testRender(<Sidebar />, { width, height, useMouse: true }))
+  if (Array.isArray(history)) await act(async () => pending.resolve(history))
   return {
-    terminal, opened, closed, resolveHistory: pending.resolve,
+    terminal, opened, closed, resolveHistory: pending.resolve, refresh: () => act(async () => refresh()),
     async destroy() {
       act(() => terminal.renderer.destroy())
       await terminal.renderer.closed
@@ -220,6 +223,73 @@ test("page down moves one full page of titles without covering the shortcuts", a
     await ui.terminal.waitForFrame(f => f.includes("▸ Task 17"))
     act(() => ui.terminal.mockInput.pressEnter())
     expect(ui.opened).toEqual([many[16]])
+  } finally { await ui.destroy() }
+})
+
+function page(start: number, count = HISTORY_PAGE) {
+  return Array.from({ length: count }, (_, i) => ({
+    ...saved, id: String(start + i), title: "Task " + (start + i), updated_at: saved.updated_at - start - i,
+  }))
+}
+
+test("scrolling loads one page at a time and keeps the selection when rows overlap", async () => {
+  const offsets: (number | undefined)[] = []
+  const pending = Promise.withResolvers<SavedChat[]>()
+  const ui = await render(32, 24, true, [chat], async (_, offset) => {
+    offsets.push(offset)
+    return offset ? pending.promise : page(0)
+  })
+  const { mockInput, mockMouse, waitForFrame } = ui.terminal
+  try {
+    await waitForFrame(f => f.includes("65+"))
+    expect(offsets).toEqual([undefined])
+    for (let i = 0; i < 4; i++) act(() => mockInput.pressKey("\x1b[6~"))
+    await waitForFrame(f => f.includes("▸ Task 63"))
+    await act(async () => mockMouse.scroll(6, 15, "up"))
+    await waitForFrame(f => f.includes("▸ Task 60"))
+    await act(async () => pending.resolve(page(63, 4)))
+    const frame = await waitForFrame(f => /conversations +68 /.test(f))
+    expect(frame).toContain("▸ Task 60")
+    expect(frame.match(/Task 63/g)).toHaveLength(1)
+    expect(offsets).toEqual([undefined, HISTORY_PAGE])
+    act(() => mockInput.pressEnter())
+    expect(ui.opened[0]?.id).toBe("60")
+  } finally { await ui.destroy() }
+})
+
+test("End reaches the last conversation across pages on a narrow screen", async () => {
+  const offsets: number[] = []
+  const ui = await render(24, 8, true, [chat], async (_, offset = 0, toEnd) => {
+    offsets.push(offset)
+    return page(offset, toEnd ? 130 - offset : HISTORY_PAGE)
+  })
+  try {
+    await ui.terminal.waitForFrame(f => f.includes("65+"))
+    await act(async () => ui.terminal.mockInput.pressKey("END"))
+    await ui.terminal.waitForFrame(f => f.includes("▸ Task 129"))
+    expect(offsets).toEqual([0, 64])
+    act(() => ui.terminal.mockInput.pressEnter())
+    expect(ui.opened[0]?.id).toBe("129")
+  } finally { await ui.destroy() }
+})
+
+test("refresh discards a late page and resets the history offset", async () => {
+  const pending = Promise.withResolvers<SavedChat[]>()
+  const offsets: number[] = []
+  const ui = await render(28, 16, true, [chat], async (_, offset = 0) => {
+    offsets.push(offset)
+    return offset ? pending.promise : offsets.length === 1 ? page(0) : [saved]
+  })
+  try {
+    await ui.terminal.waitForFrame(f => f.includes("65+"))
+    act(() => ui.terminal.mockInput.pressKey("END"))
+    await ui.terminal.waitForFrame(f => f.includes("▸ Task 63"))
+    await ui.refresh()
+    await ui.terminal.waitForFrame(f => f.includes(saved.title!))
+    await act(async () => pending.resolve(page(64, 2)))
+    await ui.terminal.flush()
+    expect(ui.terminal.captureCharFrame()).not.toContain("Task 64")
+    expect(offsets).toEqual([0, 64, 0])
   } finally { await ui.destroy() }
 })
 

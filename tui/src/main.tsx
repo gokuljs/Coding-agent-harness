@@ -37,7 +37,7 @@ async function main() {
   const requestFor = (folder: string) => setupRequest(projectRoot, folder)
   // Read local settings while OpenTUI loads. Preview never starts a Python process.
   const startup = values.preview ? undefined : checkSettings(requestFor(workspace))
-  const history = startup && preloadHistory(folder => savedChats(projectRoot, folder), workspace, startup.status, values.execution)
+  const history = startup && preloadHistory((folder, offset, toEnd) => savedChats(projectRoot, folder, offset, toEnd), workspace, startup.status, values.execution)
   const [{ createCliRenderer }, { createRoot }, { Bootstrap }] = await Promise.all([
     import("@opentui/core"), import("@opentui/react"), import("./bootstrap"),
   ])

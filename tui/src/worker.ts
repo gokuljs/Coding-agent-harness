@@ -2,7 +2,7 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { parseWorkerEvent, type WorkerEvent, type WorkerRequest } from "./protocol"
-import type { History, SavedChat } from "./sessions"
+import { HISTORY_PAGE, type History, type SavedChat } from "./sessions"
 import type { SetupState } from "./setup-request"
 
 export interface WorkerConnection {
@@ -154,17 +154,18 @@ export function preloadHistory(load: History, workspace: string,
   void status.then(setup => {
     if (!setup.complete || setup.sandboxPending || (execution === "microvm" && !setup.sandboxConfigured)) discard()
   }, discard)
-  return folder => {
+  return (folder, offset, toEnd) => {
+    if (offset) return load(folder, offset, toEnd)
     const pending = first
     discard()
     return folder === workspace && pending ? pending : load(folder)
   }
 }
 
-export async function savedChats(project: string, workspace: string): Promise<SavedChat[]> {
+export async function savedChats(project: string, workspace: string, offset = 0, toEnd = false): Promise<SavedChat[]> {
   const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
   const child = Bun.spawn({
-    cmd: [python, "-I", "-m", "coding_agent.session_history", workspace],
+    cmd: [python, "-I", "-m", "coding_agent.session_history", workspace, String(toEnd ? -1 : HISTORY_PAGE), String(offset)],
     // Keep tracing plugins out of this short-lived local title reader.
     env: { ...process.env, PYDANTIC_DISABLE_PLUGINS: "__all__" },
     cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
