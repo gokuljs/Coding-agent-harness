@@ -27,7 +27,7 @@ def private_network():
 
 # Probe through the same executable, user, namespaces and file rules as every tool.
 _PROBE = """
-import os, socket, subprocess, sys
+import errno, os, socket, subprocess, sys
 from pathlib import Path
 if os.getuid() == 0 or os.getppid() != 1 or [name for _, name in socket.if_nameindex()] != ['lo']:
     sys.exit(1)
@@ -43,6 +43,13 @@ except PermissionError:
     pass
 else:
     sys.exit(2)
+try:
+    os.truncate(sys.argv[1], 1)
+except OSError as error:
+    if error.errno not in (errno.EACCES, errno.EPERM, errno.EROFS):
+        raise
+else:
+    sys.exit(6)
 marker = Path(sys.argv[2])
 subprocess.run(['/bin/sh', '-c', 'echo ok > "$1"', 'probe', str(marker)], check=True)
 if marker.read_text().strip() != 'ok':
@@ -73,7 +80,8 @@ class Isolation:
         self.failure_stage = "process"
         with tempfile.NamedTemporaryFile(dir=self.root.parent) as outside, \
                 tempfile.NamedTemporaryFile(dir=self.root) as marker:
-            os.fchmod(outside.fileno(), 0o644)
+            # Ordinary file permissions must not be what stops the outside write.
+            os.fchmod(outside.fileno(), 0o666)
             os.fchmod(marker.fileno(), 0o666)
             cmd = [sys.executable, "-IS", "-c", _PROBE, outside.name, marker.name]
             argv, directory, options = self._wrapped(cmd, self.root)
@@ -95,7 +103,8 @@ class Isolation:
     def _wrapped(self, argv, directory):
         # Killing the namespace's init process reaps even detached grandchildren.
         command = [
-            "/usr/bin/unshare", "--pid", "--fork", "--kill-child", "--mount-proc",
+            "/usr/bin/unshare", "--pid", "--fork", "--kill-child",
+            "--mount", "--propagation", "private", "--mount-proc",
             sys.executable, "-IS", __file__, self.network,
             str(self.account.pw_uid), str(self.account.pw_gid),
             str(self.root), str(directory), *argv,
@@ -103,26 +112,56 @@ class Isolation:
         return command, Path("/"), {"env": self.environment.copy()}
 
 
-def _restrict(root):
-    """Grant filesystem rights by descriptor. Linux Landlock ABI 3 covers truncate."""
+def _check(result):
+    if result < 0:
+        raise OSError(ctypes.get_errno(), "Could not enforce the MicroVM filesystem policy.")
+    return result
+
+
+def _readonly_mounts(libc, root, home):
+    """Cover truncate on Landlock ABI 2 inside the command's private mount namespace."""
+    # Linux mount.h and asm-generic/unistd.h on both supported architectures.
+    ms_bind, mount_setattr, at_fdcwd, at_recursive, readonly = 4096, 442, -100, 0x8000, 1
+    writable = (os.fsencode(root), os.fsencode(home))
+    for path in writable:
+        _check(libc.mount(path, path, None, ms_bind, None))
+
+    def attributes(path, flags, add, remove):
+        attr = struct.pack("=QQQQ", add, remove, 0, 0)
+        _check(libc.syscall(mount_setattr, at_fdcwd, path, flags, attr, len(attr)))
+
+    # Leave every other mount read-only. Preserve nosuid, nodev and noexec.
+    attributes(b"/", at_recursive, readonly, 0)
+    for path in writable:
+        attributes(path, 0, 0, readonly)
+    if not all(os.statvfs(path).f_flag & os.ST_RDONLY for path in ("/", root.parent, home.parent)):
+        raise PermissionError("The guest filesystem is not read-only.")
+
+
+def _filesystem_policy(root):
+    """Prepare mounts before dropping privileges. Return the Landlock truncate bit."""
     if platform.machine() not in {"x86_64", "aarch64"}:
         raise PermissionError("Unsupported MicroVM architecture.")
     libc = ctypes.CDLL(None, use_errno=True)
+    abi = _check(libc.syscall(444, None, 0, 1))
+    if abi < 2:
+        raise PermissionError("Landlock ABI 2 or later is required.")
+    if abi == 2:
+        _readonly_mounts(libc, root, Path(os.environ["HOME"]))
+        return 0
+    return 1 << 14
 
-    def check(result):
-        if result < 0:
-            raise OSError(ctypes.get_errno(), "Could not enforce the MicroVM filesystem policy.")
-        return result
 
+def _restrict(root, truncate):
+    """Grant filesystem rights by descriptor after dropping privileges."""
+    libc = ctypes.CDLL(None, use_errno=True)
     # Linux UAPI landlock.h and asm-generic/unistd.h for the two image architectures.
     create, add, restrict = 444, 445, 446
-    if check(libc.syscall(create, None, 0, 1)) < 3:
-        raise PermissionError("Landlock ABI 3 or later is required.")
-    handled = (1 << 15) - 1
-    rules = check(libc.syscall(create, struct.pack("=Q", handled), 8, 0))
+    handled = ((1 << 14) - 1) | truncate
+    rules = _check(libc.syscall(create, struct.pack("=Q", handled), 8, 0))
     execute, write, read, listing = 1, 2, 4, 8
     remove_dir, remove_file, make_dir, make_file = 16, 32, 128, 256
-    make_socket, make_fifo, make_link, refer, truncate = 512, 1024, 4096, 8192, 16384
+    make_socket, make_fifo, make_link, refer = 512, 1024, 4096, 8192
     readonly = execute | read | listing
     project = readonly | write | truncate | make_dir | make_file | make_link
     scratch = project | remove_dir | remove_file | make_socket | make_fifo | refer
@@ -130,7 +169,7 @@ def _restrict(root):
     def allow(path, rights, *, flags=0):
         fd = os.open(path, os.O_PATH | flags)
         try:
-            check(libc.syscall(add, rules, 1, struct.pack("=Qi", rights, fd), 0))
+            _check(libc.syscall(add, rules, 1, struct.pack("=Qi", rights, fd), 0))
         finally:
             os.close(fd)
 
@@ -151,8 +190,8 @@ def _restrict(root):
         if os.path.exists(path):
             allow(path, read)
     allow("/dev/null", read | write | truncate)
-    check(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
-    check(libc.syscall(restrict, rules, 0))
+    _check(libc.prctl(38, 1, 0, 0, 0))  # PR_SET_NO_NEW_PRIVS
+    _check(libc.syscall(restrict, rules, 0))
     os.close(rules)
 
 
@@ -207,6 +246,7 @@ def _exec():
     if (os.getpid() != 1 or os.readlink("/proc/self/ns/net") != network
             or int(uid) <= 0 or int(gid) <= 0):
         raise PermissionError("Refusing to launch outside the task namespaces.")
+    truncate = _filesystem_policy(Path(root))
     child = os.fork()
     if child:
         sys.exit(_supervise(child))
@@ -215,7 +255,7 @@ def _exec():
     os.setgid(int(gid))
     os.setuid(int(uid))
     _check_caps(Path("/proc/self/status").read_text())
-    _restrict(Path(root))
+    _restrict(Path(root), truncate)
     _restrict_sockets()
     os.chdir(directory)
     os.execvpe(argv[0], argv, os.environ)

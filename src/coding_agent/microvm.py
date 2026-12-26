@@ -369,7 +369,7 @@ class MicroVMTools:
                 stage = info["isolation_failure"]
                 self.isolation_error = f"MicroVM isolation failed during {stage} setup. " + {
                     "network": "Check the image's runner namespace permissions and iproute.",
-                    "process": "Check PID namespaces, Landlock ABI 3 and libseccomp in the guest.",
+                    "process": "Check PID and mount namespaces, Landlock ABI 2 or newer and libseccomp in the guest.",
                     "workspace": "Check the guest's scratch directories and package mirror.",
                 }[stage]
             self.report("Guest commands disabled", self.isolation_error)
