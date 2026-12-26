@@ -89,7 +89,7 @@ save("da572106" * 4, {
     "messages": [{"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Explain this codebase"}]}],
 })
 proposal = build_patch([], [FileEntry("file", 0o644, b"saved proposal").wire("proposal.txt")])
-remember("da572106" * 4, Path(folder), proposal, "Review")
+remember("da572106" * 4, Path(folder), proposal, "Review", guest_root=Path(folder).stat())
 `, folder, setup.model, setup.provider], { cwd: project, env })
 
     const workerFor: WorkerFactory = (workspace, id, mode, eager) => (receive, disconnect) => {
