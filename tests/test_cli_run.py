@@ -310,6 +310,15 @@ cli.main([])
         self.assertEqual(launch().stdout.splitlines()[-3:], ["cipher", "--resume", "id"])
         self.assertIn("Set CIPHER_BUN", launch("--workspace", str(self.workspace)).stderr)
 
+    def test_start_script_routes_reset_to_the_cli_without_opening_the_terminal(self):
+        uv = self.state / "uv"
+        uv.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        uv.chmod(0o700)
+        env = dict(os.environ, PATH=f"{self.state}:{os.environ['PATH']}", CIPHER_BUN="false")
+        result = subprocess.run([cli.CHECKOUT / "start.sh", "reset", "--legacy-only"], cwd=self.state,
+                                env=env, capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(result.stdout.splitlines()[-3:], ["cipher", "reset", "--legacy-only"])
+
     def test_preview_starts_the_terminal_without_running_the_backend(self):
         bun = self.state / "bun"
         bun.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')

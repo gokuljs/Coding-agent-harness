@@ -17,7 +17,7 @@ if [[ "$preview" == true && "$#" != 1 ]]; then
   printf 'Run ./start.sh --preview on its own to open the offline sample.\n' >&2
   exit 2
 fi
-if [[ "${1:-}" == run || "${1:-}" == models || ( "$resume" == true && "$workspace" == false ) ]]; then
+if [[ "${1:-}" == run || "${1:-}" == models || "${1:-}" == reset || ( "$resume" == true && "$workspace" == false ) ]]; then
   exec uv run --project "$project_root" --locked cipher "$@"
 fi
 minimum_bun=1.3.14
