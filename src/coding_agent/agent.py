@@ -1068,6 +1068,8 @@ class AgentSession:
                 raise ActionBlocked("Unresolved specialist conflict.")
             if verdict and verdict.unsafe_workspace:
                 raise ActionBlocked(verdict.detail)
+            if failed and not verdict.no_applicable_check:
+                raise ActionBlocked(verdict.detail)
             if self._workspace:
                 await self._workspace.publish(self)
             elif self._review_patch and getattr(self._tools, "vm_id", None):
