@@ -1,3 +1,5 @@
+import { statSync } from "node:fs"
+import type { TextareaRenderable } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { App } from "./app"
@@ -22,8 +24,22 @@ interface BootstrapProps {
   devLogPath?: string
 }
 
-function Startup({ error, retry, exit, resetting }: { error: string; retry: () => void; exit: () => void; resetting?: boolean }) {
+function startDraft(workspace: string) {
+  let identity: [string, string] = ["", ""]
+  try {
+    const { dev, ino } = statSync(workspace, { bigint: true })
+    identity = [String(dev), String(ino)]
+  } catch { /* Keep typing available, but never send to an unvalidated directory. */ }
+  return { text: "", nextText: "", submitted: false, sessions: false, identity }
+}
+
+function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<typeof startDraft>; error: string; retry: () => void; exit: () => void; resetting?: boolean }) {
+  const input = useRef<TextareaRenderable>(null)
+  const [queued, setQueued] = useState(draft?.submitted)
+  const editing = draft && !error && !resetting
   useKeyboard(key => {
+    if (editing && key.ctrl && key.name === "b") draft.sessions = !draft.sessions
+    else if (editing && key.name !== "escape" && !(key.ctrl && key.name === "c")) return
     key.preventDefault()
     if (key.name === "escape" || key.ctrl && key.name === "c") exit()
     if (error && key.name === "return") retry()
@@ -35,6 +51,25 @@ function Startup({ error, retry, exit, resetting }: { error: string; retry: () =
       <text fg={error ? colors.attention : colors.text}>{error ? visibleText(error)
         : resetting ? "Clearing saved credentials and settings…" : "Checking private settings…"}</text>
       <box flexGrow={1} />
+      {editing && queued && <text height={1} fg={colors.accent} truncate>Queued · {visibleText(draft.text)}</text>}
+      {editing && <box flexDirection="row" backgroundColor={colors.panel} padding={1}>
+        <text fg={colors.accent}>■ </text>
+        <textarea ref={input} focused flexGrow={1} height={1} textColor={colors.text} cursorColor={colors.accent}
+          initialValue={draft.submitted ? draft.nextText : draft.text} placeholder="Message Cipher…"
+          onContentChange={() => {
+            if (input.current) draft[draft.submitted ? "nextText" : "text"] = input.current.plainText
+          }}
+          keyBindings={[{ name: "return", action: "submit" }, { name: "enter", action: "submit" },
+            { name: "return", shift: true, action: "newline" }]}
+          onSubmit={() => {
+            const text = input.current?.plainText.trim()
+            if (!text || text.startsWith("/") || draft.submitted) return
+            draft.text = text
+            draft.submitted = true
+            input.current?.setText("")
+            setQueued(true)
+          }} />
+      </box>}
       <text fg={colors.muted}>{error ? "Enter retry   Esc exit" : "Esc exit"}</text>
     </box>
   )
@@ -42,6 +77,7 @@ function Startup({ error, retry, exit, resetting }: { error: string; retry: () =
 
 export function Bootstrap({ requestFor, workspace, workerFor, execution, connectSandbox, startup, ...props }: BootstrapProps) {
   const request = useMemo(() => requestFor(workspace), [workspace, requestFor])
+  const draft = useMemo(() => startDraft(workspace), [workspace])
   const firstCheck = useRef(startup)
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState("")
@@ -104,7 +140,7 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   const launch = useCallback<WorkerFactory>((folder, id, mode, eager) =>
     workerFor(folder, id, mode ?? chosenMode ?? execution, eager), [workerFor, chosenMode, execution])
 
-  if (!setup) return <Startup error={error} exit={props.onExit} resetting={fresh} retry={() => {
+  if (!setup) return <Startup draft={fresh ? undefined : draft} error={error} exit={props.onExit} resetting={fresh} retry={() => {
     if (fresh) return void reset()
     setError("")
     setAttempt(previous => previous + 1)
@@ -130,5 +166,5 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
     onCancel={props.onExit} onSandbox={() => setSandbox("configure")} />
 
   const options = { ...props, workspace, workerFor: launch, requestFor, setup }
-  return <App {...options} resume={fresh ? undefined : props.resume} onReset={reset} />
+  return <App {...options} initialDraft={!fresh && (draft.text || draft.sessions) ? draft : undefined} resume={fresh ? undefined : props.resume} onReset={reset} />
 }

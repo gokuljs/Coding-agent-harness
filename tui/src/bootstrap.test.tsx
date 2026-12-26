@@ -12,7 +12,7 @@ const ready: SetupState = {
   tracing: false, credentials: ["openai"], logfireAvailable: false, catalogs: { openai: ["sample"] },
 }
 
-async function render(request: SetupRequest, resume?: string, execution?: ExecutionMode, startup?: ReturnType<typeof checkSettings>) {
+async function render(request: SetupRequest, resume?: string, execution?: ExecutionMode, startup?: ReturnType<typeof checkSettings>, workspace = "/work", width = resume ? 120 : 80) {
   const opened: { folder: string; resume?: string; mode?: ExecutionMode }[] = []
   const closed: string[] = []
   const sent: WorkerRequest[] = []
@@ -21,7 +21,7 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
   let exited = false
   const start = Promise.withResolvers<void>()
   const terminal = await testRender(
-    <Bootstrap workspace="/work" resume={resume} execution={execution} startup={startup}
+    <Bootstrap workspace={workspace} resume={resume} execution={execution} startup={startup}
       requestFor={() => async (input, signal) => {
         requests.push(input)
         await start.promise
@@ -44,7 +44,7 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
       })}
       onExit={() => { exited = true }}
     />,
-    { width: resume ? 120 : 80, height: resume ? 40 : 24, exitOnCtrlC: false },
+    { width, height: width === 60 ? 18 : width === 120 ? 36 : 24, exitOnCtrlC: false },
   )
   await act(async () => start.resolve())
   const keys = terminal.mockInput
@@ -59,6 +59,24 @@ async function render(request: SetupRequest, resume?: string, execution?: Execut
     },
   }
 }
+
+for (const width of [60, 120]) test(`type and submit while settings load at ${width} columns`, async () => {
+  const status = Promise.withResolvers<SetupState>()
+  const app = await render(() => status.promise, undefined, undefined, undefined, process.cwd(), width)
+  try {
+    await app.wait("Checking private settings")
+    await app.keys.typeText("first")
+    await app.wait("first")
+    await app.enter()
+    await app.wait("Queued")
+    await app.keys.typeText("second")
+    expect(app.opened).toHaveLength(0)
+    await act(async () => status.resolve(ready))
+    await app.wait("second")
+    expect(app.sent).toHaveLength(1)
+    expect(app.sent[0]).toMatchObject({ type: "prompt", text: "first" })
+  } finally { await app.close() }
+})
 
 test("startup consumes an early settings check once and retries failures with a new request", async () => {
   const startup = checkSettings(async () => { throw new Error("Private settings unavailable.") })

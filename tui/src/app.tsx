@@ -1,5 +1,6 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
+import { statSync } from "node:fs"
 import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { AgentInspector, AgentSummary, byPriority, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
@@ -47,6 +48,7 @@ type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
 type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
+  initialDraft?: { text: string; submitted: boolean; identity: [string, string]; nextText?: string; sessions?: boolean }
   previewBanner?: string
   setup?: SetupState
   requestFor?: (folder: string) => SetupRequest
@@ -59,15 +61,16 @@ interface AppProps {
   devLogPath?: string
 }
 
-export function App({ previewBanner, workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor }: AppProps) {
+export function App({ previewBanner, workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor, initialDraft }: AppProps) {
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [historyVersion, refreshHistory] = useReducer(value => value + 1, 0)
-  const [panel, focus] = useState<"sessions" | "changes" | "chat" | ActivityMode>("chat")
+  const [panel, focus] = useState<"sessions" | "changes" | "chat" | ActivityMode>(initialDraft?.sessions ? "sessions" : "chat")
   const [cursor, setCursor] = useState<string>()
   const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
   const [execution, setExecution] = useState<ExecutionMode>()
   const [chats, setChats] = useState<Chat[]>(() => [open(workspace, resume)])
+  const initialChat = useRef(chats[0].key)
   const [selected, setSelected] = useState(chats[0].key)
   const active = chats.find(c => c.key === selected) ?? chats[0]
   // Opening conversations during startup shares the local history read.
@@ -306,6 +309,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (split && !confirm && !modal) focus("chat") }}>
             <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start}
+              initialDraft={c.key === initialChat.current ? initialDraft : undefined}
               devLogPath={devLogPath} merged={c.merged} pendingPatch={c.review}
               activity={c === active ? activity : undefined} showActivity={focus} onToggleActivity={toggleActivity} background={background}
               canSplit={canSplit} enabled={c === active && !split && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
@@ -340,6 +344,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
 }
 
 interface SessionProps {
+  initialDraft?: AppProps["initialDraft"]
   chatKey: number
   offline: boolean
   height: number
@@ -364,7 +369,7 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
+function Session({ chatKey, initialDraft, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
   canSplit, activity, showActivity, onToggleActivity, background, onSessions, onChanges, onConfig, preferences, merged, pendingPatch }: SessionProps) {
   const renderer = useRenderer()
   const activityFocused = activity === "list" || activity === "detail"
@@ -376,6 +381,14 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
   const connection = useRef<WorkerConnection>(null)
+  const [launch] = useState(() => {
+    if (!initialDraft) return
+    const text = initialDraft.text.trim()
+    const send = initialDraft.submitted && text && !text.startsWith("/")
+    return { ...initialDraft, workspace, requestId: send ? crypto.randomUUID().replaceAll("-", "") : undefined }
+  })
+  const [queued, setQueued] = useState(!!launch?.requestId)
+  const delivery = useRef(queued ? "waiting" : "done")
   const destination = useRef<string | null>(null)
   const [switching, setSwitching] = useState(false)
   const [confirmWorkspace, setConfirmWorkspace] = useState<string | null>(null)
@@ -477,6 +490,41 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     setEntries((current) => [...current, { type: "message", label, text, color }])
   }
 
+  function finishStartup(reason?: string) {
+    if (!launch || delivery.current === "done") return
+    delivery.current = "done"
+    setQueued(false)
+    if (reason === undefined) return
+    const input = composer.current
+    if (input && !input.isDestroyed && !input.plainText) {
+      input.setText(launch.text)
+      addEntry("Draft kept", reason, colors.attention)
+    } else {
+      addEntry("Draft kept", reason + "\n" + launch.text, colors.attention)
+    }
+  }
+
+  // The first idle event can fire synchronously, before startWorker returns.
+  // Keep the text until this specific request is accepted by the worker.
+  useEffect(() => {
+    const worker = connection.current
+    if (!launch?.requestId || delivery.current !== "waiting" || status !== "idle" || !worker) return
+    try {
+      const folder = resolveWorkspace(launch.workspace)
+      const info = statSync(folder, { bigint: true })
+      if (folder !== launch.workspace || String(info.dev) !== launch.identity[0] || String(info.ino) !== launch.identity[1]) {
+        throw new Error("The project folder changed. Check the workspace before retrying.")
+      }
+      delivery.current = "sent"
+      void worker.send({ type: "prompt", text: launch.text.trim(), request_id: launch.requestId,
+        workspace_identity: launch.identity }).catch(error => {
+        if (connection.current === worker) finishStartup(errorText(error))
+      })
+    } catch (error) {
+      finishStartup(errorText(error))
+    }
+  }, [launch, status])
+
   useEffect(() => {
     if (!merged) return
     setVerification(null)
@@ -513,6 +561,17 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       const now = performance.now()
       history.observe(event, now)
       switch (event.type) {
+        case "session_opened":
+          if (launch && (event.original_workspace || event.workspace) !== launch.workspace) {
+            finishStartup("The worker opened a different folder. Check the workspace before retrying.")
+          }
+          break
+        case "prompt_accepted":
+        case "prompt_rejected":
+          if (delivery.current === "sent" && event.request_id === launch?.requestId) {
+            finishStartup(event.type === "prompt_rejected" ? event.message : undefined)
+          }
+          break
         case "recent_messages":
           setRecent(event.messages.map(m => ({ type: "message", text: m.text,
             label: m.role === "user" ? "You" : "CIPHER", color: m.role === "user" ? colors.accent : colors.paper })))
@@ -659,6 +718,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
         ? { ...entry, finished: { duration_ms: Math.floor(endedAt - entry.startedAt), outcome: "interrupted" } }
         : entry))
       addEntry("Connection closed", reason, colors.error)
+      finishStartup(delivery.current === "sent" ? "Delivery unconfirmed. Check the chat before retrying." : "Message not sent.")
     }
 
     let worker: WorkerConnection
@@ -816,7 +876,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   }
 
   const composerFocused = enabled && !activityFocused && !choosingExit && !confirmWorkspace && !switching &&
-    (connected || (!!preferences && status === "disconnected")) && activeFocus === "composer"
+    (connected || (!!launch && status === "starting") || (!!preferences && status === "disconnected")) && activeFocus === "composer"
   const [mentionInput, setMentionInput] = useState({ draft: "", cursor: 0 })
   const lastMention = useRef(mentionInput)
   const menu = useMentions({
@@ -1229,6 +1289,9 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
           <text fg={colors.attention}>Switching stops services and discards unapplied changes.</text>
         </box>
       )}
+      {queued && launch && <text fg={colors.accent} paddingX={inset} height={1} flexShrink={0} truncate wrapMode="none">
+        Queued · {visibleText(launch.text).replaceAll("\n", " ")}
+      </text>}
       {picking && <box marginX={width > 48 ? 2 : 0} flexShrink={0}>
         <Mentions menu={menu} />
       </box>}
@@ -1248,6 +1311,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
         {flatInput && <text fg={composerFocused ? colors.accent : colors.secondary} flexShrink={0}>■ </text>}
         <textarea
           ref={composer}
+          initialValue={launch?.requestId ? launch.nextText : launch?.text}
           focused={composerFocused}
           flexGrow={1}
           minWidth={0}

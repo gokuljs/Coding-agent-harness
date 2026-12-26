@@ -8,7 +8,7 @@ export type WorkerRequest =
   | { type: "changes" }
   | { type: "prepare_workspace_switch" }
   | { type: "command"; name: typeof commands[number]; argument?: string }
-  | { type: "prompt"; text: string }
+  | { type: "prompt"; text: string; request_id?: string; workspace_identity?: [string, string] }
   | { type: "steer"; text: string; task_id?: string }
   | { type: "cancel_prompt" }
   | { type: "approval"; approval_id: string; approved: boolean; all?: true; trust?: true; cancelled?: boolean }
@@ -133,6 +133,8 @@ export type WorkerEvent =
   | StageStarted
   | StageFinished
   | { type: "queued"; kind: "prompt" | "steer"; count: number; text: string }
+  | { type: "prompt_accepted"; request_id: string }
+  | { type: "prompt_rejected"; request_id: string; message: string }
   | { type: "steering_applied"; text: string }
   | { type: "tool"; name: string; phase: "started" | "finished"; text: string }
   | Approval
@@ -303,6 +305,13 @@ export function parseWorkerEvent(line: string): WorkerEvent {
         return { type: data.type, stage_id: string("stage_id"), duration_ms: data.duration_ms, outcome: data.outcome }
       }
       break
+    case "prompt_accepted":
+    case "prompt_rejected": {
+      const request_id = string("request_id")
+      if (!/^[0-9a-f]{32}$/.test(request_id)) break
+      return data.type === "prompt_accepted" ? { type: data.type, request_id }
+        : { type: data.type, request_id, message: string("message") }
+    }
     case "queued":
       if ((data.kind === "prompt" || data.kind === "steer") && typeof data.count === "number" &&
         Number.isSafeInteger(data.count) && data.count > 0) {

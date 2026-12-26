@@ -2,7 +2,7 @@ import { TextAttributes } from "@opentui/core"
 import { KeyCodes } from "@opentui/core/testing"
 import { testRender } from "@opentui/react/test-utils"
 import { expect, spyOn, test } from "bun:test"
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync } from "node:fs"
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { act } from "react"
@@ -1509,7 +1509,81 @@ test("Ctrl+C copies selected text before checking pending suggestions and exits 
   }
 })
 
-async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string, workspace = "/test/workspace") {
+function firstDraft(text: string) {
+  const { dev, ino } = statSync(import.meta.dir, { bigint: true })
+  const identity: [string, string] = [String(dev), String(ino)]
+  return { text, submitted: true, identity }
+}
+
+test("the first queued message stays in its original chat until its worker accepts it", async () => {
+  const draft = { ...firstDraft("Build a game"), nextText: "Second draft", sessions: true }
+  const { terminal, sent, emit } = await renderApp(88, 24, false, undefined, import.meta.dir, draft)
+  try {
+    const frame = await terminal.waitForFrame(f => f.includes("Queued") && f.includes(draft.text))
+    expect(frame).toContain("▸ conversations")
+    expect(frame).toContain(draft.nextText)
+    act(() => terminal.mockInput.pressKey("\x02"))
+    expect(sent).toEqual([])
+    act(() => emit({ type: "status", phase: "idle" }))
+    expect(sent).toEqual([{ type: "prompt", text: draft.text, workspace_identity: draft.identity,
+      request_id: expect.stringMatching(/^[a-f0-9]{32}$/) }])
+    const request = sent[0]
+    if (request.type !== "prompt") throw new Error("Expected queued prompt")
+    act(() => emit({ type: "prompt_accepted", request_id: "0".repeat(32) }))
+    await terminal.waitForFrame(f => f.includes("Queued"))
+    act(() => emit({ type: "prompt_accepted", request_id: request.request_id! }))
+    await terminal.waitForFrame(f => !f.includes("Queued") && f.includes(draft.nextText))
+    act(() => emit({ type: "status", phase: "idle" }))
+    act(() => terminal.mockInput.pressKey("\x0e"))
+    act(() => emit({ type: "status", phase: "idle" }))
+    const next = await terminal.waitForFrame(f => !f.includes(draft.nextText))
+    expect(next).not.toContain("Queued")
+    expect(sent).toHaveLength(1)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test.each(["rejected", "disconnected"])("a %s startup prompt is recoverable alongside newer input", async reason => {
+  const draft = firstDraft("Original message")
+  const { terminal, sent, emit, disconnect } = await renderApp(56, 16, false, undefined, import.meta.dir, draft)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    const request = sent[0]
+    if (request.type !== "prompt") throw new Error("Expected queued prompt")
+    await terminal.mockInput.typeText("New draft")
+    act(() => {
+      if (reason === "disconnected") disconnect("Worker stopped")
+      else emit({ type: "prompt_rejected", request_id: request.request_id!, message: "Please retry" })
+    })
+    const frame = await terminal.waitForFrame(f => f.includes("Draft kept"))
+    expect(frame).toContain("New draft")
+    expect(frame).toContain(draft.text)
+    expect(frame).not.toContain("Queued")
+    expect(sent).toHaveLength(1)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test.each(["/settings", "Changed folder"])("startup leaves %s editable without automatic delivery", async text => {
+  const draft = firstDraft(text)
+  if (!text.startsWith("/")) draft.identity[1] = "0"
+  const { terminal, sent, emit } = await renderApp(56, 16, false, undefined, import.meta.dir, draft)
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    await terminal.waitForFrame(f => f.includes(text) && !f.includes("Queued"))
+    expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?: string, workspace = "/test/workspace",
+  initialDraft?: ReturnType<typeof firstDraft>) {
   const sent: WorkerRequest[] = []
   const lifecycle: string[] = []
   let didExit = false
@@ -1517,6 +1591,7 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   let closeWorker: ((reason: string) => void) | undefined
   const terminal = await testRender(
     <App
+      initialDraft={initialDraft}
       workspace={workspace}
       devLogPath={devLogPath}
       workerFor={(folder) => (handle, disconnected) => {
