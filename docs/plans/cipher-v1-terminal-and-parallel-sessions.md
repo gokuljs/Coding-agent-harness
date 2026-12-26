@@ -1,8 +1,10 @@
 # Cipher v1 terminal and parallel sessions
 
-Launch `./start.sh` in the project or use `./start.sh --workspace /path/to/project`. A fresh composer waits for the first request before reserving a checkout. Use `./start.sh --resume <session-id>` to open a saved chat directly.
+Run `cipher` from an existing project folder or use `cipher --workspace /path/to/project`. From the Cipher checkout you can also use `./start.sh --workspace /path/to/project`. An empty directory, an untracked subfolder such as `exp/`, a repository without commits and a linked Git worktree all work. Keep Cipher's private settings and history outside the chosen folder.
 
-Chats start at full width. Press **Ctrl+B** for conversations or **Ctrl+G** for Git changes. These panels open beside the chat at 68 columns or wider and fill smaller screens. Only one panel opens at a time. Selecting a conversation closes the panel and restores its draft.
+You can type while the terminal and settings load. In a configured chat, press **Enter** once to queue your first message. Cipher checks the folder and model destination before sending it. A request ID prevents a duplicate delivery. If startup fails, check the retained text before retrying. You can keep typing a second draft while the first waits.
+
+Chats start at full width. Press **Ctrl+B** for conversations or **Ctrl+G** for pending edits or Git changes. These panels open beside the chat at 68 columns or wider and fill smaller screens. Only one panel opens at a time. Selecting a conversation closes the panel and restores its draft.
 
 ## Follow a task
 
@@ -28,25 +30,35 @@ Other terminals use their own font settings. Choose PT Mono with bold enabled fo
 
 ## Try two chats
 
-1. Use a temporary Git repository on a branch with at least one commit. Start a task in the first chat.
-2. Leave a draft in the first chat. Press **Ctrl+N** or open **Ctrl+B** and select **+ new conversation**. Send another task. Each worker has its own transcript, tools, approvals, costs and workspace.
-3. Press **Ctrl+G** to inspect the selected checkout. Press **Ctrl+B**, use **↑/↓** to select the first chat and press **Enter**. Its draft returns while the second worker stays open. Press **Ctrl+G** to check the first chat's changes.
-4. Review and apply any remote patch in its own chat with `/apply`. An idle chat with no verified changes has nothing to merge.
-5. Watch the session list. A child waits while its parent is busy or dirty. Once the parent is ready, Cipher checks the combined tree. A successful clean merge advances the local branch. Conflicts require a separate review. Cipher never pushes a session merge.
+1. Open Cipher in a temporary folder. Ask it to create a small text file. Approve any requested actions.
+2. Use **Ctrl+N** to start another chat in that folder. Each worker has its own transcript, approvals, costs and workspace. Switch with **Ctrl+B**, **↑/↓** and **Enter**. Each chat retains its draft.
+3. The first file operation snapshots eligible files on disk, including uncommitted work. A live chat keeps its own file versions and incorporates its successful writes. Reopening a closed local chat starts its next workspace from disk. A pending proposal keeps its original version checks.
+4. Try changes to different files in each chat. Eligible edits go directly into the selected folder. Cipher creates no branches, commits or additional Git worktrees. If both chats start with the same file and the first saves a change, the second cannot silently replace it.
+5. Press **Ctrl+G** to inspect a pending diff or use `/apply` to review it. Review a pending proposal before continuing that conversation. **Ctrl+N** starts another task without discarding it.
+
+For scripts, run `cipher run "your task" --output json` in the target folder. When no check applies, a safe edit can succeed with `verification=unverified`. The TUI holds edits to existing files for review in that case. The [approval guide](../../APPROVALS.md#what-reaches-your-folder) covers both interfaces, failed checks and recovery.
+
+## Local history and reset
+
+Cipher stores chat summaries, masked transcripts, prompt receipts and pending changes in `$XDG_STATE_HOME/cipher/store/history.sqlite3`. The default path is `~/.local/state/cipher/store/history.sqlite3`. Keep the database private. Recovery stores actual file contents. The Sessions panel reads the newest 64 titles for the selected folder first and loads more as you navigate. Reopening a chat shows recent messages while the worker restores its full history. Use `cipher --resume <session-id>` to reopen one directly.
+
+Old JSON sessions stay off the list. Use `cipher reset --legacy-only` to remove them while keeping SQLite history. For a fresh setup across projects use `cipher reset`, `./start.sh reset` or `/reset`. Read the warning about unfinished work. **Enter** cancels. Confirm with **y** only if you can discard drafts and pending edits. The terminal closes its workers before deletion. If another process has a session open, close it and retry. Unattended resets require `--yes`.
+
+Full reset removes the selected local history, old JSON chats, default recordings, saved credentials, settings, sandbox selection, upload permissions and verification trust. An alternate HOME leaves the operating system account's verification trust intact. Project files, Git history and worktrees, personal skills, custom recordings, shell and `.env` credentials, Terraform state and AWS resources remain. Configure Cipher again and approve any new uploads.
 
 | Control | What it does |
 | --- | --- |
 | Ctrl+N | Create a conversation and focus its prompt. |
 | Ctrl+B or `/sessions` | Focus conversations. Use **↑/↓** and **Enter** to select a chat. Press **Ctrl+B** again to hide the panel. |
-| Ctrl+G or `/changes` | Focus Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. A **↳** continues the preceding line. Press **Ctrl+G** again to hide the panel. |
+| Ctrl+G or `/changes` | Inspect pending edits or Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. A **↳** continues the preceding line. Press **Ctrl+G** again to hide the panel. |
 | Ctrl+T, F2 or `/activity` | Show or hide activity for this conversation. |
 | Ctrl+O | In the composer or transcript, switch between compact tool summaries and the full log, including call IDs and repeated errors. |
 | `@` in the prompt | Browse workspace paths. **Tab** or **Enter** inserts the selected path. **Esc** dismisses the list and keeps the draft. Selecting a path does not send its contents. |
 | Tab, Shift+Tab, Esc | Move focus forward, move back or return from a panel to chat. |
 | `/settings`, `/model`, `/sandbox` | Change defaults, switch models or manage execution and uploads. |
-| `/reset` | Review the reset, then press **y** to clear Cipher’s saved credentials and preferences and reopen setup. **Enter** or **Esc** cancels. |
+| `/reset` | Review the reset, then press **y** to clear local Cipher data across projects and reopen setup. **Enter** or **Esc** cancels. |
 | `/usage`, `/agents` | Review token and cost totals or inspect this session's specialists. |
-| `/merge`, `/cancel` | Retry a stopped local merge or cancel the current task or merge. |
+| `/merge`, `/cancel` | Retry integration for an older linked session or cancel the current task. |
 | **x** in Sessions | Confirm closing a live chat. Review outstanding patches first. |
 
 ## Implementation and review order
@@ -57,7 +69,7 @@ Check [worker events](../../tests/test_worker_supervisor.py) and [the terminal p
 
 ### Task 2: Isolate parallel work
 
-The first worker reserves the checkout. [Worktree tests](../../tests/test_session_worktrees.py) cover simultaneous starts, separate branches based on committed HEAD, selected subdirectories and resume locks. Uncommitted parent changes stay in the original checkout. A second writer needs a usable Git branch.
+The [terminal integration tests](../../tui/src/parallel.test.tsx) cover two workers in a repository root and in an untracked subfolder. They compare the index, branches and worktrees before and after the run. [Local publication tests](../../tests/test_prompt_workspace.py) and [recovery tests](../../tests/test_recovery.py) cover review, interrupted writes and replaced directories.
 
 ### Task 3: Keep live chats running
 
@@ -65,13 +77,13 @@ Review [the app tests](../../tui/src/app.test.tsx) with duplicate approval IDs. 
 
 ### Task 4: Inspect changes and focus
 
-Check the panels at 180×40 and 80×24. The [welcome screen tests](../../tui/src/welcome.test.tsx) cover resizing, prompt focus and file selection. The [two-worker test](../../tui/src/parallel.test.tsx) creates a temporary repository, edits separate checkouts and switches back to verify the selected session and diff. [Git previews](../../tests/test_session_diff.py) distinguish staged, unstaged, added, deleted and previously merged files. Previews are bounded. They cannot authorize a merge.
+Check the panels at 180×40 and 80×24. The [welcome screen tests](../../tui/src/welcome.test.tsx) cover resizing, prompt focus and file selection. The [two-worker test](../../tui/src/parallel.test.tsx) creates a temporary repository, switches live chats and checks the selected session and pending diff. [Git previews](../../tests/test_session_diff.py) distinguish staged, unstaged, added, deleted and previously merged files. Previews are bounded. They cannot authorize a merge.
 
 ### Task 5: Store preferences privately
 
 [Private settings](../../tests/test_private_settings.py) live under `$XDG_CONFIG_HOME/cipher` or `~/.config/cipher`. Shell overrides take precedence. [The setup helper](../../tui/src/setup-request.ts) receives secrets over its own input stream. Enter keys only in the masked fields.
 
-Finish active work and save drafts before using `/reset`. Confirmation closes open chats and removes the active `settings.json`, including provider keys, the Logfire token and AWS image selection. Saved chats, existing backups, shell variables, `.env`, AWS credentials, Terraform state and project upload grants remain. Use **Revoke project uploads** in `/sandbox` to clear a project grant.
+[Reset tests](../../tests/test_reset.py) exercise pending warnings, shared profiles, linked paths and the files that survive cleanup. Use **Revoke project uploads** in `/sandbox` to clear a single project grant.
 
 ### Task 6: Verify provider access
 
@@ -87,7 +99,7 @@ Review [provider tests](../../tests/test_model_providers.py) for OpenAI, Anthrop
 
 ### Task 9: Review a new model destination
 
-[Continue](../../tests/test_switching.py) keeps the live tools, worktree, history and costs. The new provider receives the previous context on the next request. If local compatibility checks fail, the current worker keeps its previous model. [Start fresh](../../tui/src/preferences.test.tsx) opens a separate chat and keeps the old one available.
+[Continue](../../tests/test_switching.py) keeps the live tools, workspace, history and costs. The new provider receives the previous context on the next request. If local compatibility checks fail, the current worker keeps its previous model. [Start fresh](../../tui/src/preferences.test.tsx) opens a separate chat and keeps the old one available.
 
 ### Task 10: Control Logfire export
 
@@ -99,11 +111,11 @@ Follow the [MicroVM guide](../../infra/microvm/README.md). Review the account, r
 
 ### Task 12: Review uploads and patches
 
-[Upload tests](../../tests/test_microvm_access.py) cover shared project grants, revocation and cancellation. Use `/apply` in the owning chat before its guest expires. Review [task approvals](../../APPROVALS.md) for the scope of each decision.
+[Upload tests](../../tests/test_microvm_access.py) cover shared project grants, revocation and cancellation. Use `/apply` in the owning chat to review saved proposals. Other guest state expires with the guest. Review [task approvals](../../APPROVALS.md) for the scope of each decision.
 
-### Task 13: Merge only tested changes
+### Task 13: Check older linked sessions
 
-[The coordinator](../../tests/test_session_integration.py) builds a disposable combined worktree and checks both revisions again before publishing. [Fresh checks](../../tests/test_merge_checks.py) must run and pass. A documentation-only change with no applicable checks stays separate. Unsupported AWS file changes, including binary replacements, also block the merge. Inspect the child worktree when automatic verification cannot proceed.
+The following merge and resolution checks apply only to older sessions with registered linked checkouts. [The coordinator](../../tests/test_session_integration.py) builds a disposable combined worktree and checks both revisions again before publishing. [Fresh checks](../../tests/test_merge_checks.py) must run and pass. A documentation-only change with no applicable checks stays separate. Unsupported AWS file changes, including binary replacements, also block the merge. Inspect the child worktree when automatic verification cannot proceed.
 
 ### Task 14: Approve the exact conflict resolution
 
