@@ -18,8 +18,8 @@ const digits = ["75557", "26227", "71747", "71717", "55711", "74717", "74757", "
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 }).format
 const tokens = new Intl.NumberFormat("en-US").format
 const shades = {
-  accent: ["#d4fff7", colors.accent, "#479f91"],
-  thinking: [colors.thinking, "#79a4c9", "#537693"],
+  accent: ["#ffd1a9", colors.accent, "#b9490b"],
+  thinking: [colors.thinking, "#e77a39", "#9a4924"],
   success: [colors.success, "#5dc49e", "#49a585"],
   attention: [colors.attention, "#dda962", "#bb8c50"],
 }

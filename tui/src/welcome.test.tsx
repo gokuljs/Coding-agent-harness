@@ -91,7 +91,7 @@ test("the first prompt shares the screen with live panels and yields to a transc
     const row = frame.split("\n").findIndex(s => s.includes("┗━━━━╸"))
     expect(row).toBeGreaterThan(15)
     const cursor = app.captureSpans().lines[row].spans.find(s => s.text.trim() === "━━")
-    expect(cursor?.fg.toInts()).toEqual([132, 225, 206, 255])
+    expect(cursor?.fg.toInts()).toEqual([255, 134, 46, 255])
     act(() => {
       app.emit({ type: "warning", message: "Context limit unknown. Use /compact." })
       app.resize(80, 24)
