@@ -1,4 +1,4 @@
-"""Session spending must include every specialist, even without tracing."""
+"""Session spending must include every specialist."""
 
 import asyncio
 import os

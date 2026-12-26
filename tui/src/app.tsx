@@ -168,23 +168,19 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   function saved({ choice, ...state }: SetupResult) {
     setEdited(state)
     configure(undefined)
-    const failed = () => setNotice("Worker unavailable. Saved preferences apply to new chats.")
-    if (!choice) {
-      for (const chat of chats) {
-        if (chat.id) void chat.worker?.send({ type: "tracing_changed", enabled: state.tracing }).catch(failed)
-      }
-      setNotice(state.tracing ? "Logfire starts in new chats." : "Tracing off. Usage stays local.")
-      return
-    }
-    const { provider, model, endpoint, region } = state
-    if (active.id) void active.worker?.send({ type: "switch_model", provider, model, endpoint, region, choice }).catch(failed)
+    if (!choice) return
     if (choice === "fresh" || active.status === "disconnected") {
       const next = open(active.project, undefined, active.project, execution, state)
       setChats(rows => [...rows, next])
       activate(next.key)
-    } else if (!active.id) {
-      void active.worker?.send({ type: "bind_model", provider, model, endpoint, region }).catch(failed)
+      return
     }
+    const { provider, model, endpoint, region } = state
+    const destination = { provider, model, endpoint, region }
+    void active.worker?.send(active.id
+      ? { type: "switch_model", ...destination, choice }
+      : { type: "bind_model", ...destination }
+    ).catch(() => setNotice("Worker unavailable. Saved preferences apply to new chats."))
   }
 
   function toggleSessions() {

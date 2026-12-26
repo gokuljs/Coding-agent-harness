@@ -189,7 +189,7 @@ class SessionWorktrees(Repository):
             result = subprocess.run(
                 [sys.executable, "-I", "-c",
                  "import runpy, sys; runpy.run_module('coding_agent.session_history', run_name='__main__'); "
-                 "assert not {'pydantic', 'pydantic_ai', 'coding_agent.worker', 'logfire'}.intersection(sys.modules)",
+                 "assert not {'pydantic', 'pydantic_ai', 'coding_agent.worker'}.intersection(sys.modules)",
                  str(self.parent)], env={**os.environ, "PYDANTIC_DISABLE_PLUGINS": "__all__"},
                 capture_output=True, text=True, timeout=10,
             )

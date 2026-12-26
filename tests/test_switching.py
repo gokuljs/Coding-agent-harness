@@ -65,7 +65,6 @@ class ModelSwitch(unittest.IsolatedAsyncioTestCase):
         history = list(session._history)
         tools = session._tools
         session._approve_all = True
-        session._telemetry = trace = Mock()
         self.switch()
         self.replacement.request.assert_not_awaited()
         self.assertIs(session._tools, tools)
@@ -78,10 +77,7 @@ class ModelSwitch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session._project.memory.token_budget, 1200)
         self.assertEqual(self.events[-1]["model"], "second")
         self.assertEqual(read_snapshot(self.saved.id).provider, "anthropic")
-        trace.protect_settings.assert_called_once()
-        trace.observe.assert_called_with("model_switch", {"provider": "anthropic", "model": "second", "choice": "continue"})
         self.assertNotIn("new-secret", str(session_store.read(self.saved.id)) + str(self.events))
-        session._telemetry = None
         await session.run_prompt("continue")
         messages, _ = self.replacement.request.await_args.args
         self.assertIn("old tool result", str(messages))

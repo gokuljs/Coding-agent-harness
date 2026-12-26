@@ -46,7 +46,7 @@ class WorkerMerge(Repository):
                   patch.object(worker, "_emit", emit)):
                 async with asyncio.timeout(15):
                     return await worker._run_session(None, WorkspaceTools(self.child.data.workspace),
-                                                     None, None, {}, self.child)
+                                                     None, {}, self.child)
 
         self.assertEqual(asyncio.run(run()), 0)
         return events

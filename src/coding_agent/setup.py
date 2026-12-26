@@ -1,4 +1,4 @@
-"""One private setup request over stdin. No agent, workspace tools or trace exporter."""
+"""One private setup request over stdin without starting the agent or workspace tools."""
 
 import asyncio
 import json
@@ -58,14 +58,13 @@ def _status(profile, env):
     region = env.get("MODAL_REGION", "us-west")
     if region not in ("us-west", "eu-west"):
         region = "us-west"
-    secrets = [env.get(name) for name in [*KEYS.values(), "LOGFIRE_TOKEN"]]
+    secrets = [env.get(name) for name in KEYS.values()]
     model = env.get("CODING_AGENT_MODEL", "")
     if not _model_id(model, secrets):
         model = ""
     if any(key and key in endpoint for key in secrets):
         endpoint = ""
     credentials = [name for name, key in KEYS.items() if env.get(key)]
-    has_token = bool(env.get("LOGFIRE_TOKEN", "").strip())
     deployment = profile.get("aws_deployment") or env.get("CIPHER_MICROVM_PROFILES") or (
         env.get("CIPHER_MICROVM_IMAGE_ARN") and env.get("CIPHER_MICROVM_IMAGE_VERSION"))
     return {
@@ -75,27 +74,12 @@ def _status(profile, env):
         "execution": "microvm" if env.get("CIPHER_EXECUTION") == "microvm" else "local",
         "sandboxConfigured": bool(deployment),
         "sandboxPending": env.get("CIPHER_EXECUTION") == "microvm" and not deployment,
-        "tracing": bool(profile.get("tracing") and has_token
-                        and env.get("LOGFIRE_SEND_TO_LOGFIRE", "").lower() not in ("false", "0", "off", "no")),
-        "credentials": credentials, "logfireAvailable": has_token, "catalogs": CATALOGS.copy(),
+        "credentials": credentials, "catalogs": CATALOGS.copy(),
     }
 
 
-def _trace_options(request, env):
-    if request.get("tracing") is False:
-        return {"tracing": False}
-    if request.get("tracing") is not True:
-        raise SetupError("Choose whether to export traces.")
-    token = _field(request, "token")
-    if not (token or env.get("LOGFIRE_TOKEN", "").strip()):
-        raise SetupError("Enter a personal Logfire write token or choose Skip.")
-    if token and os.environ.get("LOGFIRE_TOKEN") and os.environ["LOGFIRE_TOKEN"] != token:
-        raise SetupError("Unset LOGFIRE_TOKEN in your shell before replacing the token.")
-    return {"tracing": True, **({"logfire_token": token} if token else {})}
-
-
 async def handle(request: dict) -> dict:
-    if request.get("action") in ("save", "trace"):
+    if request.get("action") == "save":
         from .session_store import lifecycle
         with lifecycle(profile=True, workspace=Path(_field(request, "workspace")).resolve()):
             return await _handle(request)
@@ -123,9 +107,6 @@ async def _handle(request: dict) -> dict:
     state = _status(profile, env)
     if action == "status":
         return state
-    if action == "trace":
-        save_profile(_trace_options(request, env), workspace=workspace)
-        return _status(read_profile(workspace), load_settings())
     if action not in ("refresh", "verify", "save"):
         raise SetupError("Unknown setup request.")
 
@@ -143,7 +124,7 @@ async def _handle(request: dict) -> dict:
     key = supplied or credential_for(profile, provider, endpoint, region)
     if not key and provider != "self-hosted":
         raise SetupError("Enter a credential for the selected provider.")
-    if action != "refresh" and not _model_id(model, [key, env.get("LOGFIRE_TOKEN")]):
+    if action != "refresh" and not _model_id(model, [key]):
         raise SetupError("Enter a valid model ID.")
     candidate = {**env, "CODING_AGENT_PROVIDER": provider, "CODING_AGENT_MODEL": model,
                  "CODING_AGENT_BASE_URL": endpoint, "MODAL_REGION": region, KEYS[provider]: key}
@@ -159,8 +140,6 @@ async def _handle(request: dict) -> dict:
             if request["execution"] not in ("local", "microvm"):
                 raise SetupError("Choose Local or AWS.")
             changes["execution"] = request["execution"]
-        if "tracing" in request:
-            changes.update(_trace_options(request, env))
         for name in ("CODING_AGENT_PROVIDER", "CODING_AGENT_MODEL", KEYS[provider],
                      *(["CODING_AGENT_BASE_URL"] if provider == "self-hosted" else []),
                      *(["MODAL_REGION"] if provider == "modal" else [])):
@@ -185,7 +164,7 @@ async def _handle(request: dict) -> dict:
     except Exception as error:
         state["notice"] = "Could not refresh models. " + access_error(error)
         return state
-    safe = [name for name in available if _model_id(name, [key, env.get("LOGFIRE_TOKEN")])]
+    safe = [name for name in available if _model_id(name, [key])]
     if safe:
         state["catalogs"][provider] = list(dict.fromkeys(safe))[:2000]
     else:

@@ -12,8 +12,7 @@ const providers: Record<string, string> = {
 }
 const names = Object.keys(providers)
 const regions = ["us-west", "eu-west"]
-type Step = "settings" | "provider" | "region" | "endpoint" | "model" | "key" | "access" | "choice" |
-  "trace" | "token" | "execution"
+type Step = "settings" | "provider" | "region" | "endpoint" | "model" | "key" | "access" | "choice" | "execution"
 
 interface SetupProps {
   mode: "first" | "settings" | "model"
@@ -36,9 +35,7 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
   const [index, setIndex] = useState(mode === "settings" ? 0 : Math.max(0, names.indexOf(provider)))
   const [notice, setNotice] = useState("")
   const [pending, setPending] = useState("")
-  const [trace, setTrace] = useState(false)
   const secret = useRef("")
-  const token = useRef("")
   const active = useRef<AbortController | null>(null)
   const first = mode === "first"
   const custom = provider === "self-hosted"
@@ -46,7 +43,7 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
   const reusable = initial.credentials.includes(provider) &&
     (!custom || endpoint === initial.endpoint) && (!modal || region === initial.region)
   const search = step === "model" || step === "access"
-  const masked = step === "key" || step === "token"
+  const masked = step === "key"
   const editable = search || masked || step === "endpoint"
   const label = providers[provider]
   const selected = custom ? endpoint : modal ? "Modal · " + region : label
@@ -54,7 +51,7 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
 
   useEffect(() => () => {
     active.current?.abort()
-    secret.current = token.current = ""
+    secret.current = ""
   }, [])
 
   function go(next: Step, position = 0, text = "") {
@@ -77,12 +74,7 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
       secret.current = ""
       go("model")
     } else if (step === "access") go("key", 0, secret.current)
-    else if (step === "choice") go("access")
-    else if (step === "trace") {
-      if (first) go("access")
-      else go("settings", 1)
-    } else if (step === "token") go("trace", 1)
-    else if (step === "execution") go("trace", trace ? 1 : 0)
+    else if (step === "choice" || step === "execution") go("access")
   }
 
   function interrupt() {
@@ -110,16 +102,6 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
     }
   }
 
-  function chooseTrace(enabled: boolean, value = "") {
-    if (first) {
-      token.current = value
-      setTrace(enabled)
-      go("execution", initial.execution === "microvm" ? 1 : 0)
-    } else {
-      void call({ action: "trace", tracing: enabled, token: value }, "Saving…", onDone)
-    }
-  }
-
   const suggestions = step === "access" ? models : initial.catalogs[provider] ?? []
   const filter = input.trim()
   const matching = [...new Set([model, ...suggestions])].filter(id =>
@@ -127,13 +109,12 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
   if (search && filter && !matching.includes(filter)) matching.push(filter)
 
   const options: Partial<Record<Step, string[]>> = {
-    settings: ["Provider and model", "Logfire tracing", "Sandbox and upload permissions"],
+    settings: ["Provider and model", "Sandbox and upload permissions"],
     provider: Object.values(providers),
     region: regions,
     model: matching,
     access: matching,
     choice: ["Continue", "Start fresh"],
-    trace: ["Skip · keep statistics local", "Connect personal Logfire project"],
     execution: ["Local · work on this machine", "AWS sandbox · configure deployment and permissions"],
   }
   const rows = options[step] ?? []
@@ -144,7 +125,6 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
     switch (step) {
       case "settings":
         if (focus === 0) go("provider", names.indexOf(provider))
-        else if (focus === 1) go("trace", initial.tracing ? 1 : 0)
         else onSandbox()
         break
       case "provider": {
@@ -196,7 +176,7 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
         if (!matching[focus]) return
         setModel(matching[focus])
         void call({ action: "verify", ...candidate, model: matching[focus] }, "Checking tool access…", () => {
-          if (first) go("trace")
+          if (first) go("execution", initial.execution === "microvm" ? 1 : 0)
           else go("choice")
         })
         break
@@ -204,17 +184,8 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
         void call({ action: "save", ...candidate }, "Saving…", state =>
           onDone({ ...state, choice: focus === 0 ? "continue" : "fresh" }))
         break
-      case "trace":
-        if (focus === 0) chooseTrace(false)
-        else go("token")
-        break
-      case "token":
-        if (!value && !initial.logfireAvailable) return setNotice("Enter a personal write token, or go back to Skip.")
-        chooseTrace(true, value)
-        break
       case "execution":
-        void call({ action: "save", ...candidate, tracing: trace, token: token.current,
-          execution: focus === 0 ? "local" : "microvm" }, "Saving…", state => {
+        void call({ action: "save", ...candidate, execution: focus === 0 ? "local" : "microvm" }, "Saving…", state => {
           onDone(state)
           if (focus === 1) onSandbox()
         })
@@ -263,11 +234,10 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
   const headings: Record<Step, string> = {
     settings: "Settings", provider: "Choose a provider", region: "Choose a Modal region", endpoint: "API base URL",
     model: "Choose a model", key: modal ? "Modal proxy token" : "API key", access: "Verify model access",
-    choice: "Switch model", trace: "Logfire tracing", token: "Personal Logfire write token",
-    execution: "Choose where tools run",
+    choice: "Switch model", execution: "Choose where tools run",
   }
   const details: Record<Step, string> = {
-    settings: label + " · " + model + "  /  " + (initial.tracing ? "Tracing on" : "Tracing off"),
+    settings: label + " · " + model,
     provider: "Hosted providers receive your prompts, relevant files and tool results.",
     region: "Use the region in your model's hostname.",
     endpoint: "Include the API path, e.g. http://localhost:8000/v1. Keep credentials separate.",
@@ -277,9 +247,6 @@ export function Setup({ mode, initial, request, onDone, onCancel, onSandbox }: S
     access: "A short tool check may be billable. It sends no project files or chat history.",
     choice: "Continue sends prior messages, tool results and project context to this provider on the next request. " +
       "It keeps your total spend. Start fresh keeps the original chat and starts an empty history.",
-    trace: "Logfire receives full traces with prompts, replies, tool inputs and outputs, errors and timing. " +
-      "Cipher screens secrets, but traces can still contain private code.",
-    token: "Use a write token for your own project." + (initial.logfireAvailable ? " Press Enter to reuse your token." : ""),
     execution: "AWS uses a filtered copy. Cipher asks before uploading this project.",
   }
   const limit = Math.max(1, Math.min(10, height - 14))

@@ -27,14 +27,13 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         return await setup.handle({"action": action, "workspace": str(self.project), **fields})
 
     async def test_offline_status_is_safe_with_inherited_credentials(self):
-        with patch.dict(os.environ, OPENAI_API_KEY="test-key-private", LOGFIRE_TOKEN="personal-token"):
+        with patch.dict(os.environ, OPENAI_API_KEY="test-key-private", MODAL_PROXY_TOKEN="personal-token"):
             status = await self.send("status")
             self.assertFalse(status["complete"])
             self.assertIn("openai", status["credentials"])
             self.assertEqual(len(status["catalogs"]), 6)
             self.assertNotIn("test-key-private", json.dumps(status))
             self.assertNotIn("personal-token", json.dumps(status))
-            self.assertFalse(status["tracing"])
 
     async def test_unverified_model_refresh_is_optional_and_does_not_change_preferences(self):
         for value in ([], ["new", "test-key-private", "new", "bad\nline"], TimeoutError("test-key-private")):
@@ -58,18 +57,21 @@ class Setup(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("test-key-private", json.dumps(result))
         self.assertEqual(settings.read_profile(), {"version": 1, "model": "original", "provider": "openai"})
 
-    async def test_explicit_commit_then_skip_and_relaunch(self):
-        with patch.dict(os.environ, LOGFIRE_TOKEN="inherited"):
-            await self.send("save", **self.candidate, tracing=False, execution="local")
-            self.assertEqual(settings.load_settings()["LOGFIRE_SEND_TO_LOGFIRE"], "false")
+    async def test_explicit_commit_then_relaunch_ignores_obsolete_preferences(self):
+        settings.save_profile({"old_token": "token-to-protect", "old_option": True})
+        await self.send("save", **self.candidate, execution="local")
         result = await self.send("status")
         self.assertTrue(result["complete"])
         self.assertEqual(result["model"], "custom")
+        self.assertEqual(result["execution"], "local")
+        self.assertEqual(set(result), {
+            "complete", "provider", "model", "region", "endpoint", "execution", "sandboxConfigured",
+            "sandboxPending", "credentials", "catalogs",
+        })
         self.assertNotIn("test-key-private", json.dumps(result))
         self.assertEqual(settings.load_settings()["OPENAI_API_KEY"], "test-key-private")
-        await self.send("trace", tracing=True, token="token-to-protect")
-        self.assertTrue((await self.send("status"))["tracing"])
-        self.assertNotIn("token-to-protect", json.dumps(await self.send("status")))
+        self.assertNotIn("token-to-protect", json.dumps(result))
+        self.assertNotIn("token-to-protect", settings.load_settings().values())
 
     async def test_reset_preview_and_unconfirmed_cli_do_not_clear_anything(self):
         await self.send("save", **self.candidate)
@@ -99,7 +101,7 @@ class Setup(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await self.send("status"))["complete"])
 
     async def test_reset_forgets_all_saved_credentials_and_reopens_setup(self):
-        await self.send("save", **self.candidate, tracing=True, token="private-trace", execution="microvm")
+        await self.send("save", **self.candidate, execution="microvm")
         settings.save_profile({"aws_deployment": {"region": "us-east-1"}},
                               credential=("self-hosted:https://server.test", "private-model-key"))
         with patch.object(providers, "available_models") as refresh, patch.object(providers, "verify_model") as verify:
@@ -107,8 +109,6 @@ class Setup(unittest.IsolatedAsyncioTestCase):
             refresh.assert_not_called()
             verify.assert_not_called()
         self.assertFalse(status["complete"])
-        self.assertFalse(status["tracing"])
-        self.assertFalse(status["logfireAvailable"])
         self.assertEqual(status["credentials"], [])
         self.assertEqual(status["model"], "")
         self.assertEqual(status["execution"], "local")
@@ -144,7 +144,7 @@ class Setup(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.stderr, b"")
 
     async def test_interrupted_aws_configuration_requires_a_deployment_or_explicit_local_choice(self):
-        await self.send("save", **self.candidate, tracing=False, execution="microvm")
+        await self.send("save", **self.candidate, execution="microvm")
         self.assertTrue((await self.send("status"))["sandboxPending"])
         with patch.dict(os.environ, CIPHER_MICROVM_IMAGE_ARN="example", CIPHER_MICROVM_IMAGE_VERSION="1"):
             self.assertFalse((await self.send("status"))["sandboxPending"])

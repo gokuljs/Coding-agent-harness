@@ -11,7 +11,7 @@ import type { SetupState } from "./setup"
 
 const setup: SetupState = {
   complete: true, provider: "openai", model: "test-model", endpoint: "", region: "",
-  execution: "local", tracing: false, credentials: [], logfireAvailable: false, catalogs: {},
+  execution: "local", credentials: [], catalogs: {},
 }
 
 async function launch(workspace: string) {

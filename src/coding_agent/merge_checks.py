@@ -1,6 +1,5 @@
 """Rerun checks against one exact combined candidate, outside the live chat's evidence."""
 
-import asyncio
 from contextlib import AsyncExitStack
 from pathlib import Path
 from uuid import uuid4
@@ -86,7 +85,6 @@ async def _verify(session, saved, workspace, paths, remote):
         def report(run, result):
             session._send({"type": "verification", "name": run.check.name.partition(":")[0],
                            "status": result.status, "duration_ms": result.duration_ms, "existing": 0, "repairs": 0})
-            session._trace(lambda t: t.observe("check_result", session._check_metrics(engine, run, result)))
 
         engine.on_result = report
         engine.state.change(paths)
@@ -114,23 +112,12 @@ async def verify_candidate(session, settings, saved, workspace: Path, paths: lis
             or (mode == "local" and (remote or isinstance(session._tools, MicroVMTools)))
             or workspace.resolve() != workspace or workspace in (saved.data.workspace, saved.data.original_workspace)):
         return False
-    passed = False
-    outcome = "failed"
-    session._trace(lambda t: t.start_turn("Verify the combined session changes before merging."))
     try:
         if not all(exportable(path_parts(path)) for path in paths):
             return False
-        passed = await _verify(session, saved, workspace, paths, remote)
-        if passed:
-            outcome = "completed"
-        return passed
-    except asyncio.CancelledError:
-        outcome = "interrupted"
-        raise
+        return await _verify(session, saved, workspace, paths, remote)
     except (OSError, RuntimeError, ValueError):
         return False
     finally:
-        session._trace(lambda t: t.observe("verdict", {"status": "pass" if passed else "blocked", "repairs": 0}))
-        session._trace(lambda t: t.finish_turn(outcome))
         if remote and session._supervisor:
             session._supervisor.usage()

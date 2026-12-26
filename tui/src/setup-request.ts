@@ -9,9 +9,7 @@ export interface SetupState {
   execution: "local" | "microvm"
   sandboxPending?: boolean
   sandboxConfigured?: boolean
-  tracing: boolean
   credentials: string[]
-  logfireAvailable: boolean
   catalogs: Record<string, string[]>
   notice?: string
   resetWarning?: string
@@ -20,14 +18,12 @@ export interface SetupState {
 export type SetupResult = SetupState & { choice?: "continue" | "fresh" }
 
 export interface SetupInput {
-  action: "status" | "refresh" | "verify" | "save" | "trace" | "reset_preview" | "reset"
+  action: "status" | "refresh" | "verify" | "save" | "reset_preview" | "reset"
   provider?: string
   model?: string
   endpoint?: string
   region?: string
   key?: string
-  tracing?: boolean
-  token?: string
   execution?: SetupState["execution"]
 }
 

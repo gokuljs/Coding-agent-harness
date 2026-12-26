@@ -1,12 +1,8 @@
 import asyncio
 
-from opentelemetry.sdk.trace import TracerProvider
-from opentelemetry.sdk.trace.export import SimpleSpanProcessor
-from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.usage import RequestUsage
 
-from coding_agent.telemetry import SessionTrace
 from coding_agent.tools import WorkspaceTools
 from coding_agent.worker import create_session
 from tests.test_session_integration import integrate, publish
@@ -26,18 +22,13 @@ class Resolution(Repository):
         self.calls = []
         self.events = []
         self.response = ModelResponse([TextPart("combined\n")], usage=RequestUsage(input_tokens=6, output_tokens=3))
-        provider = TracerProvider()
-        self.addCleanup(provider.shutdown)
-        self.exporter = InMemorySpanExporter()
-        provider.add_span_processor(SimpleSpanProcessor(self.exporter))
-        self.trace = self.enterContext(SessionTrace("resolver", tracer=provider.get_tracer("test"), share_messages=True))
 
     async def request(self, messages, tools):
         self.calls.append((messages, tools))
         return self.response
 
     def session(self, settings=None):
-        session = create_session(self, WorkspaceTools(self.child.data.workspace), self.events.append, trace=self.trace)
+        session = create_session(self, WorkspaceTools(self.child.data.workspace), self.events.append)
         session.enable_supervision(settings or {})
         self.addCleanup(lambda: asyncio.run(session.close()))
         return session
@@ -70,8 +61,8 @@ class Resolution(Repository):
         self.assertEqual(session._supervisor.spending.totals()["tokens"], 9)
         self.assertEqual((self.sub / "code.txt").read_text(), "combined\n")
         self.assertEqual((self.child.data.workspace / "code.txt").read_text(), "child side\n")
-        spans = self.exporter.get_finished_spans()
-        self.assertTrue(any(s.name == "Model messages" and "combined" in s.to_json() for s in spans))
+        self.assertTrue(any(event["type"] == "usage" and event["tokens"] == 9 for event in self.events))
+        self.assertNotIn("combined", repr(self.events))
 
     def test_budget_rejection_and_malformed_outputs_keep_both_originals(self):
         self.assertEqual(self.run_resolution(self.session({"CIPHER_MODEL_BUDGET_USD": "0"})).status, "blocked")
@@ -83,7 +74,6 @@ class Resolution(Repository):
             self.assertEqual(self.run_resolution(self.session()).status, "blocked")
             self.assertEqual((self.sub / "code.txt").read_text(), "parent side\n")
             self.assertEqual((self.child.data.workspace / "code.txt").read_text(), "child side\n")
-        self.assertNotIn("secret-canary", "".join(s.to_json() for s in self.exporter.get_finished_spans()))
         self.assertNotIn("secret-canary", repr(self.events))
 
     def test_no_model_call_for_real_checkout_or_a_path_outside_the_conflicts(self):

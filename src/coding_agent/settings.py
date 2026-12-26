@@ -21,7 +21,6 @@ KEYS = {
 _FIELDS = {
     "provider": "CODING_AGENT_PROVIDER", "model": "CODING_AGENT_MODEL",
     "endpoint": "CODING_AGENT_BASE_URL", "region": "MODAL_REGION", "execution": "CIPHER_EXECUTION",
-    "logfire_token": "LOGFIRE_TOKEN",
 }
 _MAX_SIZE = 1_048_576
 
@@ -130,12 +129,12 @@ def destination(provider: str, endpoint: str = "", region: str = "") -> str:
 def _legacy() -> dict[str, str]:
     from dotenv import dotenv_values
 
-    # A checkout cannot grant trace export, guest access, trust or network permissions.
+    # A checkout cannot grant guest access, trust or network permissions.
     return {
         name: value
         for name, value in dotenv_values(CHECKOUT / ".env", interpolate=False).items()
         if value is not None and name not in {"CIPHER_EXECUTION", "CIPHER_AGENT_MODELS", "CIPHER_RESEARCH_HOSTS"}
-        and not name.startswith(("LOGFIRE_", "AWS_"))
+        and not name.startswith("AWS_")
         and (not name.startswith("CIPHER_MICROVM_")
              or name in {"CIPHER_MICROVM_HOURLY_USD", "CIPHER_MICROVM_LAUNCH_USD"})
     }
@@ -175,6 +174,4 @@ def load_settings() -> dict[str, str]:
             settings[key] = value
         else:
             settings.pop(key, None)
-    if profile.get("tracing") is False:
-        settings["LOGFIRE_SEND_TO_LOGFIRE"] = "false"
     return settings

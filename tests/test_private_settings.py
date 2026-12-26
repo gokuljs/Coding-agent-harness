@@ -15,10 +15,10 @@ class PrivateSettings(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, {"HOME": str(self.home)}, clear=True))
         self.enterContext(patch.object(settings, "CHECKOUT", self.repo))
 
-    def test_sample_and_project_do_not_enable_setup_or_export(self):
+    def test_checkout_cannot_complete_setup_or_enable_sandbox(self):
         (self.repo / ".env").write_text(
             "CODING_AGENT_PROVIDER=openai\nCODING_AGENT_MODEL=test\nOPENAI_API_KEY=legacy\n"
-            "LOGFIRE_TOKEN=untrusted\nCIPHER_EXECUTION=microvm\nCIPHER_MICROVM_IMAGE_VERSION=2\n"
+            "AWS_SESSION_TOKEN=untrusted\nCIPHER_EXECUTION=microvm\nCIPHER_MICROVM_IMAGE_VERSION=2\n"
         )
         self.assertFalse(settings.read_profile().get("complete"))
         self.assertEqual(settings.load_settings(), {
@@ -27,17 +27,16 @@ class PrivateSettings(unittest.TestCase):
         })
 
     def test_private_write_and_shell_precedence(self):
-        settings.save_profile({"complete": True, "provider": "openai", "model": "test",
-                               "tracing": False}, credential=("openai", "saved"))
+        settings.save_profile({"complete": True, "provider": "openai", "model": "test"},
+                              credential=("openai", "saved"))
         settings.save_preferences(execution="microvm", workspace=self.repo)
         path = self.home / ".config/cipher/settings.json"
         self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
         self.assertEqual(settings.load_settings()["OPENAI_API_KEY"], "saved")
-        with patch.dict(os.environ, OPENAI_API_KEY="shell", LOGFIRE_TOKEN="inherited"):
+        with patch.dict(os.environ, OPENAI_API_KEY="shell"):
             data = settings.load_settings()
             self.assertEqual(data["OPENAI_API_KEY"], "shell")
-            self.assertEqual(data["LOGFIRE_SEND_TO_LOGFIRE"], "false")
             self.assertEqual(data["CIPHER_EXECUTION"], "microvm")
         self.assertEqual(list(self.repo.iterdir()), [])
 
