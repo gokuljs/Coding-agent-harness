@@ -1,0 +1,139 @@
+"""Private conversation storage. Listing chats never deserializes a transcript."""
+
+import fcntl
+import json
+import os
+import re
+import sqlite3
+import stat
+import time
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+from .worktrees import SessionError, identity
+
+
+def directory(workspace=None):
+    home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+    if not home.is_absolute():
+        raise SessionError("Use an absolute XDG_STATE_HOME directory.")
+    root = home / "cipher" / "store"
+    if workspace is not None and root.resolve().is_relative_to(Path(workspace).resolve()):
+        raise SessionError("Keep Cipher session storage outside the selected workspace.")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    info = root.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise SessionError("The Cipher store must be a private directory.")
+    return root
+
+
+def _check_id(session_id):
+    if not re.fullmatch(r"[0-9a-f]{32}", session_id):
+        raise SessionError("Invalid session ID.")
+
+
+@contextmanager
+def lifecycle(*, reset=False):
+    # The directory survives reset. Never replace a lock while another process holds it.
+    fd = os.open(directory(), os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(fd, (fcntl.LOCK_EX if reset else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SessionError("Cipher is resetting or another session is still open.") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def session_lock(session_id):
+    _check_id(session_id)
+    with lifecycle():
+        fd = os.open(directory() / (session_id + ".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                raise SessionError("This session is already open.") from None
+            yield
+        finally:
+            os.close(fd)
+
+
+@contextmanager
+def connect():
+    with lifecycle():
+        path = directory() / "history.sqlite3"
+        fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_nlink != 1 or info.st_mode & 0o077):
+                raise SessionError("Keep Cipher history private (mode 0600).")
+        finally:
+            os.close(fd)
+        with closing(sqlite3.connect(path, timeout=5)) as db, db:
+            version, = db.execute("PRAGMA user_version").fetchone()
+            if version == 0:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS chats (
+                        id TEXT PRIMARY KEY, project TEXT NOT NULL, device TEXT NOT NULL, inode TEXT NOT NULL,
+                        workspace TEXT NOT NULL, execution TEXT, provider TEXT, model TEXT,
+                        integration TEXT, title TEXT, updated INTEGER NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS recent_chats ON chats(project, updated DESC, id DESC);
+                    CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, data TEXT NOT NULL);
+                    PRAGMA user_version=1;
+                    COMMIT;
+                """)
+            elif version != 1:
+                raise SessionError("This history needs a newer version of Cipher.")
+            db.row_factory = sqlite3.Row
+            yield db
+
+
+def save(session_id, data):
+    _check_id(session_id)
+    encoded = json.dumps(data, allow_nan=False, separators=(",", ":"))
+    project = data.get("original_workspace") or data["workspace"]
+    device, inode = data.get("original_workspace_identity") or data["identity"]
+    directory(project)
+    with connect() as db:
+        db.execute("INSERT OR REPLACE INTO snapshots VALUES (?, ?)", (session_id, encoded))
+        db.execute("INSERT OR REPLACE INTO chats VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                   (session_id, project, str(device), str(inode), data["workspace"], data.get("execution"),
+                    data.get("provider"), data.get("model"), data.get("integration", "primary"),
+                    data.get("title"), time.time_ns()))
+
+
+def read(session_id):
+    _check_id(session_id)
+    with connect() as db:
+        row = db.execute("SELECT data FROM snapshots WHERE id=?", (session_id,)).fetchone()
+    if row is None:
+        raise FileNotFoundError(session_id)
+    return json.loads(row[0])
+
+
+def summaries(workspace=None, *, include_titles=False, limit=None, offset=0):
+    if include_titles and workspace is None:
+        raise SessionError("Choose a workspace to list conversation titles.")
+    query = """SELECT id, project AS original_workspace, workspace, execution, provider,
+                      model, integration, updated / 1e9 AS updated_at"""
+    if include_titles:
+        query += ", title"
+    query += " FROM chats"
+    args = []
+    if workspace is not None:
+        project = Path(workspace).resolve()
+        directory(project)
+        query += " WHERE project=?"
+        args.append(str(project))
+        if include_titles:
+            query += " AND device=? AND inode=?"
+            args.extend(map(str, identity(project)))
+    query += " ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?"
+    with connect() as db:
+        return [dict(row) for row in db.execute(query, (*args, -1 if limit is None else limit, offset))]
