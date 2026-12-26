@@ -40,8 +40,11 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(status["state"], "completed", status)
 
     def test_failed_probe_blocks_guest_commands_and_language_servers(self):
-        with patch("coding_agent.microvm_isolation.Isolation.verify", side_effect=PermissionError()):
+        with patch("coding_agent.microvm_isolation.private_network", side_effect=PermissionError("private info")):
             runner = self.runner(pwd.getpwuid(os.getuid()))
+        self.assertEqual(runner.initialize("token", {}), {
+            "ready": True, "isolation_verified": False, "isolation_failure": "network",
+        })
         with self.assertRaisesRegex(RequestError, "isolation"):
             runner.prepare("token", "cmd", {"name": "bash", "arguments": {"command": "echo hi"}})
         with self.assertRaisesRegex(RequestError, "isolation"):

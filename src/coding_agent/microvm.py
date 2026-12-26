@@ -44,6 +44,10 @@ class RemoteError(RuntimeError):
     """The MicroVM could not complete an operation."""
 
 
+class IsolationUnavailable(RemoteError):
+    """The runner cannot safely start a process for this session."""
+
+
 class RemoteHTTPError(RemoteError):
     def __init__(self, status: int, message: str) -> None:
         self.status = status
@@ -174,6 +178,7 @@ class MicroVMTools:
         self._launch_token = uuid4().hex
         self._trusted_image = True
         self._isolated = False
+        self.isolation_error = ISOLATION_REQUIRED
         self.spending = None
         self._parent: MicroVMTools | None = None
         self._workspace_id: str | None = None
@@ -353,7 +358,20 @@ class MicroVMTools:
         info = await self._send("/initialize", {"files": self.baseline, "registries": registries})
         self._isolated = info.get("isolation_verified") is True
         if not self._isolated:
-            self.report("Guest commands disabled", ISOLATION_REQUIRED)
+            if "isolation_verified" not in info:
+                self.isolation_error = (
+                    f"MicroVM image {self.version} did not report command isolation. "
+                    "Rebuild with the current Cipher runner and enable_runner_namespaces=true, "
+                    "then select the new version in /sandbox or your shell."
+                )
+            elif info.get("isolation_failure") in ("network", "process", "workspace"):
+                stage = info["isolation_failure"]
+                self.isolation_error = f"MicroVM isolation failed during {stage} setup. " + {
+                    "network": "Check the image's runner namespace permissions and iproute.",
+                    "process": "Check PID namespaces, Landlock ABI 3 and libseccomp in the guest.",
+                    "workspace": "Check the guest's scratch directories and package mirror.",
+                }[stage]
+            self.report("Guest commands disabled", self.isolation_error)
         elif not self._trusted_image:
             self.report("Manual guest approvals", "Pin the MicroVM image ARN and version in the launching shell.")
         self.report("Workspace ready", f"{self.vm_id} · {len(self.baseline)} files")
@@ -372,7 +390,7 @@ class MicroVMTools:
     async def _commands_ready(self) -> None:
         await self.ensure_started()
         if not self._isolated:
-            raise RemoteError(ISOLATION_REQUIRED)
+            raise IsolationUnavailable(self.isolation_error)
 
     async def end_task(self, keep: set[str]) -> None:
         if self._closed or not self._isolated:
@@ -424,7 +442,7 @@ class MicroVMTools:
     async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
         await self.ensure_started()
         if name in PROCESS_TOOLS and not self._isolated:
-            raise RemoteError(ISOLATION_REQUIRED)
+            raise IsolationUnavailable(self.isolation_error)
         call_id = uuid4().hex
         response = await self._send("/prepare", {"call_id": call_id, "name": name, "arguments": arguments})
         approval = response.get("approval")

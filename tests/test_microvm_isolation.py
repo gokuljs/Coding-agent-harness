@@ -33,6 +33,7 @@ class IsolationTests(unittest.TestCase):
             with self.assertRaises(PermissionError):
                 self.guard.verify()
         self.assertFalse(self.guard.ready)
+        self.assertEqual(self.guard.failure_stage, "process")
 
     def test_launcher_uses_fixed_supervisor_scrubs_secrets_and_checks_the_thread_namespace(self):
         with patch("coding_agent.microvm_isolation.private_network", return_value="net:[8]"), \

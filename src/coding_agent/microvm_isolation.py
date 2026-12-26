@@ -64,10 +64,13 @@ class Isolation:
         self.environment = guest_environment(account.pw_dir, account.pw_name)
         self.environment["TMPDIR"] = account.pw_dir
         self.ready = False
+        self.failure_stage = None
 
     def verify(self):
         self.ready = False
+        self.failure_stage = "network"
         self.network = private_network()
+        self.failure_stage = "process"
         with tempfile.NamedTemporaryFile(dir=self.root.parent) as outside, \
                 tempfile.NamedTemporaryFile(dir=self.root) as marker:
             os.fchmod(outside.fileno(), 0o644)
@@ -78,6 +81,7 @@ class Isolation:
                                     stdin=subprocess.DEVNULL, timeout=10)
             if result.returncode:
                 raise PermissionError("The MicroVM process isolation probe failed.")
+        self.failure_stage = None
         self.ready = True
 
     def launch(self, argv, directory):

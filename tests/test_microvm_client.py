@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock, patch
 
-from coding_agent.microvm import MicroVMTools, RemoteError, RemoteHTTPError
+from coding_agent.microvm import IsolationUnavailable, MicroVMTools, RemoteError, RemoteHTTPError
 from coding_agent.microvm_policy import ISOLATION_REQUIRED
 from coding_agent.sandbox_status import monitor_sandboxes
 
@@ -47,6 +47,29 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RemoteError, "isolation"):
             await self.tools.processes.start("verify", ["test"])
         self.assertFalse((await self.tools.prepare("write", {"path": "a", "content": "ok"})).auto_eligible)
+
+    async def test_legacy_image_explains_how_to_restore_command_isolation(self):
+        self.initialized.update(ready=True)
+        self.tools.activity = Mock()
+        with self.assertRaisesRegex(IsolationUnavailable, "image 1 did not report command isolation") as raised:
+            await self.tools.prepare("bash", {"command": "pwd"})
+        self.assertIn("enable_runner_namespaces=true", str(raised.exception))
+        self.assertIn("/sandbox", str(raised.exception))
+        self.tools.activity.assert_any_call("Guest commands disabled", str(raised.exception))
+        self.assertFalse(self.tools.automatic_ready)
+        self.assertNotIn("/prepare", [path for path, body in self.requests])
+
+    async def test_runner_stage_is_reported_without_trusting_a_guest_message(self):
+        self.initialized.update(isolation_verified=False, isolation_failure="network")
+        with self.assertRaisesRegex(IsolationUnavailable, "network setup"):
+            await self.tools.processes.start("verify", ["test"])
+        self.assertFalse(self.tools.automatic_ready)
+
+    async def test_unknown_probe_diagnostics_never_reach_the_operator(self):
+        self.initialized.update(isolation_verified=False, isolation_failure="PRIVATE")
+        with self.assertRaises(IsolationUnavailable) as raised:
+            await self.tools.prepare("bash", {"command": "pwd"})
+        self.assertEqual(str(raised.exception), ISOLATION_REQUIRED)
 
     async def test_verified_isolation_survives_prompts_but_not_guest_shutdown(self):
         events = []
