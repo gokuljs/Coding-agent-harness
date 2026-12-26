@@ -2,6 +2,7 @@ import io
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -57,7 +58,7 @@ class RunCommand(unittest.TestCase):
     def test_list_models_uses_the_session_provider_without_changing_it(self):
         _, output = self.invoke("start", "--provider", "openrouter", "--model", "org/id", "--output", "json")
         key = json.loads(output)["session_id"]
-        with patch.object(cli, "available_models", return_value=[]) as catalog:
+        with patch("coding_agent.providers.available_models", return_value=[]) as catalog:
             self.assertEqual(cli.main(["models", "--resume", key]), 0)
             self.assertEqual(catalog.call_args.args[0]["CODING_AGENT_PROVIDER"], "openrouter")
             self.assertEqual(cli.main(["models", "--resume", key, "--provider", "openai"]), 0)
@@ -212,6 +213,19 @@ class RunCommand(unittest.TestCase):
         with patch.dict(os.environ, {"XDG_STATE_HOME": str(self.workspace)}):
             self.assertEqual(self.invoke("go")[0], 2)
         self.assertFalse((self.workspace / "cipher").exists())
+
+    def test_interactive_launcher_does_not_import_the_agent(self):
+        # Use a fresh interpreter: the rest of this test suite imports both modules.
+        script = """
+import os, sys
+sys.modules["coding_agent.providers"] = None
+sys.modules["coding_agent.sessions"] = None
+from coding_agent import cli
+os.execv = lambda path, argv: sys.exit(0)
+cli.main([])
+"""
+        result = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_interactive_launcher_uses_saved_workspace(self):
         _, output = self.invoke("start", "--output", "json")

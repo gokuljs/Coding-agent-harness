@@ -1,13 +1,10 @@
 """Cipher's command line entry point."""
 
 import argparse
-import asyncio
 import os
 import sys
 from collections.abc import Sequence
 
-from .providers import ProviderConfigurationError, available_models
-from .sessions import SessionError, read_snapshot
 from .settings import CHECKOUT, load_settings
 
 
@@ -37,6 +34,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("Start the interactive terminal from a Cipher checkout.")
         options = list(sys.argv[1:] if argv is None else argv)
         if args.resume is not None and args.workspace is None:
+            from .sessions import SessionError, read_snapshot
+
             try:
                 options.extend(["--workspace", str(read_snapshot(args.resume).workspace)])
             except (OSError, SessionError) as error:
@@ -47,6 +46,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         from .run import run_task
 
         return run_task(args, load_settings)
+
+    # Interactive launches replace this process before they need model discovery.
+    import asyncio
+
+    from .providers import ProviderConfigurationError, available_models
+    from .sessions import SessionError, read_snapshot
+
     try:
         settings = load_settings()
         if args.provider is not None:
