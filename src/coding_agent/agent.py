@@ -806,12 +806,16 @@ class AgentSession:
                 self._status("idle")
                 self._notify_if_idle()
 
-    def restore_proposal(self, session_id):
+    def restore_proposal(self, session_id, *, before_proposal=None):
         self.saved_id = session_id
+        self._before_proposal = before_proposal
         self.proposal = recovery.load(session_id, self._tools.root)
 
     def remember_patch(self, files, reason, *, local=None, blocked=False):
         if self.saved_id:
+            if self._before_proposal:
+                self._before_proposal(self)
+                self._before_proposal = None
             self.proposal = recovery.remember(self.saved_id, self._tools.root, files, reason,
                                               local=local, blocked=blocked)
 

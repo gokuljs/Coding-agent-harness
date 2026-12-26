@@ -157,6 +157,20 @@ class SessionFile:
         self.data.capture(session)
         self.checkpoint()
 
+    def ensure_started(self, session):
+        """Give first-turn proposals a resumable owner before any file write."""
+        if self.data.messages:
+            return
+        # Only the initial request is safe to replay at this point. A model
+        # response may contain unfinished tool calls or claim premature success.
+        prompt = next((message for message in session._history if isinstance(message, ModelRequest)
+                       and any(isinstance(part, UserPromptPart) for part in message.parts)), None)
+        if prompt is None:
+            raise SessionError("Cannot save changes without the original request.")
+        data = self.data.model_copy(update={"messages": [prompt],
+                                            "spending": session._supervisor.spending.checkpoint()})
+        SessionFile(self.id, data).checkpoint()
+
     def checkpoint(self):
         if not self.data.messages:
             return

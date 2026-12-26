@@ -123,7 +123,7 @@ async def _execute(prompt, model, tools, settings, result, trace, emit, saved):
             except ValueError as error:
                 raise ProviderConfigurationError(str(error)) from error
             saved.data.restore(session)
-            session.restore_proposal(saved.id)
+            session.restore_proposal(saved.id, before_proposal=saved.ensure_started)
             ready = True
             if session.proposal:
                 result.status = "blocked"

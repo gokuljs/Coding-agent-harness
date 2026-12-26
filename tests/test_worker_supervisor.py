@@ -51,7 +51,8 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
     async def test_switch_decisions_stay_out_of_chat_and_keep_the_original_project(self):
         data = SimpleNamespace(workspace=Path("/tmp/child"), original_workspace=Path("/tmp/project"),
                                model="example", restore=lambda _: None, transcript=lambda: [])
-        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None,
+                                ensure_started=lambda _: None, set_busy=lambda _: None)
         with patch("coding_agent.switching.switch_model") as switch:
             events = await self.serve({}, saved, (
                 b'{"type":"switch_model","choice":"fresh"}\n'
@@ -66,7 +67,8 @@ class WorkerSupervisor(unittest.IsolatedAsyncioTestCase):
         message = {"type": "message", "role": "user", "text": "history"}
         data = SimpleNamespace(workspace=Path("/tmp/repo"), model="example", title="Fix login",
                                restore=lambda _: None, transcript=lambda: [message])
-        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None, set_busy=lambda _: None)
+        saved = SimpleNamespace(id="a" * 32, data=data, save=lambda _: None,
+                                ensure_started=lambda _: None, set_busy=lambda _: None)
         events = await self.serve({}, saved)
         opened = {"type": "session_opened", "id": saved.id, "workspace": str(data.workspace),
                   "model": data.model, "title": "Fix login"}

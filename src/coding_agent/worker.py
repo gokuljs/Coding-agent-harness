@@ -322,7 +322,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if saved:
                 session.on_publication = publication
                 saved.data.restore(session)
-                session.restore_proposal(saved.id)
+                session.restore_proposal(saved.id, before_proposal=saved.ensure_started)
                 ready = True
                 original = getattr(saved.data, "original_workspace", None)
                 title = getattr(saved.data, "title", None)

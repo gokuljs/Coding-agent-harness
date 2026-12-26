@@ -86,6 +86,22 @@ class RunCommand(unittest.TestCase):
         self.assertIn("Could not save", result["result"])
         self.assertNotIn("secret", text)
 
+    def test_first_proposal_can_be_reopened_if_final_save_fails(self):
+        from coding_agent import recovery
+        self.request.side_effect = [
+            ModelResponse([ToolCallPart("write", {"path": "note.md", "content": "saved"})]),
+            ModelResponse([TextPart("Created note")]),
+        ]
+        with (patch("coding_agent.sessions.SessionFile.save", side_effect=OSError("stop")),
+              patch.object(recovery, "mark_applying", side_effect=OSError("interrupted"))):
+            code, text = self.invoke("write note", "--output", "json")
+        key = json.loads(text)["session_id"]
+        self.assertEqual(code, 1)
+        self.assertFalse((self.workspace / "note.md").exists())
+        with open_session(self.settings.copy(), resume=key, isolated=True) as saved:
+            self.assertEqual(list(saved.data.transcript()), [{"type": "message", "role": "user", "text": "write note"}])
+            self.assertIn("+saved", recovery.load(key, self.workspace).preview)
+
     def test_cleanup_failure_still_saves_the_conversation(self):
         with patch("coding_agent.agent.AgentSession.close", side_effect=RuntimeError("secret")):
             code, text = self.invoke("inspect", "--output", "json")
