@@ -112,6 +112,7 @@ export type ChangedFile = {
 }
 
 export type WorkerEvent =
+  | { type: "recent_messages"; messages: { role: "user" | "assistant"; text: string }[] }
   | { type: "merge_state"; state: typeof mergeStates[number]; message: string }
   | { type: "changes"; branch?: string; files: ChangedFile[]; truncated: boolean; error?: boolean }
   | { type: "publication"; turn: number; state: typeof publications[number]; verified: boolean; files: number }

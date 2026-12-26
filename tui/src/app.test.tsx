@@ -2002,3 +2002,23 @@ test("a verified conflict still defaults to deny and needs a separate merge appr
     await terminal.renderer.closed
   }
 })
+
+test("the saved tail stays visible during replay and is replaced once when ready", async () => {
+  const { terminal, emit } = await renderApp(90, 24)
+  try {
+    act(() => emit({ type: "recent_messages", messages: [{ role: "assistant", text: "Last saved line" }] }))
+    await terminal.waitForFrame(f => f.includes("Last saved line"))
+    act(() => emit({ type: "message", role: "user", text: "Older line" }))
+    await terminal.flush()
+    expect(terminal.captureCharFrame()).not.toContain("Older line")
+    act(() => {
+      emit({ type: "message", role: "assistant", text: "Last saved line" })
+      emit({ type: "status", phase: "idle" })
+    })
+    const frame = await terminal.waitForFrame(f => f.includes("Older line"))
+    expect(frame.match(/Last saved line/g)).toHaveLength(1)
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})

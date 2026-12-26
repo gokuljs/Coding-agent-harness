@@ -61,6 +61,16 @@ export function workerLauncher(
     let remoteExecution = execution === "microvm"
     let receivedStatus = false
     let receivedError = false
+    // Show only the selected chat's local tail while the worker restores model context.
+    if (resume) {
+      void historyQuery(projectRoot, workspace, "--preview", resume).then(({ messages }) => {
+        if (closing || receivedStatus || receivedError || child.exitCode !== null) return
+        if (Array.isArray(messages) && messages.length && messages.every(m =>
+          m && (m.role === "user" || m.role === "assistant") && typeof m.text === "string")) {
+          receive({ type: "recent_messages", messages })
+        }
+      }).catch(() => {}) // A preview failure must never block normal replay.
+    }
     const stdoutDone = readWorkerEvents(child.stdout, (event) => {
       if (event.type === "execution_mode") remoteExecution = event.mode === "microvm"
       if (event.type === "status") receivedStatus = true
@@ -163,17 +173,23 @@ export function preloadHistory(load: History, workspace: string,
 }
 
 export async function savedChats(project: string, workspace: string, offset = 0, toEnd = false): Promise<SavedChat[]> {
+  const response = await historyQuery(project, workspace, String(toEnd ? -1 : HISTORY_PAGE), String(offset))
+  if (response.type !== "sessions" || !Array.isArray(response.items)) throw new Error("History unavailable")
+  return response.items
+}
+
+async function historyQuery(project: string, workspace: string, ...args: string[]) {
   const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
   const child = Bun.spawn({
-    cmd: [python, "-I", "-m", "coding_agent.session_history", workspace, String(toEnd ? -1 : HISTORY_PAGE), String(offset)],
+    cmd: [python, "-I", "-m", "coding_agent.session_history", workspace, ...args],
     // Keep tracing plugins out of this short-lived local title reader.
     env: { ...process.env, PYDANTIC_DISABLE_PLUGINS: "__all__" },
     cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
   })
   const [code, text] = await Promise.all([child.exited, new Response(child.stdout).text()])
   const response = JSON.parse(text)
-  if (code !== 0 || response.type !== "sessions" || !Array.isArray(response.items)) throw new Error("History unavailable")
-  return response.items
+  if (code !== 0) throw new Error("History unavailable")
+  return response
 }
 
 type Preview = (signal: AbortSignal) => Promise<Extract<WorkerEvent, { type: "changes" }>>

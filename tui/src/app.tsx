@@ -395,9 +395,10 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
+  const [recent, setRecent] = useState<Entry[]>()
   const [showDetails, setShowDetails] = useState(false)
   const summary = useMemo(() => transcriptRows(entries), [entries])
-  const rows = showDetails ? entries : summary
+  const rows = recent ?? (showDetails ? entries : summary)
   const hasDetails = summary.some(row => row.type === "activity")
   const [status, setStatus] = useState<WorkerStatus>("starting")
   const [clock, setClock] = useState<SessionClock>(() => ({ start: performance.now() }))
@@ -512,6 +513,10 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       const now = performance.now()
       history.observe(event, now)
       switch (event.type) {
+        case "recent_messages":
+          setRecent(event.messages.map(m => ({ type: "message", text: m.text,
+            label: m.role === "user" ? "You" : "CIPHER", color: m.role === "user" ? colors.accent : colors.paper })))
+          break
         case "merge_state":
           addEntry("Local merge", event.message, event.state === "integrated" ? colors.success : colors.attention)
           if (event.state !== "checking") setVerification(null)
@@ -577,6 +582,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
           else addEntry("CIPHER", event.text, colors.paper)
           break
         case "status":
+          setRecent(undefined)
           setStatus(event.phase)
           setConnected(true)
           break
@@ -644,6 +650,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       setPending(0)
       setConnected(false)
       resetAgents()
+      setRecent(undefined)
       setStatus("disconnected")
       const endedAt = performance.now()
       setClock((prev) => ({ ...prev, end: endedAt }))
@@ -972,7 +979,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const warning = entries.length === 1 && first.type === "message" && first.label === "Warning"
     && height >= 18 && !first.text.includes("\n") && Bun.stringWidth(first.text) < (width - 8) * 4
     ? first.text : undefined
-  const welcome = preferences && (!entries.length || warning) && (status === "starting" || status === "idle")
+  const welcome = preferences && !recent && (!entries.length || warning) && (status === "starting" || status === "idle")
     && !agents.length && !inspecting && !approval && !activeGrant && !pending && !verification
     && !choosingExit && !confirmWorkspace && !switching && !transcriptFocused
   useEffect(() => {

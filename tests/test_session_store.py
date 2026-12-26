@@ -1,4 +1,8 @@
+import json
 import os
+import sqlite3
+import subprocess
+import sys
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -24,7 +28,8 @@ class SessionStoreTest(unittest.TestCase):
         return {
             "workspace": str(folder), "identity": list(identity(folder)), "title": title,
             "provider": "self-hosted", "execution": "local", "model": "offline", "integration": "primary",
-            "messages": [{"role": "user", "text": title}], "checks": [{"result": "passed"}],
+            "messages": [{"kind": "request", "parts": [{"part_kind": "user-prompt", "content": title}]}],
+            "checks": [{"result": "passed"}],
             "extra": {"nested": [1, None, "λ"]},
         }
 
@@ -99,23 +104,81 @@ class SessionStoreTest(unittest.TestCase):
         rows = store.summaries(self.project, include_titles=True)
         self.assertEqual([row["title"] for row in rows], ["New project"])
 
-    def test_failed_second_write_rolls_back_both_tables(self):
-        import sqlite3
-
+    def test_failed_preview_rolls_back_snapshot_and_summary(self):
         key = "e" * 32
         original = self.snapshot("First")
         store.save(key, original)
         with store.connect() as db:
-            db.execute("""CREATE TRIGGER fail_summary BEFORE INSERT ON chats
+            db.execute("""CREATE TRIGGER fail_preview BEFORE INSERT ON previews
                           BEGIN SELECT RAISE(ABORT, 'test interrupted write'); END""")
         with self.assertRaises(sqlite3.IntegrityError):
             store.save(key, self.snapshot("Never committed"))
         self.assertEqual(store.read(key), original)
+        self.assertEqual(store.summaries(self.project, include_titles=True)[0]["title"], "First")
+        self.assertEqual(store.preview(self.project, key), [{"role": "user", "text": "First"}])
         path = store.directory() / "history.sqlite3"
         self.assertEqual(path.stat().st_mode & 0o077, 0)
         path.chmod(0o644)
         with self.assertRaises(SessionError):
             store.read(key)
+
+    def test_preview_command_reads_only_bounded_visible_messages(self):
+        key = "b" * 32
+        data = self.snapshot("Oldest")
+        for i in range(5):
+            data["messages"].extend([
+                {"kind": "request", "parts": [
+                    {"part_kind": "system-prompt", "content": "private instructions"},
+                    {"part_kind": "tool-return", "content": "private result"},
+                    {"part_kind": "user-prompt", "content": f"Question {i}"},
+                ]},
+                {"kind": "response", "parts": [
+                    {"part_kind": "thinking", "content": "private reasoning"},
+                    {"part_kind": "tool-call", "args": "private command"},
+                    {"part_kind": "text", "content": f"Answer {i}"},
+                ]},
+            ])
+        data["messages"][-1]["parts"][-1]["content"] = "λ" * 5000
+        store.save(key, data)
+        # An unreadable full transcript must not affect the lightweight preview.
+        with store.connect() as db:
+            db.execute("UPDATE snapshots SET data='invalid JSON' WHERE id=?", (key,))
+        output = subprocess.check_output(
+            [sys.executable, "-I", "-m", "coding_agent.session_history", str(self.project), "--preview", key],
+            text=True, timeout=10,
+        )
+        expected = []
+        for i in range(1, 5):
+            expected.extend([{"role": "user", "text": f"Question {i}"},
+                             {"role": "assistant", "text": f"Answer {i}"}])
+        expected[-1]["text"] = "λ" * 1023 + "…"
+        self.assertEqual(json.loads(output), {"messages": expected})
+
+    def test_preview_is_tied_to_the_original_folder_identity(self):
+        key = "c" * 32
+        child = self.home / "private"
+        child.mkdir()
+        data = self.snapshot("Original", child)
+        data.update(original_workspace=str(self.project), original_workspace_identity=list(identity(self.project)))
+        self.assertEqual(store.preview(self.project, key), [])
+        store.save(key, data)
+        self.assertEqual(store.preview(self.project, key), [{"role": "user", "text": "Original"}])
+        self.assertEqual(store.preview(child, key), [])
+        self.project.rename(self.home / "old")
+        self.assertEqual(store.preview(self.project, key), [])
+        self.project.mkdir()
+        self.assertEqual(store.preview(self.project, key), [])
+
+    def test_upgrade_leaves_old_snapshots_intact_until_the_next_save(self):
+        key = "d" * 32
+        data = self.snapshot("Existing")
+        store.save(key, data)
+        with store.connect() as db:
+            db.executescript("DROP TABLE previews; PRAGMA user_version=1;")
+        self.assertEqual(store.preview(self.project, key), [])
+        self.assertEqual(store.read(key), data)
+        store.save(key, self.snapshot("Updated"))
+        self.assertEqual(store.preview(self.project, key), [{"role": "user", "text": "Updated"}])
 
     def test_listing_does_not_scan_or_open_legacy_snapshots(self):
         legacy = self.home / "state/cipher/sessions"

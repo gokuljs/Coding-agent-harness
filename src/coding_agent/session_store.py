@@ -12,6 +12,9 @@ from pathlib import Path
 
 from .workspace_identity import SessionError, identity
 
+_PREVIEW_MESSAGES = 8
+_PREVIEW_CHARS = 1024
+
 
 def directory(workspace=None):
     home = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
@@ -75,7 +78,9 @@ def connect():
             os.close(fd)
         with closing(sqlite3.connect(path, timeout=5)) as db, db:
             version, = db.execute("PRAGMA user_version").fetchone()
-            if version == 0:
+            if version in (0, 1):
+                # Existing chats gain a preview on their next save. Never read or
+                # rewrite their transcripts to upgrade the schema at launch.
                 db.executescript("""
                     BEGIN IMMEDIATE;
                     CREATE TABLE IF NOT EXISTS chats (
@@ -85,18 +90,43 @@ def connect():
                     );
                     CREATE INDEX IF NOT EXISTS recent_chats ON chats(project, updated DESC, id DESC);
                     CREATE TABLE IF NOT EXISTS snapshots (id TEXT PRIMARY KEY, data TEXT NOT NULL);
-                    PRAGMA user_version=1;
+                    CREATE TABLE IF NOT EXISTS previews (id TEXT PRIMARY KEY, messages TEXT NOT NULL);
+                    PRAGMA user_version=2;
                     COMMIT;
                 """)
-            elif version != 1:
+            elif version != 2:
                 raise SessionError("This history needs a newer version of Cipher.")
             db.row_factory = sqlite3.Row
             yield db
 
 
+def _excerpts(messages):
+    """Take the tail of the masked snapshot, using only visible text parts."""
+    excerpts = []
+    for message in reversed(messages):
+        for part in reversed(message.get("parts", ())):
+            match message.get("kind"), part.get("part_kind"):
+                case "request", "user-prompt":
+                    role = "user"
+                case "response", "text":
+                    role = "assistant"
+                case _:
+                    continue
+            text = part.get("content")
+            if not isinstance(text, str) or not text:
+                continue
+            if len(text) > _PREVIEW_CHARS:
+                text = text[:_PREVIEW_CHARS - 1] + "…"
+            excerpts.append({"role": role, "text": text})
+            if len(excerpts) == _PREVIEW_MESSAGES:
+                return excerpts[::-1]
+    return excerpts[::-1]
+
+
 def save(session_id, data):
     _check_id(session_id)
     encoded = json.dumps(data, allow_nan=False, separators=(",", ":"))
+    excerpts = json.dumps(_excerpts(data.get("messages", ())), ensure_ascii=False)
     project = data.get("original_workspace") or data["workspace"]
     device, inode = data.get("original_workspace_identity") or data["identity"]
     directory(project)
@@ -106,6 +136,23 @@ def save(session_id, data):
                    (session_id, project, str(device), str(inode), data["workspace"], data.get("execution"),
                     data.get("provider"), data.get("model"), data.get("integration", "primary"),
                     data.get("title"), time.time_ns()))
+        db.execute("INSERT OR REPLACE INTO previews VALUES (?, ?)", (session_id, excerpts))
+
+
+def preview(workspace: Path, session_id: str) -> list[dict]:
+    _check_id(session_id)
+    project = workspace.resolve()
+    try:
+        device, inode = identity(project)
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    directory(project)
+    with connect() as db:
+        row = db.execute("""
+            SELECT messages FROM previews JOIN chats USING (id)
+            WHERE id=? AND project=? AND device=? AND inode=?
+        """, (session_id, str(project), str(device), str(inode))).fetchone()
+    return json.loads(row[0]) if row else []
 
 
 def read(session_id):
