@@ -22,14 +22,17 @@ interface ArtProps {
 export const WelcomeArt = memo(function WelcomeArt({ width, height, chatKey, active }: ArtProps) {
   const large = width >= wordmark[0].length + 6 && height >= 20
   const [frame, setFrame] = useState(() => process.env.CIPHER_REDUCED_MOTION === "1" ? landingFrame : 0)
-  const art = cubeArt(width - 2, height - (large ? 7 : 3), chatKey, frame)
+  const space = height - (large ? wordmark.length : 1) - 1
+  const art = cubeArt(width - 2, space - 1, chatKey, frame)
+  const top = art ? Math.min(2, Math.ceil((space - art.height) / 2)) : 0
   const playing = active && !!art && frame < landingFrame
   useEffect(() => {
     if (!playing) return
     const timer = setInterval(() => setFrame(n => n + 1), 80)
     return () => clearInterval(timer)
   }, [playing])
-  return <box flexGrow={1} minHeight={0} alignItems="center" justifyContent="center" overflow="hidden">
+  return <box flexGrow={1} minHeight={0} alignItems="center" justifyContent={art ? "flex-start" : "center"}
+    paddingTop={top} overflow="hidden">
     {art && <text {...art} marginBottom={1} selectable={false} wrapMode="none" />}
     {large ? <box flexDirection="row" gap={2} alignItems="flex-end" height={wordmark.length}>
       <text fg={colors.text} selectable={false} wrapMode="none">{wordmark.join("\n")}</text>

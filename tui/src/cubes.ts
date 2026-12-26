@@ -15,10 +15,10 @@ export const landingFrame = 18
 export function cubeArt(width: number, height: number, chatKey: number, frame: number) {
   // Cells are roughly twice as tall as they are wide. Each cube occupies
   // two columns per row, including its sloping top and bottom edges.
-  const radius = Math.min(10, Math.floor((width - 4) / 6), Math.floor(height / 3))
+  const radius = Math.min(16, Math.floor((width - 4) / 6), Math.floor(height / 3))
   if (radius < 3) return
   const step = Math.min(radius + Math.round(radius * 0.4), Math.floor((width - 2 * radius) / 4))
-  const rise = Math.floor(2 * radius / 3)
+  const rise = Math.round(radius * 0.6)
   const capHeight = Math.ceil(radius / 2)
   const heights = formations[(chatKey - 1) % formations.length]
   const columns = heights.map((levels, i) => {
@@ -27,17 +27,23 @@ export function cubeArt(width: number, height: number, chatKey: number, frame: n
   }).filter(c => c.levels).sort((a, b) => a.y - b.y)
 
   const w = 4 * step + 2 * radius
-  const top = Math.min(...columns.map(c => c.y - (c.levels - 1) * rise))
+  const peak = Math.min(...columns.map(c => c.y - (c.levels - 1) * rise))
   const bottom = Math.max(...columns.map(c => c.y)) + radius
+  // A tall, narrow pane can fit more layers without stretching the cubes.
+  // Build them into the base so the drop finishes at the same time.
+  const spare = height - (bottom - peak)
+  const extra = spare < 6 ? 0 : Math.min(3, Math.floor(spare / rise))
+  const top = peak - extra * rise
   const h = bottom - top
   const cells = new Uint8Array(w * h)
   for (const column of columns) {
-    for (let level = 0; level < column.levels; level++) {
+    const base = Math.ceil(extra * (column.levels - 1) / 2)
+    for (let level = -base; level < column.levels; level++) {
       // The base is visible immediately. Upper blocks accelerate into place.
       const delay = column.delay + (level - 1) * 4
       const progress = Math.min(1, Math.max(0, (frame - delay) / 10))
-      const rest = column.y - top - level * rise
-      const y = level === 0 ? rest : Math.round((rest + radius) * progress ** 2) - radius
+      const rest = column.y - top - (level + base) * rise
+      const y = level <= 0 ? rest : Math.round((rest + radius) * progress ** 2) - radius
       const light = level === column.levels - 1 && column.y >= radius / 2 ? 6 : 5
       for (let u = -radius; u < radius; u++) {
         const col = w / 2 + column.x + u

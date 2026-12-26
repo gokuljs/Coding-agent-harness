@@ -111,10 +111,12 @@ test("the first prompt shares the screen with live panels and yields to a transc
 })
 
 test("each colored cube cell stays solid when the terminal adds line spacing", () => {
-  for (const [width, height] of [[61, 47], [81, 33], [38, 9]]) {
+  for (const [width, height] of [[61, 47], [81, 33], [58, 27], [38, 9]]) {
     for (const chat of [1, 2, 3, 4]) {
       for (let frame = 0; frame <= landingFrame; frame++) {
         const art = cubeArt(width, height, chat, frame)!
+        expect(art.height).toBeLessThanOrEqual(height)
+        expect(art.width).toBeLessThanOrEqual(width)
         const cells = art.content.chunks.filter(chunk => chunk.text.trim())
         expect(cells.length).toBeGreaterThan(0)
         expect(cells.every(chunk => chunk.fg === chunk.bg && chunk.bg!.toInts()[0] > 0)).toBe(true)
@@ -179,6 +181,36 @@ test("the orange stacks vary between new chats and stay with the draft across fo
     const restored = await app.waitForFrame(f => f.includes("■ Keep this draft"))
     expect(picture(restored)).toBe(first)
     expect(app.sent).toEqual([])
+  } finally {
+    await app.close()
+    if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
+    else process.env.CIPHER_REDUCED_MOTION = original
+  }
+})
+
+test("all four stacks use the top of tall panes and leave the input visible after a resize", async () => {
+  const original = process.env.CIPHER_REDUCED_MOTION
+  process.env.CIPHER_REDUCED_MOTION = "1"
+  const app = await launch("/work/cipher")
+  try {
+    for (let chat = 1; chat <= 4; chat++) {
+      if (chat > 1) act(() => app.mockInput.pressKey("\x0e"))
+      for (const [width, height] of [[134, 60], [156, 46], [80, 24], [40, 18]]) {
+        act(() => app.resize(width, height))
+        await app.flush()
+        const rows = app.captureCharFrame().split("\n")
+        const first = rows.findIndex(line => line.includes("█"))
+        expect(first).toBeGreaterThanOrEqual(1)
+        expect(first).toBeLessThanOrEqual(2)
+        expect(rows.at(height - 3)).toContain("■ Message Cipher")
+        expect(rows.at(height - 1)).toContain("new")
+        if (height >= 46) {
+          const bottom = rows.findIndex(line => line.includes("┗━━━━╸"))
+          expect(bottom).toBeGreaterThanOrEqual(height - 14)
+          expect(bottom).toBeLessThan(height - 6)
+        }
+      }
+    }
   } finally {
     await app.close()
     if (original === undefined) delete process.env.CIPHER_REDUCED_MOTION
