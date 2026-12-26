@@ -196,6 +196,35 @@ class GuestPublication(GuestCase):
         self.assertTrue(session.proposal.blocked)
         self.assertEqual((self.host / "code").read_text(), "original")
 
+    async def test_late_guest_review_rejects_a_replaced_upload_folder(self):
+        session, events = await self.prepare_guest()
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(self.host.parent / "state")))
+        session.restore_proposal("7" * 32)
+        (self.runner.root / "new").write_text("late edit")
+        self.host.rename(self.host.with_name("original"))
+        self.host.mkdir()
+        with patch.object(session, "_request_approval", return_value="approved") as approve:
+            await session._run_patch_review()
+        approve.assert_not_awaited()
+        self.assertIsNone(session.proposal)
+        self.assertIn("workspace directory changed", str(events))
+        self.assertFalse((self.host / "new").exists())
+
+    async def test_late_guest_review_records_changes_before_approval(self):
+        session, _ = await self.prepare_guest()
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(self.host.parent / "state")))
+        session.restore_proposal("8" * 32)
+        (self.runner.root / "new").write_text("late edit")
+        with patch.object(session, "_request_approval", return_value="denied"):
+            await session._run_patch_review()
+        self.assertIsNotNone(session.proposal)
+        self.assertFalse((self.host / "new").exists())
+        with patch.object(session, "_request_approval", return_value="approved"):
+            await session._run_patch_review()
+        self.assertIsNone(session.proposal)
+        self.assertEqual((self.host / "new").read_text(), "late edit")
+        self.assertIsNone(await self.main.review_patch())
+
     async def test_unverified_guest_cannot_write_or_auto_approve(self):
         session, events = await self.prepare_guest(isolated=False)
         self.main.isolation_error = "Rebuild the selected image and pin the new version."

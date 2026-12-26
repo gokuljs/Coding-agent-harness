@@ -180,7 +180,8 @@ def _remaining(proposal: Proposal, record: _Record) -> _Record | None:
 
 
 def remember(session_id: str, root: Path, patch: WorkspacePatch, reason: str, *,
-             local: TaskChanges | None = None, blocked: bool = False) -> Proposal:
+             local: TaskChanges | None = None, guest_root: os.stat_result | None = None,
+             blocked: bool = False) -> Proposal:
     session_store.directory(root)
     created = local._created if local else ()
     removed = local._removed if local else ()
@@ -192,7 +193,9 @@ def remember(session_id: str, root: Path, patch: WorkspacePatch, reason: str, *,
         expected = task._identity
         directories = task._before.directories
     else:
-        expected = root.stat()
+        if guest_root is None:
+            raise PatchConflict("The original guest workspace is unavailable.")
+        expected = guest_root
         directories = _inspect(root, expected, paths)
     record = _Record(
         root=str(root), identity=_identity(expected), parents={path: _identity(directories.get(path)) for path in paths},

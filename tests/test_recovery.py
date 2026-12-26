@@ -21,7 +21,7 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.patch = build_patch([], [FileEntry("file", 0o755, b"\x00\xff").wire("bin/tool")])
 
     async def test_guest_recovers_exact_binary_and_mode_only_after_approval(self):
-        recovery.remember(self.key, self.root, self.patch, "Missing checks")
+        recovery.remember(self.key, self.root, self.patch, "Missing checks", guest_root=self.root.stat())
         saved = recovery.load(self.key, self.root)
         self.assertEqual(saved.reason, "Missing checks")
         self.assertEqual(saved.preview, self.patch.preview)
@@ -38,7 +38,7 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(recovery.load(self.key, self.root))
 
     async def test_only_marked_writes_are_reconciled_and_fully_applied_ones_are_cleared(self):
-        saved = recovery.remember(self.key, self.root, self.patch, "Review")
+        saved = recovery.remember(self.key, self.root, self.patch, "Review", guest_root=self.root.stat())
         await saved.apply()
         self.assertEqual(recovery.load(self.key, self.root).files, self.patch)
         recovery.mark_applying(self.key)
@@ -51,7 +51,7 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         updated = FileEntry("file", 0o644, b"new")
         files = build_patch([original.wire("edit"), original.wire("delete")],
                             [updated.wire("edit"), updated.wire("done"), updated.wire("next")])
-        recovery.remember(self.key, self.root, files, "Review")
+        recovery.remember(self.key, self.root, files, "Review", guest_root=self.root.stat())
         recovery.mark_applying(self.key)
         (self.root / "done").write_bytes(updated.data)
         (self.root / "edit").write_text("user edit")
@@ -132,7 +132,7 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "bin/tool").exists())
 
     async def test_blocked_guests_and_replaced_roots_cannot_apply(self):
-        recovery.remember(self.key, self.root, self.patch, "Guest isolation unavailable", blocked=True)
+        recovery.remember(self.key, self.root, self.patch, "Guest isolation unavailable", blocked=True, guest_root=self.root.stat())
         with self.assertRaises(PatchConflict):
             await recovery.load(self.key, self.root).apply()
         self.root.rename(self.home / "old")
@@ -142,7 +142,7 @@ class RecoveryTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((self.root / "bin").exists())
 
     def test_malformed_proposals_cannot_change_paths_modes_or_payloads(self):
-        recovery.remember(self.key, self.root, self.patch, "Review")
+        recovery.remember(self.key, self.root, self.patch, "Review", guest_root=self.root.stat())
         with session_store.connect() as db:
             original, = db.execute("SELECT payload FROM pending").fetchone()
         for field, value in (("path", "../outside"), ("path", ".env"), ("mode", 0o4777), ("data", "!")):

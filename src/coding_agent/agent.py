@@ -817,6 +817,7 @@ class AgentSession:
                 self._before_proposal(self)
                 self._before_proposal = None
             self.proposal = recovery.remember(self.saved_id, self._tools.root, files, reason,
+                                              guest_root=None if local else self._tools.root_identity,
                                               local=local, blocked=blocked)
 
     async def publish_patch(self, apply):
@@ -849,6 +850,11 @@ class AgentSession:
                 self._publication("unchanged")
                 self._message("assistant", "There are no sandbox changes to apply.")
                 return
+            if self.saved_id and patch is not self.proposal and self._review_patch:
+                # Guest services can produce additional changes after a turn ends.
+                self.remember_patch(patch.patch, "Guest changes awaiting review.",
+                                    blocked=not self._tools.automatic_ready)
+                patch = self.proposal
             decision = await self._request_approval("apply_patch", patch.preview, tool_call_id=uuid4().hex)
             if decision != "approved":
                 self._publication("denied")
@@ -858,6 +864,7 @@ class AgentSession:
                 live = None
                 if self._review_patch and getattr(self._tools, "vm_id", None):
                     live = await self._review_patch()
+                    self._require_unattended_guest()
                     if not live or live.patch != patch.files:
                         raise ValueError("The guest changed during review. Reopen this conversation.")
                 await self.publish_patch(patch.apply)
