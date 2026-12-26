@@ -29,6 +29,7 @@ class RunResult:
     result: str = ""
     verification: str = "not_required"
     files_modified: int = 0
+    applied_files: list[str] = field(default_factory=list)
     tokens: int = 0
     cost_usd: float | None = None
     infrastructure_cost_usd: float | None = None
@@ -40,6 +41,7 @@ class RunResult:
 
     def finish(self, turn):
         self.files_modified = turn.files_modified
+        self.applied_files = [_mask_text(path) for path in turn.applied_files]
         self.result = _mask_text(turn.message)
         self.verification = turn.verification
         if turn.outcome == "completed":
@@ -96,6 +98,8 @@ class Output:
         result = self.result
         if self.mode == "text":
             print(result.result)
+            for path in result.applied_files:
+                print(f"Applied {path!r}")
             print(f"{result.status} · {result.files_modified} files changed · verification {result.verification}")
             if result.session_saved:
                 print(f"Session ID: {result.session_id}")

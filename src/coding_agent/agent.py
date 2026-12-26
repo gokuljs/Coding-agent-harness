@@ -150,6 +150,7 @@ class TurnResult:
     message: str = ""
     verification: str = "not_required"
     files_modified: int = 0
+    applied_files: tuple[str, ...] = ()
 
 
 @dataclass
@@ -821,8 +822,9 @@ class AgentSession:
         async with session_store.publication_lock(self._tools.root):
             recovery.mark_applying(self.saved_id)
             await apply()
+            patch = self.proposal
+            self.result.applied_files = tuple(change.path for change in patch.files._changes)
             if self.local_snapshot is not None:
-                patch = self.proposal
                 self.local_snapshot.advance(self._tools.root, patch.files, patch.created, patch.removed)
             self.forget_patch()
 

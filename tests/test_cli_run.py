@@ -142,6 +142,8 @@ class RunCommand(unittest.TestCase):
                 if mode == "text":
                     self.assertIn("completed · 2 files changed · verification unverified", output)
                     self.assertIn("Done", output)
+                    self.assertIn(f"Applied {existing.name!r}", output)
+                    self.assertIn(f"Applied {new.name!r}", output)
                     self.assertRegex(output, r"Warning.*Unverified.*No applicable verification")
                     continue
                 result = json.loads(output if mode == "json" else output.splitlines()[-1])
@@ -151,6 +153,7 @@ class RunCommand(unittest.TestCase):
                 self.assertIn("Done", result["result"])
                 self.assertRegex(result["result"], r"Warning.*Unverified.*No applicable verification")
                 self.assertEqual(result["files_modified"], 2)
+                self.assertEqual(result["applied_files"], [existing.name, new.name])
                 self.assertFalse(result["pending_changes"])
                 self.assertNotEqual(result["session_id"], result["run_id"])
                 self.assertIn("cost_usd", result)
