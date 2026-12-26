@@ -1,7 +1,7 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useMemo, useReducer, useRef, useState } from "react"
-import { AgentInspector, AgentRail, AgentSummary, updateAgent, usageDetails } from "./agents"
+import { AgentInspector, AgentSummary, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
 import { contextDetails } from "./context"
 import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
@@ -893,12 +893,10 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
     : ""
   const contextReport = entries.at(-1)?.type === "context"
-  // Keep the split view compact as its transcript gains columns.
-  const dashboard = width >= (split ? 120 : 80) && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
   const inset = width >= 56 ? 2 : 1
   const sectionGap = height >= 28 && !inspecting && !contextReport ? 1 : 0
   const alignPanels = split && height >= 18
-  const headerTop = alignPanels ? 1 : sectionGap
+  const headerTop = alignPanels ? 1 : 0
   const lineWidth = width - 2 * inset
   const stage = status === "model" || status === "tool"
     ? entries.findLast((entry): entry is StageEntry => entry.type === "stage" && !entry.finished)
@@ -964,14 +962,12 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const controlRows = reviewFeedback ? 1 : (stacked ? choices.length : 1) + hintRows
   const compactReview = approval && height <= 12 && controlRows >= 4
   const shortHeader = contextReport || height < 14 || (alignPanels && (width >= 56 || (height < 28 && upload)))
-  const headerRows = dashboard ? 7 : compactReview ? 2 : shortHeader ? 3 : 4
-  const showRail = width >= 120 && dashboard && !approval
+  const headerRows = compactReview ? 2 : width >= 68 || shortHeader ? 3 : 4
   // Running agents are already counted in the header. Leave room for approval shortcuts.
   const otherAgents = agents.filter((agent) => agent.status !== "running")
-  const showSummary = !dashboard && !inspecting && !choosingExit && !confirmWorkspace && !compactReview
+  const showSummary = width < 68 && !inspecting && !choosingExit && !confirmWorkspace && !compactReview
     && (agentsFocused || otherAgents.length > 0)
   const bodyRows = height - headerRows - headerTop - sectionGap
-  const railRows = bodyRows - 5 - (verification ? 1 : 0)
   // Reserve one transcript row, both borders, review title and composer.
   const reviewSpace = bodyRows - 5 - controlRows - Math.ceil(footer.length / Math.max(1, lineWidth))
     - (verification ? 1 : 0) - (showSummary ? 1 : 0)
@@ -1019,7 +1015,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       </box> : <box marginTop={headerTop} marginBottom={sectionGap} flexShrink={0}>
         <SessionHeader width={width} inset={inset} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
           sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
-          history={history} stage={stage} agents={agents} agentsFocused={!showRail && !showSummary && !inspecting && agentsFocused}
+          stage={stage} agents={agents} agentsFocused={!showSummary && !inspecting && agentsFocused}
           transcriptFocused={transcriptFocused} />
       </box>}
       {inspecting && (
@@ -1057,7 +1053,6 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
             </box>
           ))}
         </scrollbox>
-        {showRail && <AgentRail agents={agents} focused={agentsFocused} rows={railRows} />}
       </box>
       {showSummary && <AgentSummary agents={otherAgents} focused={agentsFocused} />}
       {choosingExit && (

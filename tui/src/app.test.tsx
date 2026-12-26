@@ -25,7 +25,7 @@ const usage = {
   type: "usage", prompt_id: "prompt", tokens: 987, model_cost: 0.06, infrastructure_cost: null, elapsed_ms: 4320,
 } satisfies WorkerEvent
 
-test("the dashboard, conversation, review and composer all use a black background", async () => {
+test("the chat keeps a black background except for the Cipher masthead", async () => {
   const { terminal, emit } = await renderApp(120, 24)
   try {
     act(() => {
@@ -39,8 +39,7 @@ test("the dashboard, conversation, review and composer all use a black backgroun
     const painted = terminal.captureSpans().lines.flatMap((line, row) =>
       line.spans.filter((span) => span.bg.toInts().join(",") !== "0,0,0,255")
         .map((span) => [row, span.text]))
-    // Only the masthead and the 60% context bar have colored backgrounds.
-    expect(painted).toEqual([[0, " CIPHER "], [3, "▆"], [4, "█"]])
+    expect(painted).toEqual([[0, " CIPHER "]])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
@@ -199,7 +198,7 @@ test("an idle worker can check a workspace switch after an interrupted verificat
   }
 })
 
-test("the wide agent list shares the transcript row and preserves focus across resize", async () => {
+test("wide chats use the full transcript until the user inspects an agent", async () => {
   const { terminal, emit } = await renderApp(120, 24)
   try {
     act(() => {
@@ -208,12 +207,11 @@ test("the wide agent list shares the transcript row and preserves focus across r
       emit(agent)
     })
     const wide = await terminal.waitForFrame((frame) => frame.includes("Check release"))
-    expect(wide).toContain("Subagents")
-    expect(wide).toMatch(/[▛▜▟▙▣]  Implementer +working/u)
-    expect(wide).toContain("Reading tests")
+    expect(wide).not.toMatch(/Subagents|Reading tests|Implementer/)
+    expect(wide).toContain("1 active")
     await terminal.mockInput.typeText("continue")
     act(() => terminal.mockInput.pressTab())
-    await terminal.waitForFrame((frame) => frame.includes("▸ Subagents"))
+    await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
     act(() => terminal.resize(80, 24))
     const narrow = await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
     expect(narrow).not.toContain("Reading tests")
@@ -227,7 +225,7 @@ test("the wide agent list shares the transcript row and preserves focus across r
     })
     const restored = await terminal.waitForFrame((frame) => frame.includes("continue"))
     expect(restored).toContain("Enter send")
-    expect(restored).toContain("Reading tests")
+    expect(restored).not.toContain("Reading tests")
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
@@ -505,7 +503,7 @@ test("the header distinguishes backend selection from command isolation and free
   }
 })
 
-test("the seven-row dashboard shows input usage, activity and model before the transcript", async () => {
+test("the compact status shows context, activity and model above the transcript", async () => {
   const { terminal, emit } = await renderApp(80, 24)
   try {
     act(() => {
@@ -515,13 +513,13 @@ test("the seven-row dashboard shows input usage, activity and model before the t
       emit({ type: "message", role: "user", text: "Review this change" })
     })
     const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
-    const [title, usage, , , history, totals, state, transcript] = ready.split("\n")
+    const [title, state, rule, transcript] = ready.split("\n")
     expect(title).toMatch(/CIPHER +workspace +gpt-5-mini +MicroVM +Sandbox pending/)
-    expect(usage).toMatch(/SESSION.*CONTEXT +~60%.*SUBAGENTS +0 active/)
-    expect(totals).toContain("~7,200 / 12,000")
-    expect(history.split("│")[1]).toContain("█")
+    expect(state).toContain("~7,200 / 12,000")
     expect(state).toContain("Ready")
+    expect(rule).toContain("────")
     expect(transcript).toContain("You")
+    expect(ready).not.toMatch(/SUBAGENTS|TOOL CALLS/)
     expect(ready.match(/60%/gu)).toHaveLength(1)
     expect(ready).toContain("Message Cipher · /context")
     expect(ready).toContain("▸ Message")
@@ -683,9 +681,9 @@ test("only the busy indicator animates and reduced motion keeps the stage label 
       emit({ type: "stage_started", stage_id: "read", kind: "tool", name: "read_file" })
     })
     const first = await terminal.waitForFrame((frame) => frame.includes("Running read_file 00:00"))
-    const phase = (frame: string) => frame.split("\n")[6].trim()
+    const phase = (frame: string) => frame.split("\n")[1].trim()
     expect(phase(first)).toMatch(/^[▛▜▟▙] Running read_file 00:00/)
-    expect(first).toMatch(/TOOL CALLS +1/)
+    expect(first).not.toContain("TOOL CALLS")
     await act(async () => { await Bun.sleep(145) })
     await terminal.waitForFrame((frame) => phase(frame)[0] !== phase(first)[0])
     act(() => emit({ type: "status", phase: "approval" }))
@@ -1441,7 +1439,7 @@ test("review restores transcript focus and cannot extend a one-time exception", 
     const focused = await terminal.waitForFrame((frame) => frame.includes("▸ Transcript"))
     expect(focused).not.toContain("▸ Message")
     expect(focused.split("\n")[0]).toMatch(/▸ Transcript +project/u)
-    expect(focused.split("\n")[6]).toContain("Model running")
+    expect(focused.split("\n")[1]).toContain("Model running")
     act(() => emit({ type: "approval_required", approval_id: "outside", name: "edit", details: "Outside workspace" }))
     act(() => terminal.mockInput.pressTab({ shift: true }))
     const review = await terminal.waitForFrame((frame) => frame.includes("▸ Deny"))

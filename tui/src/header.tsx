@@ -1,11 +1,9 @@
 import { basename } from "node:path"
 import { useEffect, useState } from "react"
-import type { ActivityHistory } from "./activity"
 import { contextMeter } from "./context"
 import { Brand } from "./brand"
 import { colors, sessionHeading, visibleText } from "./display"
 import { BoxLoader } from "./loader"
-import { SessionMetrics } from "./metrics"
 import type { Agent, ContextUsage, ExecutionMode, Phase, SandboxStatus } from "./protocol"
 
 export type WorkerStatus = Phase | "starting" | "disconnected"
@@ -26,7 +24,6 @@ interface HeaderProps {
   status: WorkerStatus
   stage?: { label: string; startedAt: number }
   clock: SessionClock
-  history: ActivityHistory
 }
 
 const isolation: Record<SandboxStatus, [string, string]> = {
@@ -68,7 +65,7 @@ function PhaseLine({ status, stage, now, width }: Pick<HeaderProps, "status" | "
 function AgentCounts({ agents, focused }: { agents: Agent[]; focused: boolean }) {
   const labels = [
     ["failed", "×", colors.error], ["blocked", "!", colors.attention],
-    ["waiting", "◌", colors.attention], ["queued", "·", colors.muted],
+    ["running", "●", colors.running], ["waiting", "◌", colors.attention], ["queued", "·", colors.muted],
     ["completed", "✓", colors.success], ["cancelled", "–", colors.muted],
   ] as const
   return (
@@ -77,7 +74,7 @@ function AgentCounts({ agents, focused }: { agents: Agent[]; focused: boolean })
       {labels.map(([state, symbol, color]) => {
         const count = agents.filter((agent) => agent.status === state).length
         return count ? <text key={state} fg={color} wrapMode="none" truncate>
-          {symbol} {count} {state === "completed" ? "done" : state}
+          {symbol} {count} {state === "completed" ? "done" : state === "running" ? "active" : state}
         </text> : null
       })}
     </box>
@@ -86,7 +83,7 @@ function AgentCounts({ agents, focused }: { agents: Agent[]; focused: boolean })
 
 export function SessionHeader(props: HeaderProps) {
   const { width, rows, inset, workspace, context, mode, sandbox, grant, transcriptFocused,
-    agentsFocused, agents, status, stage, clock, history } = props
+    agentsFocused, agents, status, stage, clock } = props
   const [, tick] = useState(0)
   useEffect(() => {
     if (clock.end !== undefined) return
@@ -112,26 +109,30 @@ export function SessionHeader(props: HeaderProps) {
   const blocked = sandbox === "blocked" && status === "idle"
   const phase = !blocked && <PhaseLine status={status} stage={stage} now={now} width={width} />
 
-  if (rows === 7) return (
-    <box height={rows} flexDirection="column" flexShrink={0}>
-      <box height={1} flexDirection="row" gap={2} paddingX={2}>
-        <Brand />
-        {focus}
-        <text fg={colors.text} truncate wrapMode="none" flexGrow={1}><b>{folder}</b></text>
-        {model && !grant && <text fg={colors.muted} maxWidth="25%" truncate wrapMode="none">{model}</text>}
-        {safety}
-        {warning}
+  if (width >= 68 && rows === 3) {
+    // Leave the transcript the full width. Give safety and the active task
+    // priority over the model name and the detailed context meter.
+    const budget = width - inset * 2 - (agents.length ? 49 : 24)
+    return (
+      <box height={rows} flexShrink={0} paddingX={inset}>
+        <box height={1} flexDirection="row" gap={2}>
+          <Brand />
+          {focus}
+          <text fg={colors.text} truncate wrapMode="none" flexGrow={1} minWidth={0}><b>{folder}</b></text>
+          {model && !grant && !transcriptFocused && <text fg={colors.muted} maxWidth="25%" truncate wrapMode="none">{model}</text>}
+          {safety}
+          {warning}
+          {(!grant || width >= 88) && <text fg={colors.muted} flexShrink={0}>◷ {duration(elapsedMs)}</text>}
+        </box>
+        <box height={1} flexDirection="row" gap={2}>
+          {phase}
+          {(agentsFocused || agents.length > 0) && <AgentCounts agents={agents} focused={agentsFocused} />}
+          {context && <text fg={colors.muted} flexShrink={0}>{contextMeter(context, budget)}</text>}
+        </box>
+        <text height={1} fg={colors.edge}>{"─".repeat(width - inset * 2)}</text>
       </box>
-      <SessionMetrics width={width} elapsedMs={elapsedMs} context={context} running={running}
-        queued={agents.filter((agent) => agent.status === "queued").length}
-        waiting={agents.filter((agent) => agent.status === "waiting").length}
-        history={history.snapshot(now)} />
-      <box height={1} flexDirection="row" gap={2} paddingX={2}>
-        {phase}
-        <AgentCounts agents={agents} focused={agentsFocused} />
-      </box>
-    </box>
-  )
+    )
+  }
 
   const available = width - 2 * inset - 2 - backend.length - protection.length
   const meter = context ? contextMeter(context, rows === 4 ? width - 2 * inset : available) : "Context —"
