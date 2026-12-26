@@ -1,4 +1,14 @@
 import { colors, visibleText } from "./display"
+import type { StageStarted, StageFinished } from "./protocol"
+
+export type StageEntry = {
+  type: "stage"
+  id: string
+  kind: StageStarted["kind"]
+  label: string
+  startedAt: number
+  finished?: Pick<StageFinished, "duration_ms" | "outcome">
+}
 
 type Message = { type: "message" | "context"; label: string; text: string }
 type Activity = {

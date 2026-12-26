@@ -20,6 +20,7 @@ async function main() {
     console.log("Cipher opens in the current directory by default. Use -w to choose another folder.")
     console.log("First launch connects a model. Use /settings, /model and /sandbox to change preferences.")
     console.log("Ctrl+N creates a chat. Ctrl+B switches conversations. Ctrl+G opens the Git diff.")
+    console.log("In a conversation, F2 or /activity shows live agents, recent tools and usage.")
     console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
     console.log("Use /reset to clear Cipher’s saved credentials and preferences and reopen setup.")
     return

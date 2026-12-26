@@ -198,34 +198,184 @@ test("an idle worker can check a workspace switch after an interrupted verificat
   }
 })
 
-test("wide chats use the full transcript until the user inspects an agent", async () => {
-  const { terminal, emit } = await renderApp(120, 24)
+const f2 = "\x1bOQ"
+
+test("F2 shows live work without taking the draft and keeps the selected agent as priorities change", async () => {
+  const { terminal, emit, sent } = await renderApp(108, 24)
+  const keys = terminal.mockInput
   try {
     act(() => {
       emit({ type: "status", phase: "tool" })
       emit({ type: "message", role: "user", text: "Check release" })
+      emit(context)
+      emit(usage)
+      emit(agent)
+      emit({ ...agent, id: "scan", role: "Explorer", assignment: "Find release jobs", status: "completed",
+        files: ["jobs.yml"], checks: ["lint passed"] })
+      emit({ type: "stage_started", stage_id: "check", kind: "tool", name: "read_file" })
+      emit({ type: "stage_finished", stage_id: "check", duration_ms: 58, outcome: "completed" })
+    })
+    const wide = await terminal.waitForFrame(f => f.includes("Check release"))
+    expect(wide).not.toMatch(/ACTIVITY|Implementer/)
+    expect(wide).toContain("F2 Activity")
+    await keys.typeText("keep")
+    act(() => keys.pressKey(f2))
+    const open = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
+    expect(open.split("\n")[0].indexOf("ACTIVITY")).toBe(74)
+    expect(open).toContain("Check release")
+    expect(open).toContain("Tab agents")
+    expect(open).toContain("Implementer")
+    expect(open).toContain("Explorer")
+    expect(open).toMatch(/✓ read_file +58ms/)
+    expect(open).toMatch(/Model cost +\$0.06/)
+    await keys.typeText(" typing")
+    act(() => keys.pressTab())
+    await terminal.waitForFrame(f => f.includes("▸ Implementer"))
+    act(() => keys.pressArrow("down"))
+    await terminal.waitForFrame(f => f.includes("▸ Explorer"))
+    act(() => emit({ ...agent, id: "scan", role: "Explorer", assignment: "Find release jobs", status: "failed",
+      files: ["jobs.yml"], checks: ["lint passed"] }))
+    const reordered = await terminal.waitForFrame(f => f.includes("▸ Explorer") && f.includes("failed"))
+    expect(reordered.indexOf("▸ Explorer")).toBeLessThan(reordered.indexOf("Implementer"))
+    act(() => keys.pressEnter())
+    const details = await terminal.waitForFrame(f => f.includes("Find release jobs"))
+    expect(details).toContain("keep typing")
+    expect(details).toContain("jobs.yml")
+    expect(details).toContain("lint passed")
+    expect(details).toContain("Check release")
+    act(() => emit({ ...agent, id: "scan", role: "Explorer", status: "blocked", detail: "No access" }))
+    await terminal.waitForFrame(f => f.includes("No access"))
+    await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
+    await terminal.waitForFrame(f => f.includes("▸ Explorer") && f.includes("Enter inspect"))
+    await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
+    await terminal.waitForFrame(f => f.includes("▸ Message") && f.includes("ACTIVITY"))
+    act(() => keys.pressKey(f2))
+    await terminal.waitForFrame(f => !f.includes("ACTIVITY") && f.includes("keep typing"))
+    act(() => keys.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "keep typing" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("resizing while typing collapses activity and narrow terminals only show it on request", async () => {
+  const { terminal, emit, sent } = await renderApp(108, 24)
+  const keys = terminal.mockInput
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "user", text: "Original message" })
       emit(agent)
     })
-    const wide = await terminal.waitForFrame((frame) => frame.includes("Check release"))
-    expect(wide).not.toMatch(/Subagents|Reading tests|Implementer/)
-    expect(wide).toContain("1 active")
-    await terminal.mockInput.typeText("continue")
-    act(() => terminal.mockInput.pressTab())
-    await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
-    act(() => terminal.resize(80, 24))
-    const narrow = await terminal.waitForFrame((frame) => frame.includes("▸ Agents"))
-    expect(narrow).not.toContain("Reading tests")
-    expect(narrow).toContain("continue")
-    act(() => terminal.mockInput.pressEnter())
-    await terminal.waitForFrame((frame) => frame.includes("Fix release tests"))
-    await act(async () => {
-      terminal.resize(120, 24)
-      terminal.mockInput.pressEscape()
-      await Bun.sleep(40)
+    await terminal.waitForFrame(f => f.includes("Original message"))
+    await keys.typeText("/activity")
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("ACTIVITY"))
+    await keys.typeText("my draft")
+    act(() => terminal.resize(107, 24))
+    await terminal.waitForFrame(f => f.includes("my draft") && !f.includes("ACTIVITY"))
+    for (const [width, height] of [[108, 23], [80, 24], [40, 18]]) {
+      act(() => terminal.resize(width, height))
+      act(() => keys.pressKey(f2))
+      const view = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
+      expect(view).not.toContain("my draft")
+      expect(view).toContain("▸ Implementer")
+      act(() => keys.pressEnter())
+      await terminal.waitForFrame(f => f.includes("Fix release tests"))
+      await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
+      await terminal.waitForFrame(f => f.includes("Enter inspect"))
+      await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
+      await terminal.waitForFrame(f => f.includes("my draft") && !f.includes("ACTIVITY"))
+    }
+    act(() => keys.pressEnter())
+    expect(sent).toEqual([{ type: "prompt", text: "my draft" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("Activity keeps background approvals private and returns the right draft when switching chats", async () => {
+  const workers: { emit: (event: WorkerEvent) => void; sent: WorkerRequest[] }[] = []
+  const terminal = await testRender(<App workspace="/test" onExit={() => {}} workerFor={() => emit => {
+    const sent: WorkerRequest[] = []
+    workers.push({ emit, sent })
+    emit({ type: "status", phase: "idle" })
+    return { async send(request) { sent.push(request) }, async close() {} }
+  }} />, { width: 108, height: 24, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    act(() => {
+      workers[0].emit({ type: "message", role: "user", text: "First task" })
+      workers[0].emit({ ...agent, role: "Researcher" })
     })
-    const restored = await terminal.waitForFrame((frame) => frame.includes("continue"))
-    expect(restored).toContain("Enter send")
-    expect(restored).not.toContain("Reading tests")
+    await keys.typeText("first draft")
+    act(() => keys.pressKey(f2))
+    await terminal.waitForFrame(f => f.includes("Researcher"))
+    act(() => keys.pressKey("\x0e"))
+    await terminal.waitForFrame(f => f.includes("Ready") && !f.includes("ACTIVITY"))
+    act(() => {
+      workers[1].emit({ type: "message", role: "user", text: "Second task" })
+      workers[1].emit(agent)
+    })
+    await keys.typeText("second draft")
+    act(() => keys.pressKey(f2))
+    act(() => keys.pressTab())
+    act(() => keys.pressEnter())
+    act(() => {
+      workers[0].emit({ type: "approval_required", approval_id: "a", name: "bash", details: "Private approval" })
+      workers[1].emit({ type: "approval_required", approval_id: "b", name: "edit", details: "Review the edit" })
+    })
+    const view = await terminal.waitForFrame(f => f.includes("1 other chat to review"))
+    expect(view).toContain("Review the edit")
+    expect(view).toContain("Needs review")
+    expect(view).toContain("Fix release tests")
+    expect(view).not.toMatch(/Researcher|Private approval|first draft/)
+    act(() => keys.pressEnter())
+    expect(workers.flatMap(worker => worker.sent)).toEqual([])
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("▸ conversations") && !f.includes("ACTIVITY"))
+    act(() => keys.pressKey("END"))
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("first draft") && f.includes("Private approval"))
+    act(() => keys.pressKey(f2))
+    const first = await terminal.waitForFrame(f => f.includes("Researcher"))
+    expect(first).not.toMatch(/Implementer|second draft|Review the edit/)
+    act(() => keys.pressKey("\x07"))
+    await terminal.waitForFrame(f => f.includes("▸ changes") && !f.includes("ACTIVITY"))
+    expect(workers[0].sent).toEqual([{ type: "changes" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("Activity keeps a scrolled transcript in place and allows long agent details to scroll separately", async () => {
+  const { terminal, emit, sent } = await renderApp(108, 24)
+  const keys = terminal.mockInput
+  try {
+    act(() => {
+      emit({ type: "status", phase: "idle" })
+      emit({ type: "message", role: "assistant", text: Array.from({length: 60}, (_, i) => "Result " + i).join("\n") })
+      emit({ ...agent, checks: Array.from({ length: 24 }, (_, i) => "Check " + i) })
+    })
+    await terminal.waitForFrame(f => f.includes("Result 59"))
+    act(() => keys.pressKey("\x1b[5~"))
+    const before = await terminal.waitForFrame(f => !f.includes("Result 59"))
+    const top = before.match(/Result \d+/)?.[0]
+    expect(top).toBeDefined()
+    act(() => keys.pressKey(f2))
+    act(() => keys.pressTab())
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("Check 0"))
+    for (let i = 0; i < 4; i++) act(() => keys.pressKey("\x1b[6~"))
+    const after = await terminal.waitForFrame(f => f.includes("Check 23"))
+    expect(after).toContain(top!)
+    act(() => keys.pressKey(f2))
+    const chat = await terminal.waitForFrame(f => !f.includes("ACTIVITY"))
+    expect(chat.match(/Result \d+/)?.[0]).toBe(top)
+    expect(sent).toEqual([])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

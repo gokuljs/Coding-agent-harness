@@ -1,15 +1,16 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useMemo, useReducer, useRef, useState } from "react"
-import { AgentInspector, AgentSummary, updateAgent, usageDetails } from "./agents"
+import { AgentInspector, AgentSummary, byPriority, price, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
+import { ActivityPane, type ActivityMode } from "./activity-pane"
 import { contextDetails } from "./context"
 import { SessionHeader, type SessionClock, type WorkerStatus } from "./header"
 import { colors, visibleText } from "./display"
-import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageStarted, type Verification, type WorkerEvent } from "./protocol"
+import { commands, parseSubmission, type Agent, type Approval, type ContextUsage, type ExecutionMode, type SandboxStatus, type SessionUsage, type StageFinished, type Verification, type WorkerEvent } from "./protocol"
 import { errorText, type StartWorker, type WorkerConnection } from "./worker"
 import { Changes } from "./changes"
-import { ActivityLine, transcriptRows } from "./transcript"
+import { ActivityLine, transcriptRows, type StageEntry } from "./transcript"
 import { SessionList, chatName, updateChat, type Chat, type History, type SavedChat, type WorkerFactory } from "./sessions"
 import { resolveWorkspace } from "./workspace"
 import { Setup, type SetupRequest, type SetupResult, type SetupState } from "./setup"
@@ -41,15 +42,6 @@ function memoryReview(name?: string) {
   }
 }
 
-type StageFinish = Pick<Extract<WorkerEvent, { type: "stage_finished" }>, "duration_ms" | "outcome">
-type StageEntry = {
-  type: "stage"
-  id: string
-  kind: StageStarted["kind"]
-  label: string
-  startedAt: number
-  finished?: StageFinish
-}
 type Entry = { type: "message" | "context"; label: string; text: string; color: string } | StageEntry
 type Focus = "composer" | "review" | "transcript" | "agents"
 type ReviewChoice = "deny" | "once" | "all" | "back" | "confirmTrust"
@@ -72,7 +64,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [historyVersion, refreshHistory] = useReducer(value => value + 1, 0)
-  const [panel, focus] = useState<"sessions" | "changes" | "chat">("chat")
+  const [panel, focus] = useState<"sessions" | "changes" | "chat" | ActivityMode>("chat")
   const [cursor, setCursor] = useState<string>()
   const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
   const [execution, setExecution] = useState<ExecutionMode>()
@@ -93,12 +85,15 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const request = useMemo(() => requestFor?.(active.folder), [requestFor, active.folder])
   const busy = !!active.approval || (active.status !== "idle" && active.status !== "disconnected")
   const background = chats.filter(c => c !== active && c.approval).length
-  const full = width < 68 && panel !== "chat"
+  const activity = panel === "watch" || panel === "list" || panel === "detail" ? panel : undefined
+  const split = panel === "sessions" || panel === "changes"
+  const banner = !!background && !activity && !confirm
+  const full = width < 68 && split
   const listWidth = panel !== "sessions" ? 0 : full ? width :
     Math.min(25, Math.max(22, Math.round(width * 0.16)))
   const changesWidth = panel !== "changes" ? 0 : full ? width :
     Math.min(86, width - 44, Math.max(36, Math.round(width * 0.38)))
-  const bodyHeight = height - Number(!!previewBanner) - Number(!!notice) - Number(!!confirm || !!background)
+  const bodyHeight = height - Number(!!previewBanner) - Number(!!notice) - Number(!!confirm || banner)
   const latestExit = useRef<(ready?: number) => void>(() => {})
   latestExit.current = exit
 
@@ -155,7 +150,11 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       ])
       target = next
     }
-    setSelected(target.key)
+    activate(target.key)
+  }
+
+  function activate(key: number) {
+    setSelected(key)
     focus("chat")
   }
 
@@ -175,7 +174,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
     if (choice === "fresh" || active.status === "disconnected") {
       const next = open(active.project, undefined, active.project, execution, state)
       setChats(rows => [...rows, next])
-      setSelected(next.key)
+      activate(next.key)
     } else if (!active.id) {
       void active.worker?.send({ type: "bind_model", provider, model, endpoint, region }).catch(failed)
     }
@@ -243,7 +242,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
     } else if (key.ctrl && key.name === "g") {
       key.preventDefault()
       toggleDiff()
-    } else if (panel !== "chat") {
+    } else if (split) {
       if (key.name === "escape" || key.name === "f3" || key.name === "tab") {
         key.preventDefault()
         focus("chat")
@@ -275,7 +274,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
           setChats(rows => [...rows, next])
           setNotice("Opened a new chat. The original chat and any pending patch remain in Sessions.")
         } else setChats(rows => rows.map(row => row === active ? next : row))
-        setSelected(next.key)
+        activate(next.key)
       }} />}
     {(modal === "settings" || modal === "model") && preferences && request &&
       <Setup mode={modal} initial={preferences} request={request} onDone={saved}
@@ -284,16 +283,17 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       {previewBanner && <text height={1} flexShrink={0} paddingX={1} fg={colors.muted} truncate wrapMode="none">{previewBanner}</text>}
       {notice && <text fg={colors.muted} truncate>{notice}</text>}
       {confirm && <text fg={colors.attention}>{visibleText(confirm.text)} · y confirm · Esc cancel</text>}
-      {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
+      {banner && <text fg={colors.attention} height={1} truncate wrapMode="none">! {background} waiting for approval · Ctrl+B Sessions</text>}
       <box flexDirection="row" flexGrow={1} minHeight={0}>
         <SessionList key={active.project} chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
           disabled={!!confirm || !!modal} historyVersion={historyVersion}
           width={listWidth} height={bodyHeight} history={loadHistory} cursor={cursor} setCursor={setCursor} select={select} close={close} />
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
-            onMouseDown={() => { if (!confirm && !modal) focus("chat") }}>
+            onMouseDown={() => { if (split && !confirm && !modal) focus("chat") }}>
             <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start} devLogPath={devLogPath} merged={c.merged}
-              enabled={c === active && panel === "chat" && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
+              activity={c === active ? activity : undefined} showActivity={focus} background={background}
+              canSplit={width >= 108 && height >= 24} enabled={c === active && !split && !confirm && !modal} width={Math.max(1, width - listWidth - changesWidth)}
               preferences={preferences} onConfig={mode => {
                 if (previewBanner) throw new Error("Settings are unavailable in the offline preview.")
                 if (mode === "reset") {
@@ -309,11 +309,11 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
                 setNotice("")
                 configure(mode)
               }}
-              onSessions={toggleSessions} onChanges={toggleDiff} split={panel !== "chat"} onExit={ready => latestExit.current(ready ? c.key : undefined)}
+              onSessions={toggleSessions} onChanges={toggleDiff} split={split} onExit={ready => latestExit.current(ready ? c.key : undefined)}
               onSwitch={folder => {
                 const next = open(folder)
                 setChats(prev => prev.map(item => item.key === c.key ? next : item))
-                setSelected(next.key)
+                activate(next.key)
               }} />
           </box>
         ))}
@@ -336,6 +336,10 @@ interface SessionProps {
   enabled: boolean
   width: number
   split: boolean
+  canSplit: boolean
+  activity?: ActivityMode
+  showActivity: (mode: ActivityMode | "chat") => void
+  background: number
   onChanges: () => void
   startWorker: StartWorker
   onSwitch: (workspace: string) => void
@@ -343,9 +347,14 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, split,
-  onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
+function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
+  canSplit, activity, showActivity, background, onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
+  const activityFocused = activity === "list" || activity === "detail"
+  const fullActivity = !canSplit && activityFocused
+  const paneWidth = canSplit ? Math.min(52, Math.round(available / 3)) : available
+  const width = activity && canSplit ? available - paneWidth : available
+  const detail = useRef<ScrollBoxRenderable>(null)
   const composer = useRef<TextareaRenderable>(null)
   const transcript = useRef<ScrollBoxRenderable>(null)
   const preview = useRef<ScrollBoxRenderable>(null)
@@ -363,6 +372,9 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const [usage, setUsage] = useState<SessionUsage | null>(null)
   const [agentOpen, setAgentOpen] = useState(false)
   const [selectedAgent, setSelectedAgent] = useState<string | null>(null)
+  const activityOpen = !!activity
+  const ordered = useMemo(() => activityOpen ? byPriority(agents) : [], [activityOpen, agents])
+  const selectedIndex = Math.max(0, ordered.findIndex(a => a.id === selectedAgent))
   const [entries, setEntries] = useState<Entry[]>(() => devLogPath
     ? [{ type: "message", label: "Backend log", text: devLogPath, color: colors.muted }]
     : [])
@@ -411,8 +423,29 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   if (agents.length || agentOpen) surfaces.push("agents")
   surfaces.push("transcript")
   const activeFocus = surfaces.includes(focus) ? focus : surfaces.includes(previousFocus.current) ? previousFocus.current : "composer"
-  const agentsFocused = enabled && !choosingExit && activeFocus === "agents"
+  const agentsFocused = enabled && !choosingExit && !activity && activeFocus === "agents"
   const inspecting = agentsFocused && agentOpen
+
+  useEffect(() => {
+    // A resize must never turn a draft into an invisible text field.
+    if (activity === "watch" && !canSplit) showActivity("chat")
+    if (activity === "detail" && !ordered.length) showActivity("list")
+    if (activityFocused && ordered.length && !ordered.some(agent => agent.id === selectedAgent)) {
+      setSelectedAgent(ordered[0].id)
+    }
+  }, [activity, canSplit, activityFocused, ordered, selectedAgent, showActivity])
+
+  function toggleActivity() {
+    if (activity) {
+      showActivity("chat")
+      return
+    }
+    if (agentsFocused) {
+      setAgentOpen(false)
+      setFocus("composer")
+    }
+    showActivity(canSplit ? "watch" : "list")
+  }
 
   function resetAgents() {
     setAgents([])
@@ -639,7 +672,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   function submit() {
     const input = composer.current
     const worker = connection.current
-    if (!enabled || !input || choosingExit || confirmWorkspace || destination.current) return
+    if (!enabled || activityFocused || !input || choosingExit || confirmWorkspace || destination.current) return
     const draft = input.plainText
     try {
       const local = /^\/(settings|model|sandbox|reset)(?:\s|$)/u.exec(draft.trim())
@@ -671,9 +704,18 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
         }
         return
       }
+      if (draft.trim() === "/activity") {
+        input.setText("")
+        if (!welcome) toggleActivity()
+        return
+      }
       if (/^\/agents(?:\s|$)/u.test(draft.trim())) {
         if (draft.trim() !== "/agents") throw new Error("Use /agents without arguments.")
         input.setText("")
+        if (activity) {
+          showActivity(agents.length ? "detail" : "list")
+          return
+        }
         agentOrigin.current = "composer"
         setAgentOpen(true)
         setFocus("agents")
@@ -749,7 +791,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     })
   }
 
-  const composerFocused = enabled && !choosingExit && !confirmWorkspace && !switching &&
+  const composerFocused = enabled && !activityFocused && !choosingExit && !confirmWorkspace && !switching &&
     (connected || (!!preferences && status === "disconnected")) && activeFocus === "composer"
   const [mentionInput, setMentionInput] = useState({ draft: "", cursor: 0 })
   const lastMention = useRef(mentionInput)
@@ -793,7 +835,10 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       key.preventDefault()
       const selection = renderer.getSelection()?.getSelectedText()
       if (selection) renderer.copyToClipboardOSC52(selection)
-      else if (pending > 0 && connected) setExitChoice(0)
+      else if (pending > 0 && connected) {
+        if (activity) showActivity("chat")
+        setExitChoice(0)
+      }
       else onExit()
       return
     }
@@ -822,10 +867,37 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       }
       return
     }
+    if (key.name === "f2" && !key.ctrl && !key.meta) {
+      key.preventDefault()
+      if (!welcome) toggleActivity()
+      return
+    }
+    if (activityFocused) {
+      key.preventDefault()
+      if (key.name === "escape" || key.name === "f3") {
+        showActivity(activity === "detail" ? "list" : canSplit ? "watch" : "chat")
+      } else if (key.name === "tab") {
+        showActivity(canSplit ? "watch" : "chat")
+        setFocus(key.shift || !canSplit ? "composer" : "transcript")
+      } else if (key.name === "up" || key.name === "down") {
+        const next = ordered[selectedIndex + (key.name === "up" ? -1 : 1)]
+        if (next) setSelectedAgent(next.id)
+      } else if ((key.name === "enter" || key.name === "return") && ordered.length) {
+        showActivity("detail")
+      } else if (key.name === "pageup" || key.name === "pagedown") {
+        detail.current?.scrollBy(key.name === "pageup" ? -1 : 1, "viewport")
+      }
+      return
+    }
     if (key.name === "tab") {
       key.preventDefault()
       const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
       const target = surfaces[(next + surfaces.length) % surfaces.length]
+      if (target === "agents" && activity) {
+        setFocus("composer")
+        showActivity("list")
+        return
+      }
       if (target === "agents") agentOrigin.current = activeFocus
       setAgentOpen(false)
       setFocus(target)
@@ -876,8 +948,8 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     if (key.name === "return" || key.name === "enter") decide(approvalChoice)
   })
 
-  const reviewFocused = enabled && !choosingExit && activeFocus === "review"
-  const transcriptFocused = enabled && !choosingExit && activeFocus === "transcript"
+  const reviewFocused = enabled && !activityFocused && !choosingExit && activeFocus === "review"
+  const transcriptFocused = enabled && !activityFocused && !choosingExit && activeFocus === "transcript"
   const activeGrant = approveAll && executionMode !== "microvm"
   const first = entries[0]
   const warning = entries.length === 1 && first.type === "message" && first.label === "Warning"
@@ -886,11 +958,15 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   const welcome = preferences && (!entries.length || warning) && (status === "starting" || status === "idle")
     && !agents.length && !inspecting && !approval && !activeGrant && !pending && !verification
     && !choosingExit && !confirmWorkspace && !switching && !transcriptFocused
+  useEffect(() => {
+    if (activity && welcome) showActivity("chat")
+  }, [activity, welcome, showActivity])
+
   const upload = approval?.name === "upload_project"
   const tallInput = height >= 14 && !approval
   const flatInput = welcome || (!!preferences && connected && !activeGrant)
-  const totals = usage?.models && (usage.tokens || usage.model_cost) && width >= 56
-    ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : "$" + usage.model_cost.toFixed(3)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
+  const totals = !activity && usage?.models && (usage.tokens || usage.model_cost) && width >= 56
+    ? `${usage.tokens} tokens · ${usage.model_cost === null ? "unknown cost" : price(usage.model_cost)}${usage.models.some(m => m.source === "estimate") ? " est." : ""} · /usage`
     : ""
   const contextReport = entries.at(-1)?.type === "context"
   const inset = width >= 56 ? 2 : 1
@@ -924,6 +1000,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
   }
 
   function footerHint() {
+    if (activityFocused) return hints("Esc back", "Ctrl+B Sessions", "Ctrl+G Changes")
     if (picking) return pickerHint
     if (switching) return "Switching workspace…"
     if (confirmWorkspace) return "Enter switch · Esc cancel"
@@ -932,9 +1009,10 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     if (inspecting) return agents.length ? hints("↑↓ select", "Esc back", "PgUp/PgDn details", "Tab transcript") : "Esc back"
     if (agentsFocused) return hints("Enter inspect", "Esc back", "Tab transcript")
     const nextPane = agents.length ? "Tab agents" : "Tab transcript"
+    const toggle = activity ? "F2 hide" : "F2 Activity"
     if (checking) return transcriptFocused
       ? hints("Esc stop checks", "Tab compose", "PgUp/PgDn scroll")
-      : hints("Esc stop checks", nextPane, "/cancel", "Enter send")
+      : hints("Esc stop checks", nextPane, toggle, "/cancel", "Enter send")
     if (reviewFocused) {
       if (reviewFeedback) return hints("Esc compose", nextPane, "PgUp/PgDn preview", "Ctrl+C exit")
       const escape = confirmingTrust ? "Esc back" : memory ? "Esc cancel" : "Esc compose"
@@ -944,12 +1022,12 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     }
     const details = hasDetails ? [showDetails ? "Ctrl+O summary" : "Ctrl+O details"] : []
     if (transcriptFocused) return hints("PgUp/PgDn scroll", "Tab compose", ...details, "Ctrl+C copy/exit")
-    if (memory || approval?.name === "apply_patch") return hints("Tab review", "/context", "Ctrl+C copy/exit")
-    if (approval) return hints("Tab review", "Enter send", "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
-    if (status === "model" || status === "tool") return hints("Enter send", nextPane, "/cancel", ...details, "/steer", "Shift+Enter newline")
+    if (memory || approval?.name === "apply_patch") return hints("Tab review", toggle, "/context", "Ctrl+C copy/exit")
+    if (approval) return hints("Tab review", "Enter send", toggle, "/steer", "/cancel", "Shift+Enter newline", "Ctrl+C copy/exit")
+    if (status === "model" || status === "tool") return hints("Enter send", nextPane, toggle, "/cancel", ...details, "/steer", "Shift+Enter newline")
     return executionMode === "microvm" || (executionMode === "local" && status === "idle")
-      ? hints("Enter send", nextPane, ...details, "Ctrl+B Sessions", "/apply review patch", "Ctrl+G Changes", "/steer", "Ctrl+C exit")
-      : hints("Enter send", nextPane, ...details, "Ctrl+B Sessions", "Ctrl+G Changes", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
+      ? hints("Enter send", nextPane, toggle, ...details, "/apply review patch", "Ctrl+B Sessions", "Ctrl+G Changes", "/steer", "Ctrl+C exit")
+      : hints("Enter send", nextPane, toggle, ...details, "Ctrl+B Sessions", "Ctrl+G Changes", "Shift+Enter newline", "/steer", "Ctrl+C copy/exit")
   }
 
   const footer = footerHint()
@@ -1004,8 +1082,8 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     )
   }
 
-  return (
-    <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
+  const conversation = (
+    <box visible={!fullActivity} width={width} height="100%" flexDirection="column">
       {welcome ? <box flexGrow={1} minHeight={0} overflow="hidden" flexDirection="column">
         <WelcomeArt chatKey={chatKey} active={enabled} width={width}
           height={height - (tallInput ? 6 : 4) - (warning ? 5 : 0) - menu.rows.length} />
@@ -1015,7 +1093,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       </box> : <box marginTop={headerTop} marginBottom={sectionGap} flexShrink={0}>
         <SessionHeader width={width} inset={inset} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
           sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
-          stage={stage} agents={agents} agentsFocused={!showSummary && !inspecting && agentsFocused}
+          stage={stage} agents={activity ? [] : agents} agentsFocused={!showSummary && !inspecting && agentsFocused}
           transcriptFocused={transcriptFocused} />
       </box>}
       {inspecting && (
@@ -1175,6 +1253,14 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       </text>}
     </box>
   )
+  return (
+    <box width="100%" height="100%" flexDirection="row" backgroundColor={colors.background}>
+      {conversation}
+      {activity && (canSplit || fullActivity) && <ActivityPane mode={activity} width={paneWidth} height={height}
+        full={fullActivity} agents={ordered} index={selectedIndex} approval={approval} background={background}
+        chatFocus={activeFocus} entries={entries} context={context} usage={usage} history={history} verification={verification} scroll={detail} />}
+    </box>
+  )
 }
 
 function UploadDetails({ text, width, roomy }: { text: string; width: number; roomy: boolean }) {
@@ -1206,7 +1292,7 @@ function UploadDetails({ text, width, roomy }: { text: string; width: number; ro
   </box>
 }
 
-const stageStyles: Record<StageEntry["kind"] | StageFinish["outcome"], [string, string, string]> = {
+const stageStyles: Record<StageEntry["kind"] | StageFinished["outcome"], [string, string, string]> = {
   model: ["›", colors.thinking, " …"],
   tool: ["›", colors.running, " …"],
   approval: ["!", colors.attention, " …"],

@@ -2,7 +2,6 @@ import type { ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { useRef } from "react"
 import { colors, visibleText } from "./display"
-import { BoxLoader } from "./loader"
 import type { Agent, SessionUsage } from "./protocol"
 
 export function updateAgent(agents: Agent[], event: Agent) {
@@ -13,10 +12,10 @@ export function updateAgent(agents: Agent[], event: Agent) {
 }
 
 // Keep problems and unfinished work above completed tasks in the limited space.
-const railStates: Record<Agent["status"], [string | null, string, string]> = {
+const railStates: Record<Agent["status"], [string, string, string]> = {
   failed: ["×", "failed", colors.error],
   blocked: ["!", "blocked", colors.attention],
-  running: [null, "working", colors.running],
+  running: ["●", "running", colors.running],
   waiting: ["◌", "waiting", colors.attention],
   queued: ["·", "queued", colors.muted],
   completed: ["✓", "done", colors.success],
@@ -27,39 +26,41 @@ function singleLine(value: string) {
   return visibleText(value).replace(/[\n\t]+/g, " ")
 }
 
-export function AgentRail({ agents, focused, rows }: { agents: Agent[]; focused: boolean; rows: number }) {
-  const ordered = Object.keys(railStates).flatMap((state) => agents.filter((agent) => agent.status === state))
-  const shown = ordered.slice(0, Math.max(0, Math.floor((rows - 2) / 2)))
-  const hidden = agents.length - shown.length
-  return (
-    <box width={36} flexShrink={0} flexDirection="column" border={["left"]}
-      borderColor={focused ? colors.accent : colors.edge} paddingLeft={1} paddingRight={2} paddingTop={rows % 2}>
-      <box height={2} border={["bottom"]} borderColor={colors.edge} flexDirection="row" justifyContent="space-between">
-        <text fg={focused ? colors.accent : colors.text}>{focused ? "▸ Subagents" : "Subagents"}</text>
-        {hidden > 0 && <text fg={colors.muted}>+{hidden} more</text>}
-        <text fg={colors.muted}>/agents</text>
-      </box>
-      {!agents.length && <text fg={colors.muted}>No agents for this prompt.</text>}
-      {shown.map((agent) => {
-        const [symbol, label, color] = railStates[agent.status]
-        return (
-          <box key={agent.id} flexDirection="column" height={2}>
-            <box flexDirection="row" gap={2} height={1}>
-              {symbol === null ? <BoxLoader color={color} /> : <text fg={color} flexShrink={0}>{symbol}</text>}
-              <text fg={colors.text} flexGrow={1} truncate wrapMode="none">{singleLine(agent.role)}</text>
-              <text fg={color} flexShrink={0}>{label}</text>
-            </box>
-            <text paddingLeft={3} fg={colors.muted} truncate wrapMode="none">
-              {singleLine(agent.detail.trim() || agent.assignment)}
-            </text>
-          </box>
-        )
-      })}
-    </box>
-  )
+const priority = Object.keys(railStates) as Agent["status"][]
+
+export function byPriority(agents: Agent[]) {
+  return agents.toSorted((a, b) => priority.indexOf(a.status) - priority.indexOf(b.status))
 }
 
-const priority = ["failed", "blocked", "running", "waiting", "queued", "completed", "cancelled"] as const
+export function AgentList({ agents, index, capacity, focused, roomy }: {
+  agents: Agent[]; index: number; capacity: number; focused: boolean; roomy: boolean
+}) {
+  const first = focused ? Math.max(0, Math.min(index - Math.floor(capacity / 2), agents.length - capacity)) : 0
+  const hidden = agents.length - capacity
+  const count = hidden > 0 ? focused ? (index + 1) + "/" + agents.length : "+" + hidden + " more" : agents.length + " total"
+  return <box flexShrink={0}>
+    <box height={1} flexDirection="row" justifyContent="space-between">
+      <text fg={focused ? colors.accent : colors.paper}><b>AGENTS</b></text>
+      <text fg={colors.muted}>{count}</text>
+    </box>
+    {agents.slice(first, first + capacity).map((agent, i) => {
+      const [symbol, label, color] = railStates[agent.status]
+      const selected = focused && index === first + i
+      return <box key={agent.id} height={roomy ? 2 : 1} backgroundColor={selected ? colors.focused : colors.panel}>
+        <box height={1} flexDirection="row" gap={1}>
+          <text fg={selected ? colors.accent : color} flexShrink={0}>{selected ? "▸" : symbol}</text>
+          <text fg={selected ? colors.paper : colors.text} flexGrow={1} minWidth={0} truncate wrapMode="none">
+            {singleLine(agent.role)}
+          </text>
+          <text fg={color} flexShrink={0}>{label}</text>
+        </box>
+        {roomy && <text paddingLeft={2} fg={colors.muted} truncate wrapMode="none">
+          {singleLine(agent.detail.trim() || agent.assignment)}
+        </text>}
+      </box>
+    })}
+  </box>
+}
 
 export function AgentSummary({ agents, focused, position }: { agents: Agent[]; focused: boolean; position?: number }) {
   const { width } = useTerminalDimensions()
@@ -106,7 +107,7 @@ function taskTree(agents: Agent[]) {
   return rows
 }
 
-function price(amount: number | null) {
+export function price(amount: number | null) {
   if (amount === null) return "unknown"
   if (amount > 0 && amount < 0.000001) return "<$0.000001"
   return `$${Number(amount.toFixed(6))}`
@@ -127,11 +128,13 @@ function usageLine({ elapsed_ms, tokens }: Agent | SessionUsage) {
   return `${duration} · ${tokens.toLocaleString("en-US")} tokens`
 }
 
-function details(agent: Agent) {
+export function agentDetails(agent: Agent) {
   const active = ["queued", "running", "waiting"].includes(agent.status)
   return visibleText([
     agent.assignment,
     agent.detail,
+    agent.checks.length > 0 && "Checks\n" + agent.checks.join("\n"),
+    agent.files.length > 0 && "Files\n" + agent.files.join("\n"),
     `${usageLine(agent)} · Model ${price(agent.cost)}`,
     [
       agent.retries && `${agent.retries} ${agent.retries === 1 ? "retry" : "retries"}`,
@@ -139,8 +142,6 @@ function details(agent: Agent) {
     ].filter(Boolean).join(" · "),
     active && `/steer @${agent.id} <instruction>`,
     agent.parent_id && `Assigned by @${agent.parent_id}`,
-    agent.checks.length > 0 && `Checks\n${agent.checks.join("\n")}`,
-    agent.files.length > 0 && `Files\n${agent.files.join("\n")}`,
   ].filter(Boolean).join("\n"))
 }
 
@@ -192,7 +193,7 @@ export function AgentInspector({ agents, usage, selected, select }: InspectorPro
       ))}
       {current && (
         <scrollbox key={current.id} ref={detail} flexGrow={1} minHeight={1} paddingX={1}>
-          <text fg={colors.text} wrapMode="word">{details(current)}</text>
+          <text fg={colors.text} wrapMode="word">{agentDetails(current)}</text>
         </scrollbox>
       )}
     </box>

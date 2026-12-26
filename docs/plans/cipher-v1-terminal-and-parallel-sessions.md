@@ -2,7 +2,15 @@
 
 Launch `./start.sh` in the project or use `./start.sh --workspace /path/to/project`. A fresh composer waits for the first request before reserving a checkout. Use `./start.sh --resume <session-id>` to open a saved chat directly.
 
-After setup, the chat uses the full terminal. Press **Ctrl+B** for conversations or **Ctrl+G** for Git changes. One panel opens at a time, beside the chat at 68 columns or wider and full screen below that. Press **Esc** or the same shortcut to close it. Selecting a conversation also closes the panel and restores its draft.
+Chats start at full width. Press **Ctrl+B** for conversations or **Ctrl+G** for Git changes. These panels open beside the chat at 68 columns or wider and fill smaller screens. Only one panel opens at a time. Selecting a conversation closes the panel and restores its draft.
+
+## Follow a task
+
+After the first message, press **F2** or enter `/activity`. At 108 columns and 24 rows or larger, Activity opens on the right and you can keep typing. In smaller terminals it fills the screen. If the terminal shrinks while you type, Activity closes. Press **F2** to return to the full conversation.
+
+Activity shows pending decisions first, then agents, recent tools and usage. A tilde marks an estimate. A missing cost means the worker has no price to report. A waiting agent may be waiting on another agent. Only a review request needs your decision. A count tells you when other chats need review. Use **Ctrl+B** to open those chats.
+
+Use **Tab** to reach the agents. A pending review comes first in the tab order. Move with **↑/↓**, then press **Enter** to inspect the task, files and checks. **PgUp/PgDn** scroll the details. Press **Esc** to return to the list and **Esc** again to type.
 
 ## Try the layout offline
 
@@ -31,6 +39,7 @@ Other terminals use their own font settings. Choose PT Mono with bold enabled fo
 | Ctrl+N | Create a conversation and focus its prompt. |
 | Ctrl+B or `/sessions` | Focus conversations. Use **↑/↓** and **Enter** to select a chat. Press **Ctrl+B** again to hide the panel. |
 | Ctrl+G or `/changes` | Focus Git changes. Use arrows to select a file, **PgUp/PgDn** to scroll and **r** to refresh. A **↳** continues the preceding line. Press **Ctrl+G** again to hide the panel. |
+| F2 or `/activity` | Show or hide activity for this conversation. |
 | Ctrl+O | In the composer or transcript, switch between compact tool summaries and the full log, including call IDs and repeated errors. |
 | `@` in the prompt | Browse workspace paths. **Tab** or **Enter** inserts the selected path. **Esc** dismisses the list and keeps the draft. Selecting a path does not send its contents. |
 | Tab, Shift+Tab, Esc | Move focus forward, move back or return from a panel to chat. |

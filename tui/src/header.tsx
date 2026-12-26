@@ -62,21 +62,27 @@ function PhaseLine({ status, stage, now, width }: Pick<HeaderProps, "status" | "
   )
 }
 
-function AgentCounts({ agents, focused }: { agents: Agent[]; focused: boolean }) {
+function AgentCounts({ agents, focused, width }: { agents: Agent[]; focused: boolean; width: number }) {
   const labels = [
     ["failed", "×", colors.error], ["blocked", "!", colors.attention],
     ["running", "●", colors.running], ["waiting", "◌", colors.attention], ["queued", "·", colors.muted],
     ["completed", "✓", colors.success], ["cancelled", "–", colors.muted],
   ] as const
+  const items = []
+  let remaining = width - (focused ? 10 : 0)
+  for (const [state, symbol, color] of labels) {
+    const count = agents.filter(agent => agent.status === state).length
+    if (!count) continue
+    const label = state === "completed" ? "done" : state === "running" ? "active" : state
+    const text = symbol + " " + count + " " + label
+    if (text.length > remaining) break
+    items.push(<text key={state} fg={color}>{text}</text>)
+    remaining -= text.length + 2
+  }
   return (
-    <box flexDirection="row" gap={2} flexShrink={1} maxWidth="65%">
-      {focused && <text fg={colors.accent} flexShrink={0}>▸ Agents</text>}
-      {labels.map(([state, symbol, color]) => {
-        const count = agents.filter((agent) => agent.status === state).length
-        return count ? <text key={state} fg={color} wrapMode="none" truncate>
-          {symbol} {count} {state === "completed" ? "done" : state === "running" ? "active" : state}
-        </text> : null
-      })}
+    <box flexDirection="row" gap={2} flexShrink={0}>
+      {focused && <text fg={colors.accent}>▸ Agents</text>}
+      {items}
     </box>
   )
 }
@@ -112,7 +118,10 @@ export function SessionHeader(props: HeaderProps) {
   if (width >= 68 && rows === 3) {
     // Leave the transcript the full width. Give safety and the active task
     // priority over the model name and the detailed context meter.
-    const budget = width - inset * 2 - (agents.length ? 49 : 24)
+    const available = width - inset * 2
+    const meter = context ? contextMeter(context, available - (agents.length ? 49 : 24)) : ""
+    const phaseWidth = stage ? 24 : phases[status][0].length + 4
+    const countWidth = available - phaseWidth - (meter ? meter.length + 2 : 0)
     return (
       <box height={rows} flexShrink={0} paddingX={inset}>
         <box height={1} flexDirection="row" gap={2}>
@@ -126,8 +135,8 @@ export function SessionHeader(props: HeaderProps) {
         </box>
         <box height={1} flexDirection="row" gap={2}>
           {phase}
-          {(agentsFocused || agents.length > 0) && <AgentCounts agents={agents} focused={agentsFocused} />}
-          {context && <text fg={colors.muted} flexShrink={0}>{contextMeter(context, budget)}</text>}
+          {(agentsFocused || agents.length > 0) && <AgentCounts agents={agents} focused={agentsFocused} width={countWidth} />}
+          {meter && <text fg={colors.muted} flexShrink={0}>{meter}</text>}
         </box>
         <text height={1} fg={colors.edge}>{"─".repeat(width - inset * 2)}</text>
       </box>
