@@ -1,6 +1,5 @@
 """Cipher's command line entry point."""
 
-import argparse
 import os
 import sys
 from collections.abc import Sequence
@@ -9,6 +8,13 @@ from .settings import CHECKOUT, load_settings
 
 
 def main(argv: Sequence[str] | None = None) -> int:
+    options = list(sys.argv[1:] if argv is None else argv)
+    launcher = CHECKOUT / "start.sh"
+    if not options and launcher.is_file():
+        os.execv(launcher, [str(launcher)])
+
+    import argparse
+
     parser = argparse.ArgumentParser(prog="cipher", description="Open Cipher in the current workspace.")
     parser.add_argument("-w", "--workspace")
     parser.add_argument("--resume", metavar="SESSION_ID", help="Open a saved session interactively.")
@@ -30,12 +36,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--provider", help="Use this provider for the task.")
     run.add_argument("--model", help="Use this model ID on the selected provider.")
     run.add_argument("--output", choices=("text", "json", "stream-json"), default="text")
-    args = parser.parse_args(argv)
+    args = parser.parse_args(options)
     if args.command is None:
-        launcher = CHECKOUT / "start.sh"
         if not launcher.is_file():
             parser.error("Start the interactive terminal from a Cipher checkout.")
-        options = list(sys.argv[1:] if argv is None else argv)
         if args.resume is not None and args.workspace is None:
             from .sessions import SessionError, read_snapshot
 

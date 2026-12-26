@@ -264,6 +264,7 @@ class RunCommand(unittest.TestCase):
         # Use a fresh interpreter: the rest of this test suite imports both modules.
         script = """
 import os, sys
+sys.modules["argparse"] = None
 sys.modules["coding_agent.providers"] = None
 sys.modules["coding_agent.sessions"] = None
 from coding_agent import cli
