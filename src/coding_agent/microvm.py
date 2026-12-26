@@ -134,7 +134,8 @@ class RemotePatch:
         await self.registry.active_workspace()
         if self.snapshot != await self.registry.snapshot_files():
             raise RemoteError("Guest files changed during review. Review the updated patch before applying it.")
-        job = asyncio.create_task(asyncio.to_thread(self.patch.apply, self.registry.root))
+        job = asyncio.create_task(asyncio.to_thread(self.patch.apply, self.registry.root,
+                                                   expected_root=self.registry.root_identity))
         try:
             await asyncio.shield(job)
         except asyncio.CancelledError:
@@ -150,6 +151,7 @@ class MicroVMTools:
         activity: Callable[[str, str], None] | None = None,
     ) -> None:
         self.root = root.resolve(strict=True)
+        self.root_identity = self.root.stat()
         if not self.root.is_dir():
             raise ValueError("Choose an existing workspace directory.")
         self.region = region

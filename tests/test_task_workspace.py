@@ -1,5 +1,7 @@
 """Integration tests for the private copy used by Local task actions."""
 
+import os
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -51,6 +53,22 @@ class WorkspaceTests(unittest.TestCase):
         self.assertFalse(patch.needs_approval)
         patch.apply()
         self.assertEqual(published.read_text(), "second")
+
+    def test_late_create_collision_rolls_back_earlier_writes(self):
+        path = self.task.prepare()
+        (path / "first").write_text("agent")
+        (path / "second").write_text("agent")
+        original = os.link
+
+        def race(source, target, **kwargs):
+            if target == "second":
+                (self.root / "second").write_text("user")
+            return original(source, target, **kwargs)
+
+        with patch("os.link", race), self.assertRaises(WorkspaceError):
+            self.task.changes().apply()
+        self.assertFalse((self.root / "first").exists())
+        self.assertEqual((self.root / "second").read_text(), "user")
 
     def test_user_changes_between_preview_and_writeback_are_preserved(self):
         old = self.root / "old"
