@@ -50,6 +50,8 @@ from coding_agent.feedback.state import CheckResult, Run
 from coding_agent.feedback.verification import Verdict, assess
 from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
+from coding_agent.microvm import IsolationUnavailable
+from coding_agent.microvm_policy import ISOLATION_REQUIRED
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.spending import BudgetExceeded
@@ -1037,6 +1039,10 @@ class AgentSession:
     def _repair_stop(self) -> bool:
         return bool(self.feedback and self.feedback.exhausted)
 
+    def _require_unattended_guest(self) -> None:
+        if not getattr(self._tools, "automatic_ready", False):
+            raise ActionBlocked(getattr(self._tools, "isolation_error", ISOLATION_REQUIRED))
+
     async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
         """Finish both successful and unverified patches before sandbox teardown."""
         failed = verdict is not None and verdict.action != "pass"
@@ -1051,10 +1057,10 @@ class AgentSession:
             if self._workspace:
                 await self._workspace.publish(self)
             elif self._review_patch and getattr(self._tools, "vm_id", None):
-                if not self._tools.automatic_ready:
-                    raise ActionBlocked("MicroVM isolation could not be confirmed.")
+                # A read-only request can finish once the guest snapshot confirms no changes.
                 patch = await self._review_patch()
                 if patch:
+                    self._require_unattended_guest()
                     if not self.verification or patch.snapshot != self.verification.observed_files:
                         raise ActionBlocked("The MicroVM workspace changed after verification.")
                     await patch.apply()
@@ -1396,8 +1402,8 @@ class AgentSession:
             if self._owner.unattended and approval is not None:
                 if destructive_git(name, arguments):
                     raise ActionBlocked("Destructive Git operations are blocked.")
-                if remote and not getattr(self._tools, "automatic_ready", False):
-                    raise ActionBlocked("The MicroVM is not trusted and isolated for unattended work.")
+                if remote:
+                    self._require_unattended_guest()
                 if name not in {"write", "edit", "delete", "bash", "terminal", "service", "browser", "verify_http"}:
                     raise ActionBlocked(f"{name} requires interactive review.")
                 automatic = True
@@ -1466,6 +1472,9 @@ class AgentSession:
             self._emit({"type": "tool", "name": name, "phase": "finished", "text": ""})
             return self._result(call, self._argument_errors[name], "failed")
         except Exception as error:
+            if self._owner.unattended and isinstance(error, IsolationUnavailable):
+                self._blocker = ActionBlocked(str(error))
+                return self._finish_tool(call, str(error), "denied")
             return self._finish_tool(call, f"Tool error: {error}", "failed")
         if isinstance(result, CommandResult):
             # Report the process outcome. A verification provider interprets it in context.

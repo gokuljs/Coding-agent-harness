@@ -7,6 +7,7 @@ from unittest.mock import patch
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 
 from coding_agent.feedback.verification import Verdict
+from coding_agent.microvm_policy import ISOLATION_REQUIRED
 from coding_agent.native_sandbox import IsolationError
 from coding_agent.spending import BudgetExceeded
 from coding_agent.tools import WorkspaceTools
@@ -120,18 +121,54 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
 
 
 class GuestPublication(GuestCase):
-    async def prepare_guest(self):
+    async def prepare_guest(self, call=None, *, isolated=True):
         events = []
         session = create_session(self, self.main, events.append, activity=lambda *_: None, unattended=True)
         self.addAsyncCleanup(session.close)
         session.enable_supervision({})
         await self.main.ensure_started()
-        self.main._trusted_image = self.main._isolated = True
+        if isolated:
+            self.main._isolated = True
         self.responses = iter([
-            ModelResponse([ToolCallPart("write", {"path": "note.md", "content": "from guest"})]),
+            ModelResponse([call or ToolCallPart("write", {"path": "note.md", "content": "from guest"})]),
             ModelResponse([TextPart("Done")]),
         ])
         return session, events
+
+    async def test_read_only_answer_survives_an_unverified_guest_with_no_patch(self):
+        session, events = await self.prepare_guest(ToolCallPart("read", {"path": "code"}), isolated=False)
+        with patch.object(session, "_review_patch", wraps=self.main.review_patch) as review:
+            result = await session.run_prompt("read code")
+        review.assert_awaited_once()
+        self.assertIn("original", session._history[-2].parts[0].content)
+        self.assertEqual((result.outcome, result.message, result.files_modified), ("completed", "Done", 0))
+        self.assertFalse(self.main.automatic_ready)
+        self.assertFalse(any(e["type"] == "approval_required" for e in events))
+
+    async def test_unverified_guest_cannot_publish_an_unexpected_patch_after_a_read(self):
+        session, _ = await self.prepare_guest(ToolCallPart("read", {"path": "code"}), isolated=False)
+        (self.runner.root / "code").write_text("unexpected change")
+        result = await session.run_prompt("read code")
+        self.assertEqual((result.error_type, result.files_modified), ("PublicationFailed", 0))
+        self.assertIn(ISOLATION_REQUIRED, result.message)
+        self.assertEqual((self.host / "code").read_text(), "original")
+
+    async def test_unverified_guest_cannot_write_or_auto_approve(self):
+        session, events = await self.prepare_guest(isolated=False)
+        self.main.isolation_error = "Rebuild the selected image and pin the new version."
+        result = await session.run_prompt("write note")
+        self.assertEqual((result.error_type, result.files_modified), ("TaskBlocked", 0))
+        self.assertEqual(result.message, self.main.isolation_error)
+        self.assertFalse(any(e["type"] == "approval_required" for e in events))
+        self.assertFalse((self.runner.root / "note.md").exists())
+        self.assertFalse((self.host / "note.md").exists())
+
+    async def test_unavailable_guest_commands_block_the_run_even_if_the_model_would_claim_success(self):
+        session, _ = await self.prepare_guest(ToolCallPart("bash", {"command": "pwd"}), isolated=False)
+        result = await session.run_prompt("check the working directory")
+        self.assertEqual((result.error_type, result.files_modified), ("TaskBlocked", 0))
+        self.assertIn(ISOLATION_REQUIRED, result.message)
+        self.assertFalse(self.runner.calls)
 
     async def test_guest_cannot_change_files_after_verification(self):
         session, _ = await self.prepare_guest()
