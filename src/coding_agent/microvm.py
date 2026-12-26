@@ -25,9 +25,10 @@ from coding_agent.microvm_config import approved, selected
 from coding_agent.microvm_patch import WorkspacePatch, build_patch
 from coding_agent.microvm_policy import ISOLATION_REQUIRED, PROCESS_TOOLS, READ_TOOLS, routine
 from coding_agent.microvm_registry import personal_registries
+from coding_agent.microvm_search import prepare_search
 from coding_agent.microvm_workspace import MAX_WORKSPACE_FILES, WorkspaceError, decode_manifest, managed_memory, path_parts
 from coding_agent.sandbox_status import sandbox_status
-from coding_agent.tools import CommandResult, _ProcessOutput, workspace_tool_definitions
+from coding_agent.tools import CommandResult, PreparedTool, _ProcessOutput, workspace_tool_definitions
 
 
 _RUNNER_PORT = 8080
@@ -384,7 +385,7 @@ class MicroVMTools:
             with suppress(RemoteError):
                 await self.active_workspace()
 
-    async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool:
+    async def prepare(self, name: str, arguments: dict[str, Any]) -> RemoteTool | PreparedTool:
         return await self.prepare_call(name, arguments, uuid4().hex)
 
     async def _commands_ready(self) -> None:
@@ -439,8 +440,10 @@ class MicroVMTools:
         finally:
             self._launch_waiters -= 1
 
-    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool:
+    async def prepare_call(self, name: str, arguments: dict[str, Any], tool_call_id: str) -> RemoteTool | PreparedTool:
         await self.ensure_started()
+        if name in {"glob", "grep"} and not self._isolated:
+            return prepare_search(name, arguments, self.snapshot_files)
         if name in PROCESS_TOOLS and not self._isolated:
             raise IsolationUnavailable(self.isolation_error)
         call_id = uuid4().hex
