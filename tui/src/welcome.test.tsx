@@ -45,9 +45,9 @@ test("tall terminals align panel headings and leave full model names beside shor
     const lines = frame.split("\n")
     expect(lines[1]).toMatch(/■ conversations.*worktree-a3b7a3b7 +test-model.*■ changes.*cipher\/a3b7a3b7 · 0 files/)
     expect(lines[2]).toMatch(/Sandbox pending.*Context .*3,456/)
-    expect(lines[4].slice(34, 108).trim()).toBe("")
-    expect(lines[5].indexOf("You")).toBe(36)
-    expect(lines[6].indexOf("Check the project")).toBe(36)
+    expect(lines[4].slice(25, 108).trim()).toBe("")
+    expect(lines[5].indexOf("You")).toBe(27)
+    expect(lines[6].indexOf("Check the project")).toBe(27)
     expect(frame).not.toContain("0 active")
     act(() => app.emit({ type: "sandbox_status", status: "blocked" }))
     const blocked = await app.waitForFrame(f => f.includes("Commands blocked"))
@@ -66,7 +66,7 @@ test("the conversation gets more space than the diff and stays put as files chan
     })
     const empty = await app.waitForFrame(f => f.includes("No local changes"))
     const heading = (frame: string) => frame.split("\n").find(row => row.includes("■ changes"))!
-    // 34 columns for conversations, 74 for chat and 48 for the diff.
+    // 25 columns for conversations, 83 for chat and 48 for the diff.
     expect(heading(empty).indexOf("■ changes")).toBe(110)
     act(() => app.emit({ type: "changes", branch: "main", truncated: false,
       files: [{ path: "src/app.tsx", status: "M", text: "-before\n+after", owned: true }] }))
@@ -132,7 +132,7 @@ test("the cube drop pauses in the sidebar and releases its timer after landing",
       })
       expect(stop).toHaveBeenCalledWith(start.mock.results[resumed].value)
       await app.renderOnce()
-      const picture = (frame: string) => frame.split("\n").filter(line => line.includes("▀")).map(line => line.slice(36, 124))
+      const picture = (frame: string) => frame.split("\n").filter(line => line.includes("▀")).map(line => line.slice(25, 124))
       expect(picture(app.captureCharFrame())).not.toEqual(picture(first))
     } finally { await app.close() }
   } finally {
@@ -149,7 +149,7 @@ test("the orange stacks vary between new chats and stay with the draft across fo
   const app = await launch("/work/cipher")
   try {
     act(() => app.resize(80, 24))
-    const picture = (frame: string) => frame.split("\n").slice(0, 18).map(row => row.slice(30)).join("\n")
+    const picture = (frame: string) => frame.split("\n").slice(0, 18).map(row => row.slice(22)).join("\n")
     const first = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
     expect(first).toContain("▀")
     expect(app.captureSpans().lines.some(line => line.spans.some(span =>

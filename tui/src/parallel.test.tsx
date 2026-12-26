@@ -126,7 +126,7 @@ test("the opening diff leaves the parent free and two real workers show only the
     act(() => mockInput.pressKey("\x07"))
     const updated = await wait("+ child edit", 2)
     expect(updated.split("\n")[5]).toContain("▏ New chat")
-    expect(updated.split("\n").map(line => line.slice(0, 36)).join("\n")).not.toContain(child.id.slice(0, 8))
+    expect(updated.split("\n").map(line => line.slice(0, 25)).join("\n")).not.toContain(child.id.slice(0, 8))
     expect(updated).not.toContain("parent edit")
 
     act(() => mockInput.pressKey("\x02"))
