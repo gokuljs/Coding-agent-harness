@@ -126,7 +126,7 @@ test("the opening diff leaves the parent free and two real workers show only the
     act(() => mockInput.pressKey("\x07"))
     const updated = await wait("+ child edit", 2)
     expect(updated.split("\n")[5]).toContain("▏ New chat")
-    expect(updated.split("\n").map(line => line.slice(0, 32)).join("\n")).not.toContain(child.id.slice(0, 8))
+    expect(updated.split("\n").map(line => line.slice(0, 36)).join("\n")).not.toContain(child.id.slice(0, 8))
     expect(updated).not.toContain("parent edit")
 
     act(() => mockInput.pressKey("\x02"))
@@ -134,7 +134,7 @@ test("the opening diff leaves the parent free and two real workers show only the
     act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressEnter())
     const back = await wait("+ parent edit", 2)
-    expect(back.split("\n")[6]).toContain("▏ New chat")
+    expect(back.split("\n")[7]).toContain("▏ New chat")
     expect(back).toContain("Explain this codebase")
     expect(back).not.toContain("child edit")
     expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")

@@ -144,10 +144,12 @@ export function SessionList({ chats, active, focused, width, height, history, se
   // Position zero is always the new-conversation action.
   const current = rows.findIndex(item => rowKey(item) === cursor) + 1
   const compact = height < 12
-  const padding = width >= 30 ? 2 : 1
+  const padding = width >= 32 ? 2 : 1
   const textWidth = width - 2 * padding - 2 // reserve a marker and space for every title
   const footer = focused && height >= 7
-  const capacity = Math.max(1, height - (compact ? 2 : 5) - (footer ? 2 : 0) - (message ? 1 : 0))
+  const available = height - (compact ? 2 : 5) - (footer ? 2 : 0) - (message ? 1 : 0)
+  // Leave a blank line between titles. Short terminals need every row for navigation.
+  const capacity = Math.max(1, compact ? available : Math.ceil(available / 2))
   const anchor = focused ? current - 1 : rows.indexOf(active)
   const first = Math.max(0, Math.min(rows.length - capacity, anchor - Math.floor(capacity / 2)))
   const currentRow = rows[current - 1]
@@ -214,13 +216,12 @@ export function SessionList({ chats, active, focused, width, height, history, se
       const badge = state === "Starting" && !mark && Bun.stringWidth(label) + state.length + 1 > textWidth
         ? undefined : state
       const name = title(label, textWidth - (badge ? badge.length + 1 : 0))
-      return <box key={rowKey(item)} flexDirection="row" gap={1} flexShrink={0} height={1}
+      return <box key={rowKey(item)} flexDirection="row" gap={1} flexShrink={0} height={1} marginTop={!compact && i ? 1 : 0}
         backgroundColor={mark ? colors.focused : item === active ? colors.selected : colors.panel}
         {...mouse(index + 1)}>
         {loading && !mark ? <BoxLoader /> :
           <text selectable={false} fg={colors.accent} width={1}>{indicator}</text>}
-        <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}
-          fg={mark || item === active ? colors.text : colors.title}>
+        <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0} fg={colors.text}>
           <b>{name}</b>
         </text>
         {badge && <text selectable={false} flexShrink={0}

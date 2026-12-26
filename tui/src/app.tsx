@@ -96,7 +96,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const right = diff && (!sessions || two || side === "changes")
   const full = width < 68 && panel !== "chat"
   const listWidth = !left ? 0 : full ? width : width < 68 ? 0 :
-    Math.min(32, width - 44, Math.max(24, Math.round(width * 0.18)))
+    Math.min(36, width - 44, Math.max(30, Math.round(width * 0.22)))
   const changesWidth = !right ? 0 : full ? width : width < 68 ? 0 :
     Math.min(86, width - listWidth - 44, Math.max(36, Math.round(width * (left ? 0.31 : 0.38))))
   const bodyHeight = height - Number(!!previewBanner) - Number(!!notice) - Number(!!confirm || !!background)
