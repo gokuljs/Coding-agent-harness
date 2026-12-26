@@ -61,6 +61,33 @@ Full reset removes the selected local history, old JSON chats, default recording
 | `/merge`, `/cancel` | Retry integration for an older linked session or cancel the current task. |
 | **x** in Sessions | Confirm closing a live chat. Review outstanding patches first. |
 
+## Startup measurements
+
+Run these commands from a configured Cipher checkout. The [benchmark](../../benchmarks/startup.py) launches the installed command in a 120×36 terminal with echo disabled. It creates a temporary project and history. The large fixture puts 1,001 of 10,000 chats in the active folder, with a long conversation first. A [separate test](../../tests/test_session_store.py) checks that listing titles skips 1,000 older JSON files.
+
+```sh
+.venv/bin/python benchmarks/startup.py
+.venv/bin/python benchmarks/startup.py --wait-for-welcome --chats 10000 --runs 12
+.venv/bin/python benchmarks/startup.py --worker
+```
+
+The table shows milliseconds on the same Mac with Bun 1.3.14. Each pair gives the median and 95th percentile across 100 repeat launches. The baseline used the JSON launcher at `5eb67db`. The SQLite run used `304ba16`. Typing measures process start to visible input. The benchmark then presses **Ctrl+B** immediately. Selecting the first chat measures time to the latest saved reply.
+
+| History | Action | JSON median / p95 | SQLite median / p95 | p95 target |
+| --- | --- | ---: | ---: | ---: |
+| Empty | Type | 368.7 / 382.7 | 83.5 / 96.5 | 100 |
+| Empty | Open Sessions | 18.9 / 20.5 | 188.5 / 203.2 | 100 |
+| 10,000 | Type | 372.0 / 404.7 | 90.0 / 106.2 | 100 |
+| 10,000 | Open Sessions | 428.5 / 474.8 | 240.0 / 281.3 | 100 |
+| 10,000 | Show latest reply | 1896.9 / 2091.9 | 96.9 / 125.1 | 200 |
+
+With 10,000 chats the reply preview met its target. Typing and immediate Sessions missed theirs. The early composer accepts text while OpenTUI loads. Pressing **Ctrl+B** at that point includes the remaining renderer startup time, which also explains the empty-history regression. In 12 additional launches with 10,000 chats, waiting for the welcome screen first gave a median of 23.8 ms and a p95 of 171.8 ms for Sessions. That smaller sample is diagnostic.
+
+- **First launch** on each fresh profile was measured separately. With empty history, the first character took 1559.3 ms before and 253.5 ms after. With 10,000 chats the first character, Sessions and latest reply took 395.1, 360.7 and 2035.4 ms before and 94.2, 256.4 and 103.9 ms after. The OS file cache stayed enabled.
+- **Dependency installation** in a separate temporary checkout with existing caches took 715.3 ms for `uv sync --locked` and 85.4 ms for `bun install --frozen-lockfile`. Repeat launches reuse the installed dependencies.
+- **Worker and CLI** timings come from one repeat run with a loopback test model. The TUI showed the submitted user turn after 2377.4 ms and the test reply after 2441.4 ms. All typed characters arrived once. The CLI reached the model after 1705.3 ms and exited after 2042.4 ms. The fixture itself took 0.24 ms to respond. Real inference latency depends on the provider.
+- **Sandbox** verification in a fresh native sandbox took 69.1 ms. The integration suite simulates the MicroVM protocol. These measurements exclude AWS startup.
+
 ## Implementation and review order
 
 ### Task 1: Track session identity and publication
