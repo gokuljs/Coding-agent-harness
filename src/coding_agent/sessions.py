@@ -173,7 +173,8 @@ class SessionFile:
 
 
 @contextmanager
-def open_session(settings, *, resume=None, workspace=None, execution=None, provider=None, model=None, parallel=False):
+def open_session(settings, *, resume=None, workspace=None, execution=None, provider=None, model=None,
+                 isolated=False, parallel=False):
     """Lock through final save so two processes cannot fork one budget or history."""
     session_id = uuid4().hex if resume is None else resume
     root = Path(workspace or ".").resolve()
@@ -207,5 +208,11 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
         data.endpoint = endpoint
         settings["CODING_AGENT_PROVIDER"] = data.provider
         settings["CODING_AGENT_MODEL"] = data.model
+        # The interactive worker and unattended runner stage edits privately.
+        # Only old linked sessions still need the checkout integration protocol.
+        if isolated and (data.checkout is None or data.checkout == data.original_checkout):
+            validate_workspace(data)
+            yield SessionFile(session_id, data)
+            return
         with reserve(data, session_id, parallel=parallel and resume is None) as activity:
             yield SessionFile(session_id, data, activity)

@@ -474,7 +474,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 _emit({"type": "sessions", "items": list_sessions(args.workspace, include_titles=args.include_titles)})
                 return 0
             with open_session(settings, resume=args.resume, workspace=args.workspace,
-                              execution=args.execution, parallel=True) as saved:
+                              execution=args.execution, isolated=True) as saved:
                 return _start_interactive(settings, saved)
         except SessionError as error:
             _error(str(error))

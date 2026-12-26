@@ -158,7 +158,7 @@ def run_task(args, load_settings):
         if not args.prompt.strip():
             raise ProviderConfigurationError("Enter a nonempty prompt.")
         with open_session(settings, resume=args.resume, workspace=args.workspace, execution=args.execution,
-                          provider=args.provider, model=args.model) as saved:
+                          provider=args.provider, model=args.model, isolated=True) as saved:
             result.session_id = saved.id
             result.provider = _mask_text(saved.data.provider)
             result.model = _mask_text(saved.data.model)
