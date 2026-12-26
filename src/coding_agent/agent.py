@@ -824,7 +824,12 @@ class AgentSession:
         if not self.saved_id:
             await apply()
             return
+        revision = self._approval_revision
         async with session_store.publication_lock(self._tools.root):
+            if self._closed or self._steering or revision != self._approval_revision:
+                raise ActionBlocked("Publication interrupted. Changes saved for review.")
+            if self._review_patch and getattr(self._tools, "vm_id", None):
+                self._require_unattended_guest()
             recovery.mark_applying(self.saved_id)
             await apply()
             patch = self.proposal

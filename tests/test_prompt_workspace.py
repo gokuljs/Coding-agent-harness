@@ -1,6 +1,7 @@
 """A successful action is never enough to publish a Local prompt."""
 import asyncio
 import os
+from contextlib import asynccontextmanager
 from unittest.mock import patch
 import tempfile
 import unittest
@@ -68,6 +69,25 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.session.proposal)
         self.assertEqual(self.published[-1][1], "applied")
         self.assertFalse(self.published[-1][-1])
+
+    async def test_revoking_approval_while_waiting_for_another_writer_keeps_the_proposal(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
+        self.session.restore_proposal("8" * 32)
+        self.session._set_approval_state(True)
+
+        @asynccontextmanager
+        async def delayed_lock(root):
+            self.session._set_approval_state(False)
+            yield
+
+        with (patch("coding_agent.session_store.publication_lock", delayed_lock),
+              patch("coding_agent.recovery.mark_applying") as mark):
+            await self.send()
+        mark.assert_not_called()
+        self.assertFalse(self.path.exists())
+        self.assertIsNotNone(self.session.proposal)
+        self.assertEqual(self.session.result.error_type, "PublicationFailed")
 
     async def test_reopen_saved_proposal_and_review_it_before_applying(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
