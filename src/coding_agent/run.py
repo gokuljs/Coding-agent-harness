@@ -20,6 +20,7 @@ from .worker import configured_tools, create_session, session_trace
 class RunResult:
     session_id: str | None = None
     session_saved: bool = False
+    pending_changes: bool = False
     run_id: str = field(default_factory=lambda: uuid4().hex)
     execution: str = ""
     provider: str = ""
@@ -118,8 +119,16 @@ async def _execute(prompt, model, tools, settings, result, trace, emit, saved):
             except ValueError as error:
                 raise ProviderConfigurationError(str(error)) from error
             saved.data.restore(session)
+            session.restore_proposal(saved.id)
             ready = True
-            result.finish(await session.run_prompt(prompt))
+            if session.proposal:
+                result.status = "blocked"
+                result.result = "This conversation has unapplied changes."
+            else:
+                result.finish(await session.run_prompt(prompt))
+            if session.proposal:
+                result.pending_changes = True
+                result.result += f"\nReview saved changes with cipher --resume {saved.id} and /apply."
         finally:
             for resource, label in ((session, "session cleanup"), (remote, "MicroVM shutdown")):
                 if resource is None:

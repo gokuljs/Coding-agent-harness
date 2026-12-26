@@ -1,5 +1,7 @@
 """A successful action is never enough to publish a Local prompt."""
 import asyncio
+import os
+from unittest.mock import patch
 import tempfile
 import unittest
 from pathlib import Path
@@ -53,6 +55,28 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
         self.assertIn("hello", self.result)
         self.assertEqual(self.visible, [False, False])
         self.assertEqual(self.path.read_text(), "hello")
+
+    async def test_reopen_saved_proposal_and_review_it_before_applying(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
+        key = "7" * 32
+        self.path = self.root / "module.py"
+        self.path.write_text("existing")
+        self.session.restore_proposal(key)
+        await self.send()
+        self.assertEqual(self.path.read_text(), "existing")
+        await self.session.close()
+        self.session = AgentSession(self, WorkspaceTools(self.root), self.events.put_nowait,
+                                    feedback=FeedbackEngine(self.root))
+        self.addAsyncCleanup(self.session.close)
+        self.session.restore_proposal(key)
+        self.assertIn("hello", self.session.proposal.preview)
+        await self.send("apply_patch", approve=False)
+        self.assertEqual(self.path.read_text(), "existing")
+        await self.send("apply_patch")
+        self.assertEqual(self.path.read_text(), "hello")
+        self.session.restore_proposal(key)
+        self.assertIsNone(self.session.proposal)
 
     async def test_no_required_check_for_code_means_explicit_review(self):
         self.path = self.root / "module.py"

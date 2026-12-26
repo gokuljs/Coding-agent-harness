@@ -285,9 +285,12 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
     preview = None
 
     async def preview_changes():
-        from .session_diff import changes
+        from .session_diff import changes, patch_preview
         try:
-            data = await asyncio.to_thread(changes, saved.data.model_copy(deep=True))
+            if session.proposal:
+                data = await asyncio.to_thread(patch_preview, session.proposal.files)
+            else:
+                data = await asyncio.to_thread(changes, saved.data.model_copy(deep=True))
         except (ValueError, OSError, RuntimeError):
             data = {"files": [], "truncated": False, "error": True}
         _emit({"type": "changes", **data})
@@ -319,6 +322,7 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
             if saved:
                 session.on_publication = publication
                 saved.data.restore(session)
+                session.restore_proposal(saved.id)
                 ready = True
                 original = getattr(saved.data, "original_workspace", None)
                 title = getattr(saved.data, "title", None)
@@ -327,6 +331,9 @@ async def _run_session(model, tools, recording, trace, settings, saved) -> int:
                        **({"title": title} if title else {}),
                        **({"original_workspace": str(original)} if original else {})})
                 session._supervisor.usage()
+                if session.proposal:
+                    publication(0, "review", (), False)
+                    _emit({"type": "warning", "message": "Saved changes await review. Ctrl+G to inspect, /apply to review."})
                 for message in saved.data.transcript():
                     _emit(message)
         except ValueError as error:

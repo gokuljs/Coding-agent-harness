@@ -86,7 +86,10 @@ class PromptWorkspace:
         if patch.empty:
             return ""
         if session._steering or session._closed:
-            return ""
+            reason = reason or "Publication interrupted."
+        session.remember_patch(patch._files, reason or "Publication interrupted or declined.", local=patch)
+        if reason and session.saved_id:
+            return "\nChanges saved for review. Use Ctrl+G to inspect them and /apply to review."
         if reason:
             if session._pending_patch:
                 session._pending_patch.close()
@@ -101,6 +104,7 @@ class PromptWorkspace:
         # The patch owns the exact bytes that were checked. Do not re-read
         # the private tree after approval or silently rebase onto user edits.
         patch.apply()
+        session.forget_patch()
         session.result.files_modified = patch.file_count
         session._publication("applied", patch._files._changes, verified=session.result.verification == "pass")
         return ""

@@ -52,6 +52,7 @@ from coding_agent.local_actions import ActionBlocked, LocalActions
 from coding_agent.local_services import LocalServices
 from coding_agent.microvm import IsolationUnavailable
 from coding_agent.microvm_policy import ISOLATION_REQUIRED
+from coding_agent import recovery
 from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.spending import BudgetExceeded
@@ -217,6 +218,8 @@ class AgentSession:
         self._review_patch = review_patch
         self._workspace: PromptWorkspace | None = None
         self._pending_patch: PendingPatch | None = None
+        self.saved_id: str | None = None
+        self.proposal: recovery.Proposal | None = None
         self._specialist = False
         self._supervisor: Supervisor | None = None
         self._assignment = None
@@ -361,7 +364,7 @@ class AgentSession:
             self._accept_approval(message)
             return
         if kind == "apply_patch":
-            if self._review_patch is None and not self._pending_patch:
+            if self._review_patch is None and not (self._pending_patch or self.proposal):
                 self._error("There is no pending patch to review.")
             elif self._task is not None:
                 self._error("Wait for the current run to finish before reviewing a patch.")
@@ -801,6 +804,20 @@ class AgentSession:
                 self._status("idle")
                 self._notify_if_idle()
 
+    def restore_proposal(self, session_id):
+        self.saved_id = session_id
+        self.proposal = recovery.load(session_id, self._tools.root)
+
+    def remember_patch(self, files, reason, *, local=None, blocked=False):
+        if self.saved_id:
+            self.proposal = recovery.remember(self.saved_id, self._tools.root, files, reason,
+                                              local=local, blocked=blocked)
+
+    def forget_patch(self):
+        if self.proposal:
+            recovery.forget(self.saved_id)
+            self.proposal = None
+
     def _publication(self, state, changes=(), *, verified=False):
         if self.on_publication:
             self.on_publication(self._turn_id, state, changes, verified)
@@ -808,7 +825,7 @@ class AgentSession:
     async def _run_patch_review(self) -> None:
         self._status("tool")
         try:
-            patch = self._pending_patch if self._pending_patch else await self._review_patch()
+            patch = self.proposal or self._pending_patch or await self._review_patch()
             if patch is None:
                 self._publication("unchanged")
                 self._message("assistant", "There are no sandbox changes to apply.")
@@ -818,6 +835,19 @@ class AgentSession:
                 self._publication("denied")
                 return
             self._status("tool")
+            if patch is self.proposal:
+                live = None
+                if self._review_patch and getattr(self._tools, "vm_id", None):
+                    live = await self._review_patch()
+                    if not live or live.patch != patch.files:
+                        raise ValueError("The guest changed during review. Reopen this conversation.")
+                await patch.apply()
+                if live:
+                    self._tools.baseline = live.snapshot
+                self.forget_patch()
+                self._publication("applied", patch.files._changes)
+                self._message("assistant", "Applied the reviewed patch. Verification remains incomplete.")
+                return
             await patch.apply()
             if self.on_publication:
                 if self._pending_patch:
@@ -855,7 +885,11 @@ class AgentSession:
         try:
             self._message("user", prompt)
             try:
-                outcome, error_type = await self._run(prompt)
+                if self.proposal:
+                    self._message("assistant", "This chat has unapplied changes. Use /apply to review or Ctrl+N for a new chat.")
+                    error_type = "TaskBlocked"
+                else:
+                    outcome, error_type = await self._run(prompt)
             except asyncio.CancelledError:
                 outcome = "interrupted"
                 raise
@@ -886,9 +920,9 @@ class AgentSession:
             finally:
                 if outcome != "completed":
                     self._publication("cancelled" if outcome == "interrupted" else
-                                      "review" if self._pending_patch else "failed")
+                                      "review" if self._pending_patch or self.proposal else "failed")
                 elif not self.result.files_modified:
-                    self._publication("review" if self._verified_guest is not None else "unchanged")
+                    self._publication("review" if self._verified_guest is not None or self.proposal else "unchanged")
                 self.result.outcome = outcome
                 self.result.error_type = error_type
                 self._trace(lambda telemetry: telemetry.finish_turn(outcome, error_type))
@@ -900,6 +934,14 @@ class AgentSession:
                     await self._supervisor.finish()
             finally:
                 await self._end_task()
+            if self.saved_id:
+                if self._workspace and self._workspace.work._before and not self.proposal:
+                    await self._workspace.publish(self, "The task ended before publication.")
+                elif self._review_patch and getattr(self._tools, "vm_id", None) and not self.proposal:
+                    patch = await self._review_patch()
+                    if patch:
+                        self.remember_patch(patch.patch, "Unapplied guest changes.",
+                                            blocked=not self._tools.automatic_ready)
         finally:
             if self._workspace:
                 await self._workspace.exit(self)
@@ -1069,6 +1111,8 @@ class AgentSession:
             if verdict and verdict.unsafe_workspace:
                 raise ActionBlocked(verdict.detail)
             if failed and not verdict.no_applicable_check:
+                if self._workspace and self.saved_id:
+                    await self._workspace.publish(self, verdict.detail)
                 raise ActionBlocked(verdict.detail)
             if self._workspace:
                 await self._workspace.publish(self)
@@ -1076,10 +1120,13 @@ class AgentSession:
                 # A read-only request can finish once the guest snapshot confirms no changes.
                 patch = await self._review_patch()
                 if patch:
+                    self.remember_patch(patch.patch, "Guest changes awaiting review.",
+                                        blocked=not self._tools.automatic_ready)
                     self._require_unattended_guest()
                     if not self.verification or patch.snapshot != self.verification.observed_files:
                         raise ActionBlocked("The MicroVM workspace changed after verification.")
                     await patch.apply()
+                    self.forget_patch()
                     self.result.files_modified = patch.file_count
         except BudgetExceeded:
             raise
