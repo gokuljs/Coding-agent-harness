@@ -1,6 +1,6 @@
 import { MouseButton, type ScrollBoxRenderable, type TextareaRenderable } from "@opentui/core"
 import { useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useMemo, useReducer, useRef, useState } from "react"
 import { AgentInspector, AgentRail, AgentSummary, updateAgent, usageDetails } from "./agents"
 import { ActivityHistory } from "./activity"
 import { contextDetails } from "./context"
@@ -73,6 +73,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
   const [sessions, showSessions] = useState(initialPanels)
+  const [historyVersion, refreshHistory] = useReducer(value => value + 1, 0)
   const [diff, showDiff] = useState(initialPanels)
   const [panel, focus] = useState<"sessions" | "changes" | "chat">("chat")
   const [lastSide, last] = useState<"sessions" | "changes">("sessions")
@@ -185,6 +186,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   function toggleSessions() {
     last("sessions")
     const closing = sessions && panel === "sessions"
+    if (!listWidth) refreshHistory()
     showSessions(!closing)
     focus(closing ? "chat" : "sessions")
     setCursor(undefined)
@@ -232,6 +234,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
         // Unmounting Session closes its connection. Do not replace live rows
         // with a stale snapshot after waiting for a background worker to stop.
         const remaining = chats.filter(c => c.key !== chat.key)
+        if (chat.id) refreshHistory()
         if (!remaining.length) remaining.push(open(chat.project))
         setChats(remaining)
         if (selected === chat.key) setSelected(remaining[0].key)
@@ -294,9 +297,9 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       {confirm && <text fg={colors.attention}>{visibleText(confirm.text)} · y confirm · Esc cancel</text>}
       {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
       <box flexDirection="row" flexGrow={1} minHeight={0}>
-        {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
-          disabled={!!confirm || !!modal}
-          width={listWidth} height={bodyHeight} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
+        <SessionList key={active.project} chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
+          disabled={!!confirm || !!modal} historyVersion={historyVersion}
+          width={listWidth} height={bodyHeight} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (!confirm && !modal) focus("chat") }}>

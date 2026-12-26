@@ -8,6 +8,7 @@ import { basename, dirname, join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
 import { type WorkerEvent, type WorkerRequest } from "./protocol"
+import type { SavedChat } from "./sessions"
 
 const context = {
   type: "context", model: "example", capacity: 16000, reserved: 4000, input_limit: 12000, used: 7200,
@@ -1534,6 +1535,46 @@ test("/usage shows the selected session breakdown without sending chat", async (
     expect(frame).toContain("$0.06 estimated")
     expect(frame).toContain("Infrastructure unknown")
     expect(sent).toEqual([])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("new chats share the pending history read and reopening shows all loaded titles during refresh", async () => {
+  const reads: PromiseWithResolvers<SavedChat[]>[] = []
+  const saved = { id: "1".repeat(32), workspace: "/test", original_workspace: "/test",
+    title: "Explain this codebase", model: "test", execution: "local", updated_at: 10 } satisfies SavedChat
+  const second = { ...saved, id: "2".repeat(32), title: "Can you build a snake game", updated_at: 5 }
+  const terminal = await testRender(
+    <App workspace="/test" onExit={() => {}} history={() => {
+      const read = Promise.withResolvers<SavedChat[]>()
+      reads.push(read)
+      return read.promise
+    }} workerFor={() => emit => {
+      emit({ type: "status", phase: "idle" })
+      return { async send() {}, async close() {} }
+    }} />, { width: 80, height: 24, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    await terminal.waitForFrame(f => f.includes("Loading history"))
+    act(() => keys.pressKey("\x0e"))
+    expect(reads).toHaveLength(1)
+    await act(async () => reads[0].resolve([saved, second]))
+    const first = await terminal.waitForFrame(f => f.includes(second.title))
+    expect(first).toContain(saved.title)
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => !f.includes("conversations"))
+    act(() => keys.pressKey("\x02"))
+    const reopened = await terminal.waitForFrame(f => f.includes("▸ conversations"))
+    expect(reopened).toContain(saved.title)
+    expect(reopened).toContain(second.title)
+    expect(reopened).not.toContain("Loading history")
+    expect(reads).toHaveLength(2)
+    await act(async () => reads[1].resolve([{ ...saved, title: "Updated title" }]))
+    const refreshed = await terminal.waitForFrame(f => f.includes("Updated title"))
+    expect(refreshed).not.toContain(second.title)
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

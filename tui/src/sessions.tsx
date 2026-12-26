@@ -105,29 +105,32 @@ function rowKey(item: Chat | SavedChat) {
   return "key" in item ? `open:${item.key}` : item.id
 }
 
-export function SessionList({ chats, active, focused, width, height, history, select, close, cursor, setCursor, disabled }: {
+export function SessionList({ chats, active, focused, width, height, history, historyVersion, select, close, cursor, setCursor, disabled }: {
   chats: Chat[]; active: Chat; focused: boolean; width: number; height: number; history?: History
+  historyVersion?: number
   disabled?: boolean
   select: (chat?: Chat | SavedChat) => void; close: (chat: Chat) => void
   cursor?: string; setCursor: (value: string | undefined) => void
 }) {
-  const [saved, setSaved] = useState<SavedChat[]>([])
+  const [saved, setSaved] = useState<SavedChat[]>()
   const pressed = useRef<string | null>(null)
-  const [message, setMessage] = useState("")
-  useEffect(() => setSaved([]), [active.project, history])
+  const [failed, setFailed] = useState(false)
+  const message = !history ? "" : failed ? "History unavailable" : saved ? "" : "Loading history…"
   useEffect(() => {
+    if (!history) return
     let live = true
-    if (!history) { setMessage(""); return }
-    setMessage("Loading history…")
+    setFailed(false)
     history(active.project).then(items => {
-      if (live) { setSaved(items); setMessage("") }
-    }, () => { if (live) setMessage("History unavailable") })
+      if (live) setSaved(items)
+    }, () => {
+      if (live) { setSaved(undefined); setFailed(true) }
+    })
     return () => { live = false }
-  }, [active.project, history, chats.length])
+  }, [active.project, history, historyVersion])
 
   const summaries = useMemo(() => {
     const byId = new Map<string, SavedChat>()
-    for (const item of saved) {
+    for (const item of saved ?? []) {
       const previous = byId.get(item.id)
       if (!previous || item.updated_at > previous.updated_at) byId.set(item.id, item)
     }
@@ -195,6 +198,8 @@ export function SessionList({ chats, active, focused, width, height, history, se
     }
   }
 
+  // Keep the current project's history ready while the sidebar is hidden.
+  if (!width) return null
   const newSelected = focused && current === 0
   return <box width={width} height="100%" flexShrink={0} paddingX={padding} paddingTop={compact ? 0 : 1}
     backgroundColor={colors.panel} flexDirection="column">
