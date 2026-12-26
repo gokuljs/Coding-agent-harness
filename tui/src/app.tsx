@@ -295,7 +295,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       {!!background && !confirm && <text fg={colors.attention}>! {background} waiting for approval · Ctrl+B Sessions</text>}
       <box flexDirection="row" flexGrow={1} minHeight={0}>
         {listWidth > 0 && <SessionList chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
-          defaultProvider={preferences?.provider} defaultModel={preferences?.model} disabled={!!confirm || !!modal}
+          disabled={!!confirm || !!modal}
           width={listWidth} height={bodyHeight} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />}
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"

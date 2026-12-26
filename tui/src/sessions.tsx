@@ -69,27 +69,19 @@ export function updateChat(chat: Chat, event: WorkerEvent): Partial<Chat> | unde
   }
 }
 
-const statusText = { idle: "Ready", starting: "Starting", approval: "Review", model: "Running", tool: "Running", disconnected: "Offline" }
+const statusText = { starting: "Starting", approval: "Review", model: "Running", tool: "Running", disconnected: "Offline" }
 const mergeText = { waiting: "Waiting", checking: "Checking", blocked: "Blocked", denied: "Declined", integrated: "Merged" }
 
 function chatStatus(c: Chat) {
   if (c.approval) return "Review"
   if (c.status !== "idle") return statusText[c.status]
   if (c.review) return "Patch"
-  return c.merge ? mergeText[c.merge] : "Ready"
+  return c.merge && mergeText[c.merge]
 }
+
 export function chatName(chat: Chat | SavedChat) {
   const label = "key" in chat ? chat.label : chat.title
   return singleLine(label?.trim() || "New chat")
-}
-
-function age(timestamp: number | undefined, now: number) {
-  if (!timestamp) return ""
-  const minutes = Math.floor((now - timestamp) / 60)
-  if (minutes < 1) return "now"
-  if (minutes < 60) return minutes + "m"
-  if (minutes < 1440) return Math.floor(minutes / 60) + "h"
-  return Math.floor(minutes / 1440) + "d"
 }
 
 function singleLine(value: string) {
@@ -113,21 +105,15 @@ function rowKey(item: Chat | SavedChat) {
   return "key" in item ? `open:${item.key}` : item.id
 }
 
-export function SessionList({ chats, active, focused, width, height, history, select, close, cursor, setCursor,
-  defaultModel, defaultProvider, disabled }: {
+export function SessionList({ chats, active, focused, width, height, history, select, close, cursor, setCursor, disabled }: {
   chats: Chat[]; active: Chat; focused: boolean; width: number; height: number; history?: History
-  defaultModel?: string; defaultProvider?: string; disabled?: boolean
+  disabled?: boolean
   select: (chat?: Chat | SavedChat) => void; close: (chat: Chat) => void
   cursor?: string; setCursor: (value: string | undefined) => void
 }) {
   const [saved, setSaved] = useState<SavedChat[]>([])
   const pressed = useRef<string | null>(null)
   const [message, setMessage] = useState("")
-  const [now, setNow] = useState(() => Date.now() / 1000)
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now() / 1000), 60_000)
-    return () => clearInterval(timer)
-  }, [])
   useEffect(() => setSaved([]), [active.project, history])
   useEffect(() => {
     let live = true
@@ -160,11 +146,8 @@ export function SessionList({ chats, active, focused, width, height, history, se
   const compact = height < 12
   const padding = width >= 30 ? 2 : 1
   const textWidth = width - 2 * padding - 2 // reserve a marker and space for every title
-  const gap = height >= 24 ? 1 : 0
   const footer = focused && height >= 7
-  const available = height - (compact ? 2 : 4) - (footer ? 2 : 0) - (message ? 1 : 0)
-  const rowHeight = compact ? 1 : 2
-  const capacity = Math.max(1, Math.floor(available / (rowHeight + gap)))
+  const capacity = Math.max(1, height - (compact ? 2 : 5) - (footer ? 2 : 0) - (message ? 1 : 0))
   const anchor = focused ? current - 1 : rows.indexOf(active)
   const first = Math.max(0, Math.min(rows.length - capacity, anchor - Math.floor(capacity / 2)))
   const currentRow = rows[current - 1]
@@ -217,45 +200,31 @@ export function SessionList({ chats, active, focused, width, height, history, se
       <text fg={colors.text}><span fg={colors.accent}>{focused ? "▸" : "■"}</span> <b>conversations</b></text>
       <text fg={colors.secondary}>{rows.length}</text>
     </box>
-    <text height={1} selectable={false} fg={colors.text} bg={newSelected ? colors.focused : colors.panel} {...mouse(0)}>
+    <text height={1} marginBottom={compact ? 0 : 1} selectable={false} fg={colors.text}
+      bg={newSelected ? colors.focused : colors.panel} {...mouse(0)}>
       <span fg={colors.accent}>{newSelected ? "▸" : "+"}</span> new conversation
     </text>
     {rows.slice(first, first + capacity).map((item, i) => {
       const index = first + i, mark = focused && index + 1 === current
-      const open = "key" in item
-      const summary = summaryFor(item)
-      const model = item.model || summary?.model || defaultModel
-      const provider = summary?.model === model ? summary?.provider : model === defaultModel ? defaultProvider : ""
-      const state = open ? chatStatus(item) : "Ready"
-      const stamp = open && !item.id && !item.label ? "" : age(updatedAt(item), now)
-      const badge = state === "Ready" ? stamp : state
-      const metaWidth = textWidth - (badge ? badge.length + 1 : 0)
-      // Leave the title its own line. Only add the provider when it distinguishes
-      // this model from the default and fits beside the status.
-      const full = provider && provider !== defaultProvider && model ? singleLine(provider + " · " + model) : ""
-      const meta = full && Bun.stringWidth(full) <= metaWidth ? full : singleLine(model ?? provider ?? "")
+      const state = "key" in item ? chatStatus(item) : undefined
       const label = chatName(item)
       const loading = state === "Running" || state === "Starting"
       const indicator = mark ? "▸" : item === active ? "▏" : " "
-      const name = title(label, compact ? metaWidth : textWidth)
-      const status = badge && <text selectable={false} flexShrink={0}
-        fg={loading || state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>
-      return <box key={rowKey(item)} flexDirection="column" marginTop={gap} flexShrink={0} height={rowHeight}
+      // The spinner can carry startup status while a saved title is being restored.
+      const badge = state === "Starting" && !mark && Bun.stringWidth(label) + state.length + 1 > textWidth
+        ? undefined : state
+      const name = title(label, textWidth - (badge ? badge.length + 1 : 0))
+      return <box key={rowKey(item)} flexDirection="row" gap={1} flexShrink={0} height={1}
         backgroundColor={mark ? colors.focused : item === active ? colors.selected : colors.panel}
         {...mouse(index + 1)}>
-        <box flexDirection="row" height={1} gap={1}>
-          {loading && !mark ? <BoxLoader /> :
-            <text selectable={false} fg={colors.accent} width={1}>{indicator}</text>}
-          <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}
-            fg={mark || item === active ? colors.text : colors.title}>
-            <b>{name}</b>
-          </text>
-          {compact && status}
-        </box>
-        {!compact && <box flexDirection="row" height={1} paddingLeft={2} gap={1}>
-          <text selectable={false} fg={colors.secondary} flexGrow={1} truncate wrapMode="none">{meta}</text>
-          {status}
-        </box>}
+        {loading && !mark ? <BoxLoader /> :
+          <text selectable={false} fg={colors.accent} width={1}>{indicator}</text>}
+        <text selectable={false} truncate wrapMode="none" flexGrow={1} flexShrink={1} minWidth={0}
+          fg={mark || item === active ? colors.text : colors.title}>
+          <b>{name}</b>
+        </text>
+        {badge && <text selectable={false} flexShrink={0}
+          fg={loading || state === "Review" || state === "Patch" ? colors.accent : colors.secondary}>{badge}</text>}
       </box>
     })}
     {message && <text fg={colors.secondary} truncate>{message}</text>}

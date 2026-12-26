@@ -134,7 +134,7 @@ test("the opening diff leaves the parent free and two real workers show only the
     act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressEnter())
     const back = await wait("+ parent edit", 2)
-    expect(back.split("\n")[8]).toContain("▏ New chat")
+    expect(back.split("\n")[6]).toContain("▏ New chat")
     expect(back).toContain("Explain this codebase")
     expect(back).not.toContain("child edit")
     expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")
