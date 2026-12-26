@@ -13,55 +13,56 @@ const shades = [colors.background, "#672009", "#aa3409", "#e8550b", colors.accen
 export const landingFrame = 18
 
 export function cubeArt(width: number, height: number, chatKey: number, frame: number) {
-  // One column by half a row is approximately square. The tallest formation
-  // fits in six radii. Spread its towers apart when there are spare columns.
+  // Cells are roughly twice as tall as they are wide. Each cube occupies
+  // two columns per row, including its sloping top and bottom edges.
   const radius = Math.min(10, Math.floor((width - 4) / 6), Math.floor(height / 3))
   if (radius < 3) return
   const step = Math.min(radius + Math.round(radius * 0.4), Math.floor((width - 2 * radius) / 4))
-  const rise = radius + Math.floor(radius / 3)
+  const rise = Math.floor(2 * radius / 3)
+  const capHeight = Math.ceil(radius / 2)
   const heights = formations[(chatKey - 1) % formations.length]
   const columns = heights.map((levels, i) => {
     const x = i % 3, y = Math.floor(i / 3)
-    return { levels, x: (x - y) * step, y: Math.floor((x + y) * radius / 2), delay: 2 * x }
+    return { levels, x: (x - y) * step, y: Math.round((x + y) * radius / 4), delay: 2 * x }
   }).filter(c => c.levels).sort((a, b) => a.y - b.y)
 
   const w = 4 * step + 2 * radius
   const top = Math.min(...columns.map(c => c.y - (c.levels - 1) * rise))
-  const bottom = Math.max(...columns.map(c => c.y)) + 2 * radius
-  const h = Math.ceil((bottom - top) / 2)
-  const pixels = new Uint8Array(w * h * 2)
+  const bottom = Math.max(...columns.map(c => c.y)) + radius
+  const h = bottom - top
+  const cells = new Uint8Array(w * h)
   for (const column of columns) {
     for (let level = 0; level < column.levels; level++) {
       // The base is visible immediately. Upper blocks accelerate into place.
       const delay = column.delay + (level - 1) * 4
       const progress = Math.min(1, Math.max(0, (frame - delay) / 10))
       const rest = column.y - top - level * rise
-      const y = level === 0 ? rest : Math.round((rest + 2 * radius) * progress ** 2) - 2 * radius
-      const light = level === column.levels - 1 && column.y >= radius ? 6 : 5
+      const y = level === 0 ? rest : Math.round((rest + radius) * progress ** 2) - radius
+      const light = level === column.levels - 1 && column.y >= radius / 2 ? 6 : 5
       for (let u = -radius; u < radius; u++) {
         const col = w / 2 + column.x + u
-        const inset = Math.floor((Math.abs(u + 0.5) + radius % 2) / 2)
+        const inset = Math.round(Math.abs(u + 0.5) / 4)
         const side = u < 0 ? light - 2 : light - 4
-        for (let v = inset; v < 2 * radius - inset; v++) {
-          if (y + v >= 0) pixels[(y + v) * w + col] = v < radius - inset ? light : side
+        for (let v = inset; v < radius - inset; v++) {
+          if (y + v >= 0) cells[(y + v) * w + col] = v < capHeight - inset ? light : side
         }
       }
     }
   }
 
-  // Pack two pixel rows into each terminal row. Merge adjacent equal colors
-  // so an animation frame updates one text buffer instead of hundreds of nodes.
+  // Fill the entire cell, including any space above and below the glyph.
+  // Merge runs of one color to keep each frame in a single text buffer.
   const chunks: TextChunk[] = []
-  for (let y = 0; y < 2 * h; y += 2) {
+  for (let y = 0; y < h; y++) {
     for (let x = 0; x < w; x++) {
-      const upper = pixels[y * w + x], lower = pixels[(y + 1) * w + x]
-      const fg = shades[upper], bg = shades[lower]
-      const glyph = upper === lower ? (upper ? "█" : " ") : "▀"
+      const shade = cells[y * w + x]
+      const color = shades[shade]
+      const glyph = shade ? "█" : " "
       const last = chunks.at(-1)
-      if (last?.fg === fg && last.bg === bg) last.text += glyph
-      else chunks.push({ __isChunk: true, text: glyph, fg, bg })
+      if (last?.fg === color) last.text += glyph
+      else chunks.push({ __isChunk: true, text: glyph, fg: color, bg: color })
     }
-    if (y + 2 < 2 * h) chunks.push({ __isChunk: true, text: "\n" })
+    if (y + 1 < h) chunks.push({ __isChunk: true, text: "\n" })
   }
   return { width: w, height: h, content: new StyledText(chunks) }
 }

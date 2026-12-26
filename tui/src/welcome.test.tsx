@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { act } from "react"
 import { App } from "./app"
-import { landingFrame } from "./cubes"
+import { cubeArt, landingFrame } from "./cubes"
 import type { WorkerEvent, WorkerRequest } from "./protocol"
 import type { SetupState } from "./setup"
 
@@ -88,7 +88,7 @@ test("the first prompt shares the screen with live panels and yields to a transc
     expect(frame).toContain("test-model")
     expect(frame).toContain("Ctrl+N new")
     expect(frame).toContain("┏━━━━╸  ━━┳━━")
-    expect(frame).toContain("▀")
+    expect(frame).toContain("█")
     const row = frame.split("\n").findIndex(s => s.includes("┗━━━━╸"))
     expect(row).toBeGreaterThan(15)
     const cursor = app.captureSpans().lines[row].spans.find(s => s.text.trim() === "━━")
@@ -108,6 +108,19 @@ test("the first prompt shares the screen with live panels and yields to a transc
     expect(transcript).not.toContain("openai · test-model")
     expect(app.sent).toEqual([])
   } finally { await app.close() }
+})
+
+test("each colored cube cell stays solid when the terminal adds line spacing", () => {
+  for (const [width, height] of [[61, 47], [81, 33], [38, 9]]) {
+    for (const chat of [1, 2, 3, 4]) {
+      for (let frame = 0; frame <= landingFrame; frame++) {
+        const art = cubeArt(width, height, chat, frame)!
+        const cells = art.content.chunks.filter(chunk => chunk.text.trim())
+        expect(cells.length).toBeGreaterThan(0)
+        expect(cells.every(chunk => chunk.fg === chunk.bg && chunk.bg!.toInts()[0] > 0)).toBe(true)
+      }
+    }
+  }
 })
 
 test("the cube drop pauses in the sidebar and releases its timer after landing", async () => {
@@ -132,7 +145,7 @@ test("the cube drop pauses in the sidebar and releases its timer after landing",
       })
       expect(stop).toHaveBeenCalledWith(start.mock.results[resumed].value)
       await app.renderOnce()
-      const picture = (frame: string) => frame.split("\n").filter(line => line.includes("▀")).map(line => line.slice(25, 124))
+      const picture = (frame: string) => frame.split("\n").filter(line => line.includes("█")).map(line => line.slice(25, 124))
       expect(picture(app.captureCharFrame())).not.toEqual(picture(first))
     } finally { await app.close() }
   } finally {
@@ -151,14 +164,14 @@ test("the orange stacks vary between new chats and stay with the draft across fo
     act(() => app.resize(80, 24))
     const picture = (frame: string) => frame.split("\n").slice(0, 18).map(row => row.slice(22)).join("\n")
     const first = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
-    expect(first).toContain("▀")
+    expect(first).toContain("█")
     expect(app.captureSpans().lines.some(line => line.spans.some(span =>
-      span.text.includes("▀") && span.fg.toInts()[0] === 255 && span.bg.toInts()[0] > 0))).toBe(true)
+      span.text.includes("█") && span.fg.toInts()[0] === 255 && span.bg.toInts()[0] > 0))).toBe(true)
     await app.mockInput.typeText("Keep this draft")
     await app.waitForFrame(f => f.includes("■ Keep this draft"))
     act(() => app.mockInput.pressKey("\x0e"))
     const next = picture(await app.waitForFrame(f => f.includes("■ Message Cipher")))
-    expect(next).toContain("▀")
+    expect(next).toContain("█")
     expect(next).not.toBe(first)
     act(() => app.mockInput.pressKey("\x02"))
     act(() => app.mockInput.pressKey("END"))
@@ -178,7 +191,7 @@ test("narrow welcome keeps the folder name and the input in view", async () => {
   try {
     act(() => app.resize(40, 18))
     const frame = await app.waitForFrame(f => f.includes("C I P H E R"))
-    expect(frame).toContain("▀")
+    expect(frame).toContain("█")
     expect(frame).toMatch(/openai · test-model +….*\/cipher/)
     expect(frame).toContain("■ Message Cipher")
     expect(frame).toContain("^N new")
