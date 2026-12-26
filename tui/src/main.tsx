@@ -1,5 +1,6 @@
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
+import { earlyInput } from "./early-input"
 import { checkSettings, setupRequest } from "./setup-request"
 import { checkoutPreview, deferredWorker, errorText, preloadHistory, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
@@ -38,9 +39,24 @@ async function main() {
   // Read local settings while OpenTUI loads. Preview never starts a Python process.
   const startup = values.preview ? undefined : checkSettings(requestFor(workspace))
   const history = startup && preloadHistory((folder, offset, toEnd) => savedChats(projectRoot, folder, offset, toEnd), workspace, startup.status, values.execution)
-  const [{ createCliRenderer }, { createRoot }, { Bootstrap }] = await Promise.all([
-    import("@opentui/core"), import("@opentui/react"), import("./bootstrap"),
-  ])
+  const editor = values.preview ? undefined : earlyInput(workspace)
+  async function loadRenderer() {
+    // Give already queued terminal input a turn before loading native modules.
+    if (editor) await Bun.sleep(1)
+    const modules = await Promise.all([
+      import("@opentui/core"), import("@opentui/react"), import("./bootstrap"),
+    ])
+    if (editor) {
+      await Bun.sleep(1)
+      // Never let the tail of a bracketed paste become commands in the TUI.
+      await editor.finishPaste()
+    }
+    return modules
+  }
+  let cancelled = false
+  const [{ createCliRenderer }, { createRoot }, { Bootstrap }] =
+    await loadRenderer().finally(() => { cancelled = editor?.stop() ?? false })
+  if (cancelled) { startup?.controller.abort(); return }
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
   renderer.once("destroy", () => root.unmount())
@@ -51,6 +67,7 @@ async function main() {
     <Bootstrap
       requestFor={requestFor}
       startup={startup}
+      earlyDraft={editor?.draft}
       execution={values.execution}
       workspace={workspace}
       history={history}

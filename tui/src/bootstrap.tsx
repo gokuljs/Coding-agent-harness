@@ -1,4 +1,4 @@
-import { statSync } from "node:fs"
+import { startDraft } from "./early-input"
 import type { TextareaRenderable } from "@opentui/core"
 import { useKeyboard } from "@opentui/react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -18,21 +18,13 @@ interface BootstrapProps {
   workerFor: WorkerFactory
   requestFor: (workspace: string) => SetupRequest
   startup?: ReturnType<typeof checkSettings>
+  earlyDraft?: ReturnType<typeof startDraft>
   connectSandbox?: (workspace: string) => SandboxConnection
   history?: History
   resume?: string
   execution?: ExecutionMode
   onExit: () => void
   devLogPath?: string
-}
-
-function startDraft(workspace: string) {
-  let identity: [string, string] = ["", ""]
-  try {
-    const { dev, ino } = statSync(workspace, { bigint: true })
-    identity = [String(dev), String(ino)]
-  } catch { /* Keep typing available, but never send to an unvalidated directory. */ }
-  return { text: "", nextText: "", submitted: false, sessions: false, identity }
 }
 
 function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<typeof startDraft>; error: string; retry?: () => void; exit: () => void; resetting?: boolean }) {
@@ -80,9 +72,9 @@ function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<
   )
 }
 
-export function Bootstrap({ requestFor, workspace, workerFor, execution, connectSandbox, startup, ...props }: BootstrapProps) {
+export function Bootstrap({ requestFor, workspace, workerFor, execution, connectSandbox, startup, earlyDraft, ...props }: BootstrapProps) {
   const request = useMemo(() => requestFor(workspace), [workspace, requestFor])
-  const draft = useMemo(() => startDraft(workspace), [workspace])
+  const draft = useMemo(() => earlyDraft ?? startDraft(workspace), [workspace, earlyDraft])
   const firstCheck = useRef(startup)
   const [attempt, setAttempt] = useState(0)
   const [error, setError] = useState("")
