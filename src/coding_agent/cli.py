@@ -28,7 +28,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     models.add_argument("--resume", metavar="SESSION_ID", default=argparse.SUPPRESS,
                         help="List models from this session's provider.")
     models.add_argument("--provider", help="Override CODING_AGENT_PROVIDER for this lookup.")
-    run = commands.add_parser("run", help="Run one coding task without interactive prompts.")
+    run = commands.add_parser("run", help="Run one coding task without interactive prompts.",
+                              description="Run in an isolated workspace and apply safe, conflict-free edits. "
+                              "If no check applies, even edits to existing files can succeed with a warning "
+                              "and verification=unverified. Failed or unavailable required checks prevent "
+                              "automatic writes. Use --output json to inspect applied_files and pending_changes.")
     run.add_argument("prompt")
     run.add_argument("--resume", metavar="SESSION_ID", default=argparse.SUPPRESS)
     run.add_argument("-w", "--workspace", default=argparse.SUPPRESS)

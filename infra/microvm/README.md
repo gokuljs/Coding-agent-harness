@@ -12,7 +12,7 @@ Shell image settings take precedence over private settings. The checkout's `.env
 
 Selecting an image leaves project uploads off until you grant permission. Cipher checks the grant again before sending files. Linked sessions share that project permission for the approved destination. Each session uses its own guest. Unattended runs require an existing grant.
 
-Use **Revoke project uploads** to block new uploads across destinations. Files already sent stay in their guests. Before closing a chat, use `/apply` there to review any guest changes you want to keep. Resuming a conversation cannot restore an expired guest.
+Use **Revoke project uploads** to block new uploads across destinations. Files already sent stay in their guests. Cipher saves pending proposals locally for review with `/apply`. Resuming a conversation cannot restore other files from an expired guest.
 
 ## Deploy with the Terraform CLI
 
@@ -29,7 +29,7 @@ Build the runner ZIP from the repository root with `python3 sandbox/package.py /
 
 After deployment, configure Cipher with the `aws_region`, `microvm_image_arn`, and `microvm_image_version` outputs. The operator policy scopes MicroVM actions to the image. AWS authorizes passing network connectors without resource-level scoping, so that statement is scoped to the launch region.
 
-Set `CIPHER_MICROVM_REGION`, `CIPHER_MICROVM_IMAGE_ARN`, and `CIPHER_MICROVM_IMAGE_VERSION` from those outputs. Start Cipher with `./start.sh --execution microvm --workspace /path/to/project`. Type `/apply` to review the patch before applying it locally.
+Set `CIPHER_MICROVM_REGION`, `CIPHER_MICROVM_IMAGE_ARN`, and `CIPHER_MICROVM_IMAGE_VERSION` from those outputs. Start Cipher with `./start.sh --execution microvm --workspace /path/to/project`. Eligible changes apply automatically under the [publication rules](../../APPROVALS.md#what-reaches-your-folder). Type `/apply` to review a pending patch.
 
 ## Isolated guest commands
 

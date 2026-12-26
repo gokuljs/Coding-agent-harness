@@ -36,6 +36,14 @@ class RunCommand(unittest.TestCase):
         self.assertEqual(errors.getvalue(), "")
         return code, output.getvalue()
 
+    def test_run_help_explains_automatic_writes_and_unverified_success(self):
+        output = io.StringIO()
+        with redirect_stdout(output), self.assertRaises(SystemExit) as result:
+            cli.main(["run", "--help"])
+        self.assertEqual(result.exception.code, 0)
+        for term in ("existing files", "verification=unverified", "applied_files", "pending_changes"):
+            self.assertIn(term, " ".join(output.getvalue().split()))
+
     def test_override_uses_existing_engine_without_stdin(self):
         code, text = self.invoke("inspect", "--provider", "openrouter", "--model", "team/model")
         self.assertEqual(code, 0, text)
