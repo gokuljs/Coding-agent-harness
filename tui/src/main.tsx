@@ -38,13 +38,16 @@ async function main() {
   // Read local settings while OpenTUI loads. Preview never starts a Python process.
   const startup = values.preview ? undefined : checkSettings(requestFor(workspace))
   const history = startup && preloadHistory(folder => savedChats(projectRoot, folder), workspace, startup.status, values.execution)
-  const [{ createCliRenderer }, { createRoot }, { Bootstrap }, { Preview }] = await Promise.all([
-    import("@opentui/core"), import("@opentui/react"), import("./bootstrap"), import("./preview"),
+  const [{ createCliRenderer }, { createRoot }, { Bootstrap }] = await Promise.all([
+    import("@opentui/core"), import("@opentui/react"), import("./bootstrap"),
   ])
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
   renderer.once("destroy", () => root.unmount())
-  root.render(values.preview ? <Preview onExit={() => renderer.destroy()} /> :
+  if (values.preview) {
+    const { Preview } = await import("./preview")
+    root.render(<Preview onExit={() => renderer.destroy()} />)
+  } else root.render(
     <Bootstrap
       requestFor={requestFor}
       startup={startup}

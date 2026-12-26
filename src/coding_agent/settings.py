@@ -8,8 +8,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from dotenv import dotenv_values
-
 
 CHECKOUT = Path(__file__).resolve().parents[2]
 KEYS = {
@@ -130,6 +128,8 @@ def destination(provider: str, endpoint: str = "", region: str = "") -> str:
 
 
 def _legacy() -> dict[str, str]:
+    from dotenv import dotenv_values
+
     # A checkout cannot grant trace export, guest access, trust or network permissions.
     return {
         name: value
