@@ -14,7 +14,7 @@ Use **Tab** to reach the agents. A pending review comes first in the tab order. 
 
 ## Try the layout offline
 
-Run `./start.sh --preview` to try an upload review without a model call or file upload. Press **Ctrl+G** to inspect the sample diff, then **Esc** to return. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the review. **Ctrl+C** exits.
+Run `./start.sh --preview` to try an upload review without a model call or file upload. At 108×24 or larger, press **F2**, then **Tab** twice to move past the pending review to the agents. Press **Enter** to inspect the tester and **↓** to inspect the editor. Press **F2** to hide Activity. Press **Ctrl+G** to inspect the sample diff, then **Esc** to return. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the review. **Ctrl+C** exits.
 
 New chats cycle through four mountain sunsets with shifting clouds and reflections on the water. You can type while the sun rises. The animation pauses when a panel has focus and stops after about 1.4 seconds. Set `CIPHER_REDUCED_MOTION=1` for a still scene and a static activity indicator.
 

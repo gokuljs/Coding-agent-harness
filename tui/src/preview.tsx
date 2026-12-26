@@ -1,6 +1,6 @@
 import { useTerminalDimensions } from "@opentui/react"
 import { App } from "./app"
-import type { ChangedFile } from "./protocol"
+import type { Agent, ChangedFile } from "./protocol"
 import type { WorkerFactory } from "./sessions"
 import type { SetupState } from "./setup"
 
@@ -22,6 +22,12 @@ Project: /work/example
 Destination: arn:aws:lambda:us-east-1:123456789012:microvm-image:cipher-microvm · version 1.0 · AWS profile default credentials
 This includes non-ignored new files and future sessions in this project’s linked worktrees. AWS charges may apply. Revoke future uploads in /sandbox. Files already sent cannot be recalled.`
 
+const tester: Agent = {
+  type: "agent", prompt_id: "sample", id: "test", parent_id: "", role: "Tester",
+  assignment: "Check the cart tests", status: "waiting", detail: "Waiting for upload approval",
+  files: ["tests/cart.test.ts"], checks: [], elapsed_ms: 850, tokens: 160, cost: 0,
+}
+
 // Only the initial chat resumes the sample. New chats start empty.
 const offlineWorker: WorkerFactory = (workspace, id) => emit => {
   emit({ type: "status", phase: id ? "approval" : "idle" })
@@ -32,6 +38,12 @@ const offlineWorker: WorkerFactory = (workspace, id) => emit => {
     emit({ type: "context", model: setup.model, used: 1240, capacity: 16000, reserved: 4000,
       input_limit: 12000, estimated: true, breakdown: { conversation: 1240 } })
     emit({ type: "message", role: "user", text: "Fix the item count" })
+    emit({ type: "stage_started", kind: "tool", name: "edit", stage_id: "label" })
+    emit({ type: "stage_finished", stage_id: "label", duration_ms: 210, outcome: "completed" })
+    emit({ ...tester, id: "edit", role: "Editor", status: "completed", assignment: "Fix the cart label",
+      detail: "Handled singular and plural", files: [patch.path], checks: ["Type check passed"], tokens: 380 })
+    emit(tester)
+    emit({ type: "usage", prompt_id: "sample", tokens: 1460, model_cost: 0, infrastructure_cost: 0, elapsed_ms: 3400 })
     emit({ type: "message", role: "assistant", text: "I fixed the label. Can I run the tests?" })
     emit({ type: "approval_required", approval_id: "sample", name: "upload_project", details })
   }
@@ -53,6 +65,9 @@ const offlineWorker: WorkerFactory = (workspace, id) => emit => {
       } else if (request.type === "approval") {
         reviewing = false
         emit({ type: "approval_resolved", approval_id: request.approval_id })
+        emit(request.approved
+          ? { ...tester, status: "completed", detail: "Simulated checks passed", checks: ["Cart tests passed"] }
+          : { ...tester, status: "cancelled", detail: "Upload denied" })
         emit({ type: "status", phase: "idle" })
         emit({ type: "sandbox_status", status: "pending" })
         emit({ type: "message", role: "assistant", text: request.approved

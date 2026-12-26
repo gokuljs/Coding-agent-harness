@@ -60,6 +60,39 @@ test("the offline preview keeps the sample review and diff separate from new cha
   }
 })
 
+test("the offline preview lets you inspect the sample agents and see the decision take effect", async () => {
+  const terminal = await testRender(<Preview onExit={() => {}} />, { width: 108, height: 24, exitOnCtrlC: false })
+  const keys = terminal.mockInput
+  try {
+    const start = await terminal.waitForFrame(f => f.includes("Allow project"))
+    expect(start).not.toContain("ACTIVITY")
+    act(() => keys.pressKey("\x1bOQ"))
+    const panel = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
+    expect(panel).toMatch(/Tester +waiting/)
+    expect(panel).toMatch(/Editor +done/)
+    expect(panel).toContain("RECENT TOOLS")
+    expect(panel).toContain("Needs review")
+    act(() => keys.pressTab())
+    act(() => keys.pressTab())
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("tests/cart.test.ts"))
+    act(() => keys.pressArrow("down"))
+    await terminal.waitForFrame(f => f.includes("src/cart.ts"))
+    act(() => keys.pressKey("\x1bOQ"))
+    act(() => keys.pressTab())
+    await terminal.waitForFrame(f => f.includes("▸ Deny"))
+    act(() => keys.pressEnter())
+    await terminal.waitForFrame(f => f.includes("Upload denied"))
+    act(() => keys.pressKey("\x1bOQ"))
+    const denied = await terminal.waitForFrame(f => f.includes("ACTIVITY"))
+    expect(denied).toMatch(/Tester +cancelled/)
+    expect(denied).not.toContain("Needs review")
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
 for (const allow of [false, true]) {
   test(`the preview simulates ${allow ? "allowing" : "denying"} an upload`, async () => {
     const terminal = await testRender(<Preview onExit={() => {}} />, { width: 80, height: 24 })
