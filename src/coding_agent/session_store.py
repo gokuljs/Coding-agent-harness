@@ -9,7 +9,7 @@ import re
 import sqlite3
 import stat
 import time
-from contextlib import asynccontextmanager, closing, contextmanager
+from contextlib import ExitStack, asynccontextmanager, closing, contextmanager
 from pathlib import Path
 
 from .workspace_identity import SessionError, identity
@@ -37,24 +37,50 @@ def _check_id(session_id):
         raise SessionError("Invalid session ID.")
 
 
-@contextmanager
-def lifecycle(*, reset=False):
-    # The directory survives reset. Never replace a lock while another process holds it.
-    fd = os.open(directory(), os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW)
+def _lock(stack, fd, reset):
+    stack.callback(os.close, fd)
     try:
-        try:
-            fcntl.flock(fd, (fcntl.LOCK_EX if reset else fcntl.LOCK_SH) | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SessionError("Cipher is resetting or another session is still open.") from None
-        yield
-    finally:
-        os.close(fd)
+        fcntl.flock(fd, (fcntl.LOCK_EX if reset else fcntl.LOCK_SH) | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise SessionError("Cipher is resetting or another session is still open.") from None
 
 
 @contextmanager
-def session_lock(session_id):
+def lifecycle(*, reset=False, profile=False, workspace=None):
+    # Only stable paths participate. Replacing a locked settings file would
+    # silently drop protection for the next writer.
+    with ExitStack() as stack:
+        flags = os.O_DIRECTORY | os.O_RDONLY | os.O_NOFOLLOW
+        _lock(stack, os.open(directory(), flags), reset)
+        if profile:
+            from .feedback.permissions import TrustStore
+            from .settings import _folder
+
+            # Multiple state roots may share the same settings or trust grants.
+            # Never create an account directory just to look up chat history.
+            config = _folder(workspace)
+            if config.is_dir():
+                folder = os.open(config, flags)
+                stack.callback(os.close, folder)
+                info = os.fstat(folder)
+                if info.st_uid != os.getuid() or info.st_mode & 0o077:
+                    raise SessionError("Keep the Cipher configuration directory private (mode 0700).")
+                fd = os.open(".reset.lock", os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                             0o600, dir_fd=folder)
+                _lock(stack, fd, reset)
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.getuid():
+                    raise SessionError("Cannot lock shared Cipher settings.")
+            trust = TrustStore().directory
+            if trust.is_dir():
+                _lock(stack, os.open(trust, flags), reset)
+        yield
+
+
+@contextmanager
+def session_lock(session_id, workspace=None):
     _check_id(session_id)
-    with lifecycle():
+    with lifecycle(profile=True, workspace=workspace):
         fd = os.open(directory() / (session_id + ".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
         try:
             try:

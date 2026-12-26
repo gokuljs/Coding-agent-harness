@@ -2,6 +2,7 @@
 
 import fcntl
 import os
+import pwd
 import re
 import sqlite3
 import stat
@@ -62,16 +63,20 @@ def _targets(folder: Path, pattern: str, workspace: Path, stack: ExitStack):
         yield fd, name, info
 
 
+def _account_home() -> bool:
+    return Path.home().resolve() == Path(pwd.getpwuid(os.getuid()).pw_dir).resolve()
+
+
 def _reset(workspace: Path, *, legacy_only: bool) -> None:
     state = _state(workspace)
-    with session_store.lifecycle(reset=True), ExitStack() as stack:
+    with session_store.lifecycle(reset=True, profile=not legacy_only, workspace=workspace), ExitStack() as stack:
         targets = list(_targets(state / "sessions", rf"{_ID}\.(?:json|lock)", workspace, stack))
         if not legacy_only:
             targets.extend(_targets(state / "store", _STORE, workspace, stack))
             targets.extend(_targets(state / "recordings", rf"{_ID}\.(?:json|partial)", workspace, stack))
             trust = TrustStore().directory
-            _guard(trust, workspace)
-            if trust.is_dir():
+            if _account_home() and trust.is_dir():
+                _guard(trust, workspace)
                 for folder in trust.iterdir():
                     if re.fullmatch(_HASH, folder.name):
                         targets.extend(_targets(folder, _HASH, workspace, stack))
@@ -112,9 +117,11 @@ def reset_warning(workspace: Path) -> str:
                 count = None
     warning = ("Could not count pending changes." if count is None else
                f"Pending changes in {count} chat{'s' if count != 1 else ''}.")
+    trust = ("Reset also clears account verification trust." if _account_home() else
+             "Account verification trust stays in place under an alternate HOME.")
     return (
         f"{warning} Unapplied edits will be lost. "
         "Reset removes all local chats, old JSON chats, default recordings, settings, saved keys, "
-        "upload permissions and verification trust. Project files, Git worktrees and branches, skills, "
+        f"and upload permissions. {trust} Project files, Git worktrees and branches, skills, "
         "custom recordings, Terraform state, shell credentials and AWS resources stay in place."
     )

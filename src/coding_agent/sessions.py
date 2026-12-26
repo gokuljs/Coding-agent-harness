@@ -193,7 +193,7 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
     session_id = uuid4().hex if resume is None else resume
     root = Path(workspace or ".").resolve()
     store.directory(root)
-    with store.session_lock(session_id):
+    with store.session_lock(session_id, root):
         if resume is not None:
             data = read_snapshot(session_id)
             if workspace is not None and Path(workspace).resolve() != data.workspace:

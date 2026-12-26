@@ -66,6 +66,27 @@ class ResetTests(unittest.TestCase):
         self.assertTrue(all(p.read_text() == "keep safe" for p in kept))
         self.assertEqual(session_store.summaries(), [])
 
+    def test_reset_protects_shared_settings_and_grants_across_state_roots(self):
+        other = Path.home() / "other"
+        with session_store.session_lock(self.key), patch.dict(os.environ, XDG_STATE_HOME=str(other)):
+            with self.assertRaisesRegex(ValueError, "session"):
+                reset.reset_all(self.workspace)
+        grant = self.file(self.trust / ("b" * 64) / ("c" * 64))
+        with session_store.session_lock(self.key), patch.dict(os.environ, XDG_STATE_HOME=str(other),
+                                                              XDG_CONFIG_HOME=str(other / "config")):
+            with self.assertRaisesRegex(ValueError, "session"):
+                reset.reset_all(self.workspace)
+        self.assertTrue(grant.exists())
+        self.assertTrue(settings.read_profile(self.workspace))
+
+    def test_alternate_home_cannot_clear_account_verification_grants(self):
+        grant = self.file(self.trust / ("b" * 64) / ("c" * 64))
+        with patch.dict(os.environ, HOME=str(Path.home() / "other")):
+            self.assertIn("alternate HOME", reset.reset_warning(self.workspace))
+            reset.reset_all(self.workspace)
+        self.assertTrue(grant.exists())
+        self.assertFalse(self.database.exists())
+
     def test_legacy_only_preserves_current_history_profile_and_worktree(self):
         linked = self.file(self.legacy.parent / f"worktree-{self.key}/app")
         reset.clean_legacy(self.workspace)
@@ -80,6 +101,12 @@ class ResetTests(unittest.TestCase):
         self.assertFalse((Path.home() / "fresh").exists())
 
     def test_rejects_storage_inside_the_selected_project(self):
+        config = self.workspace / "cipher"
+        config.mkdir(mode=0o700)
+        with patch.dict(os.environ, XDG_CONFIG_HOME=str(self.workspace)):
+            with self.assertRaises(ValueError):
+                reset.reset_all(self.workspace)
+        self.assertEqual(list(config.iterdir()), [])
         path = self.file(self.workspace / "cipher/sessions" / self.legacy.name)
         with patch.dict(os.environ, XDG_STATE_HOME=str(self.workspace)):
             for operation in (reset.reset_all, reset.clean_legacy):

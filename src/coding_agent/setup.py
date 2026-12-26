@@ -97,7 +97,7 @@ def _trace_options(request, env):
 async def handle(request: dict) -> dict:
     if request.get("action") in ("save", "trace"):
         from .session_store import lifecycle
-        with lifecycle():
+        with lifecycle(profile=True, workspace=Path(_field(request, "workspace")).resolve()):
             return await _handle(request)
     return await _handle(request)
 

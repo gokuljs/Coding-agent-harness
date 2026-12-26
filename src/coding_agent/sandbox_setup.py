@@ -80,7 +80,7 @@ class Sandbox:
     def handle(self, request):
         if request["action"] in ("local", "allow", "revoke", "save", "plan", "apply"):
             from .session_store import lifecycle
-            with lifecycle():
+            with lifecycle(profile=True, workspace=self.workspace):
                 return self._handle(request)
         return self._handle(request)
 
