@@ -110,11 +110,17 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.error_type, "TaskBlocked")
         self.assertIn("Git", result.message)
 
-    async def test_unavailable_verification_still_applies_changes(self):
-        result = await self.perform(ToolCallPart("write", {"path": "module.py", "content": "x = 1"}))
-        self.assertEqual((result.error_type, result.verification), ("VerificationIncomplete", "unverified"))
+    async def test_no_applicable_check_completes_new_files_and_regular_edits(self):
+        (self.root / "existing.py").write_text("before")
+        result = await self.perform(
+            ToolCallPart("write", {"path": "module.py", "content": "x = 1"}),
+            ToolCallPart("write", {"path": "existing.py", "content": "after"}),
+        )
+        self.assertEqual((result.outcome, result.error_type), ("completed", None), result.message)
+        self.assertEqual((result.verification, result.files_modified), ("unverified", 2))
+        self.assertIn("No applicable", result.message)
         self.assertEqual((self.root / "module.py").read_text(), "x = 1")
-        self.assertEqual(result.files_modified, 1)
+        self.assertEqual((self.root / "existing.py").read_text(), "after")
 
     async def test_exhausted_repairs_preserve_the_original_workspace(self):
         with patch.object(self.session, "_repair_stop", return_value=True):
@@ -127,9 +133,14 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.session, "_verify_completion", return_value=verdict):
             result = await self.perform(ToolCallPart("write", {"path": "module.py", "content": "agent"}))
         self.assertEqual((result.outcome, result.files_modified), ("failed", 0))
+        self.assertEqual((result.error_type, result.verification), ("VerificationIncomplete", "unverified"))
         self.assertFalse((self.root / "module.py").exists())
 
     async def test_unverified_patch_does_not_replace_a_concurrent_edit(self):
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(self.base / "state")))
+        self.session.restore_proposal("4" * 32)
+        (self.root / "module.py").write_text("before")
+
         async def conflict():
             (self.root / "module.py").write_text("user edit")
             return Verdict("unverified", "No applicable check", no_applicable_check=True)
@@ -137,6 +148,8 @@ class Unattended(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.session, "_verify_completion", conflict):
             result = await self.perform(ToolCallPart("write", {"path": "module.py", "content": "agent"}))
         self.assertEqual((result.error_type, result.files_modified), ("PublicationFailed", 0))
+        self.assertIsNotNone(self.session.proposal)
+        self.assertIn("+agent", self.session.proposal.preview)
         self.assertEqual((self.root / "module.py").read_text(), "user edit")
 
     async def test_invalid_workspace_prevents_publication(self):
@@ -174,10 +187,13 @@ class GuestPublication(GuestCase):
 
     async def test_unverified_guest_cannot_publish_an_unexpected_patch_after_a_read(self):
         session, _ = await self.prepare_guest(ToolCallPart("read", {"path": "code"}), isolated=False)
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(self.host.parent / "state")))
+        session.restore_proposal("6" * 32)
         (self.runner.root / "code").write_text("unexpected change")
         result = await session.run_prompt("read code")
         self.assertEqual((result.error_type, result.files_modified), ("PublicationFailed", 0))
         self.assertIn(ISOLATION_REQUIRED, result.message)
+        self.assertTrue(session.proposal.blocked)
         self.assertEqual((self.host / "code").read_text(), "original")
 
     async def test_unverified_guest_cannot_write_or_auto_approve(self):
@@ -198,7 +214,7 @@ class GuestPublication(GuestCase):
         self.assertFalse(self.runner.calls)
 
     async def test_guest_cannot_change_files_after_verification(self):
-        session, _ = await self.prepare_guest()
+        session, _ = await self.prepare_guest(ToolCallPart("write", {"path": "code", "content": "change"}))
 
         async def late_change():
             write = await self.main.prepare("write", {"path": "note.md", "content": "late"})
@@ -210,6 +226,28 @@ class GuestPublication(GuestCase):
         self.assertEqual((result.error_type, result.files_modified), ("PublicationFailed", 0))
         self.assertIn("changed after verification", result.message)
         self.assertFalse((self.host / "note.md").exists())
+        self.assertEqual((self.host / "code").read_text(), "original")
+
+    async def test_isolated_guest_can_publish_observed_edits_without_an_applicable_check(self):
+        session, events = await self.prepare_guest(ToolCallPart("write", {"path": "code", "content": "change"}))
+        result = await session.run_prompt("edit code")
+        self.assertEqual((result.outcome, result.error_type), ("completed", None), result.message)
+        self.assertEqual((result.verification, result.files_modified), ("unverified", 1))
+        self.assertEqual((self.host / "code").read_text(), "change")
+        self.assertFalse(any(e["type"] == "approval_required" for e in events))
+        self.assertIsNone(await self.main.review_patch())
+
+    async def test_missing_guest_check_preserves_host_and_proposal(self):
+        session, _ = await self.prepare_guest(ToolCallPart("write", {"path": "code", "content": "change"}))
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=str(self.host.parent / "state")))
+        session.restore_proposal("5" * 32)
+        with patch.object(session, "_verify_completion", return_value=Verdict("unverified", "pytest unavailable")):
+            result = await session.run_prompt("edit code")
+        self.assertEqual((result.outcome, result.error_type), ("failed", "VerificationIncomplete"), result.message)
+        self.assertEqual((result.verification, result.files_modified), ("unverified", 0))
+        self.assertEqual((self.host / "code").read_text(), "original")
+        self.assertIsNotNone(session.proposal)
+        self.assertIn("+change", session.proposal.preview)
 
     async def test_verified_guest_publishes_before_shutdown(self):
         session, events = await self.prepare_guest()

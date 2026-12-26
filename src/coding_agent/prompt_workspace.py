@@ -15,6 +15,20 @@ if TYPE_CHECKING:
     from .agent import AgentSession
 
 
+def review_reason(files, verdict, *, unattended, removes_directories=False):
+    """Both local and guest changes must satisfy the same publication policy."""
+    if not verdict:
+        return "No verification decision for these files."
+    if verdict.action != "pass" and not verdict.no_applicable_check:
+        return verdict.detail or "Verification incomplete."
+    if removes_directories or any(not c.after or c.after.kind != "file" or
+                                  (c.before and c.before.kind != "file") for c in files._changes):
+        return "Deletions and link changes need review."
+    if verdict.no_applicable_check and not unattended and any(c.before for c in files._changes):
+        return verdict.detail
+    return ""
+
+
 @dataclass
 class PendingPatch:
     workspace: TaskWorkspace
@@ -83,10 +97,13 @@ class PromptWorkspace:
             if not self.retained:
                 self.work.close()
 
-    async def publish(self, session: "AgentSession", reason: str = "") -> str:
+    async def publish(self, session: "AgentSession", reason: str = "", *, verdict=None) -> str:
         patch = await _blocking(self.work.changes)
         if patch.empty:
             return ""
+        if not reason and (session.saved_id or session.unattended):
+            reason = review_reason(patch._files, verdict, unattended=session.unattended,
+                                   removes_directories=bool(patch._removed))
         if session._steering or session._closed:
             reason = reason or "Publication interrupted."
         session.remember_patch(patch._files, reason or "Publication interrupted or declined.", local=patch)

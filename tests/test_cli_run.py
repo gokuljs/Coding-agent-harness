@@ -14,6 +14,7 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.usage import RequestUsage
 
 from coding_agent import cli, worker
+from coding_agent.feedback.verification import Verdict
 from coding_agent.sessions import open_session, read_snapshot
 
 
@@ -121,19 +122,60 @@ class RunCommand(unittest.TestCase):
         self.assertEqual(code, 5)
         self.assertIn("Missing spec", text)
 
-    def test_single_result_with_unverified_changes(self):
-        self.request.side_effect = [
-            ModelResponse([ToolCallPart("write", {"path": "module.py", "content": "value = 1"})]),
-            ModelResponse([TextPart("Done")]),
-        ]
-        code, output = self.invoke("make changes", "--output", "json")
-        result = json.loads(output)
-        self.assertEqual((code, result["verification"], result["status"]), (3, "unverified", "unverified"))
-        self.assertEqual(result["files_modified"], 1)
-        self.assertTrue((self.workspace / "module.py").is_file())
-        self.assertNotEqual(result["session_id"], result["run_id"])
-        self.assertIn("cost_usd", result)
-        self.assertIn("duration_ms", result)
+    def test_no_applicable_check_applies_new_and_existing_files_with_a_warning(self):
+        for mode in ("text", "json", "stream-json"):
+            with self.subTest(output=mode):
+                new = self.workspace / f"new_{mode}.py"
+                existing = self.workspace / f"existing_{mode}.py"
+                existing.write_text("value = 0")
+                self.request.side_effect = [
+                    ModelResponse([
+                        ToolCallPart("write", {"path": new.name, "content": "value = 1"}),
+                        ToolCallPart("write", {"path": existing.name, "content": "value = 2"}),
+                    ]),
+                    ModelResponse([TextPart("Done")]),
+                ]
+                code, output = self.invoke("make changes", "--output", mode)
+                self.assertEqual(code, 0, output)
+                self.assertEqual(new.read_text(), "value = 1")
+                self.assertEqual(existing.read_text(), "value = 2")
+                if mode == "text":
+                    self.assertIn("completed · 2 files changed · verification unverified", output)
+                    self.assertIn("Done", output)
+                    self.assertRegex(output, r"Warning.*Unverified.*No applicable verification")
+                    continue
+                result = json.loads(output if mode == "json" else output.splitlines()[-1])
+                if mode == "stream-json":
+                    self.assertEqual(result["type"], "completed")
+                self.assertEqual((result["status"], result["verification"]), ("completed", "unverified"))
+                self.assertIn("Done", result["result"])
+                self.assertRegex(result["result"], r"Warning.*Unverified.*No applicable verification")
+                self.assertEqual(result["files_modified"], 2)
+                self.assertFalse(result["pending_changes"])
+                self.assertNotEqual(result["session_id"], result["run_id"])
+                self.assertIn("cost_usd", result)
+                self.assertIn("duration_ms", result)
+
+    def test_required_check_failure_keeps_unapplied_changes_for_review(self):
+        existing = self.workspace / "existing.py"
+        existing.write_text("value = 0")
+        for action, detail, mode in (("blocked", "tests failed", "json"),
+                                     ("unverified", "tests unavailable", "stream-json")):
+            with self.subTest(action=action):
+                self.request.side_effect = [
+                    ModelResponse([ToolCallPart("write", {"path": existing.name, "content": "value = 1"})]),
+                    ModelResponse([TextPart("Done")]),
+                ]
+                with patch("coding_agent.agent.AgentSession._verify_completion", return_value=Verdict(action, detail)):
+                    code, output = self.invoke("make changes", "--output", mode)
+                result = json.loads(output if mode == "json" else output.splitlines()[-1])
+                self.assertNotEqual(code, 0, output)
+                if mode == "stream-json":
+                    self.assertEqual(result["type"], "failed")
+                self.assertTrue(result["pending_changes"])
+                self.assertEqual(result["files_modified"], 0)
+                self.assertIn(detail, result["result"])
+                self.assertEqual(existing.read_text(), "value = 0")
 
     def test_stream_contains_progress_but_no_raw_tool_data(self):
         (self.workspace / "note.md").write_text("private contents")

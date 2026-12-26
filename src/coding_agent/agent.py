@@ -53,7 +53,7 @@ from coding_agent.local_services import LocalServices
 from coding_agent.microvm import IsolationUnavailable
 from coding_agent.microvm_policy import ISOLATION_REQUIRED
 from coding_agent import recovery, session_store
-from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace
+from coding_agent.prompt_workspace import PendingPatch, PromptWorkspace, review_reason
 from coding_agent.recording import serialize_model_request, serialize_model_response
 from coding_agent.spending import BudgetExceeded
 from coding_agent.supervisor import Supervisor
@@ -1090,6 +1090,9 @@ class AgentSession:
         except (RuntimeError, KeyError, TypeError):
             return Verdict("unverified", "Could not confirm the current workspace contents.", unsafe_workspace=True)
         verdict = assess(engine, checks)
+        if self.saved_id and verdict.action == "pass" and not verdict.detail:
+            # Documentation-only edits have no required checks either.
+            return Verdict("unverified", "No applicable verification was available.", no_applicable_check=True)
         if verdict.action == "blocked":
             if engine.repair_attempts >= engine.max_repair_attempts:
                 return Verdict("blocked", f"Stopped after {engine.repair_attempts} repair attempts. {verdict.detail}")
@@ -1111,34 +1114,38 @@ class AgentSession:
         if not getattr(self._tools, "automatic_ready", False):
             raise ActionBlocked(getattr(self._tools, "isolation_error", ISOLATION_REQUIRED))
 
-    async def _publish_unattended(self, verdict: Verdict | None, answer: str = ""):
-        """Finish both successful and unverified patches before sandbox teardown."""
-        failed = verdict is not None and verdict.action != "pass"
-        if verdict and (failed or verdict.detail):
-            self.result.verification = {"pass": "passed", "blocked": "failed",
-                                        "unverified": "unverified"}[verdict.action]
+    async def _publish_result(self, verdict: Verdict | None, answer: str = ""):
+        """Settle the checked bytes before closing either kind of workspace."""
+        failed = verdict is not None and verdict.action != "pass" and not verdict.no_applicable_check
+        if self.unattended:
+            if verdict and (verdict.action != "pass" or verdict.detail):
+                self.result.verification = {"pass": "passed", "blocked": "failed",
+                                            "unverified": "unverified"}[verdict.action]
+        else:
+            self.result.verification = verdict.action if verdict else "not_required"
+        held = ""
         try:
             if self._supervisor and self._supervisor.conflicts:
                 raise ActionBlocked("Unresolved specialist conflict.")
             if verdict and verdict.unsafe_workspace:
                 raise ActionBlocked(verdict.detail)
-            if failed and not verdict.no_applicable_check:
-                if self._workspace and self.saved_id:
-                    await self._workspace.publish(self, verdict.detail)
-                raise ActionBlocked(verdict.detail)
             if self._workspace:
-                await self._workspace.publish(self)
+                held = await self._workspace.publish(self, verdict=verdict)
             elif self._review_patch and getattr(self._tools, "vm_id", None):
-                # A read-only request can finish once the guest snapshot confirms no changes.
                 patch = await self._review_patch()
                 if patch:
-                    self.remember_patch(patch.patch, "Guest changes awaiting review.",
+                    reason = review_reason(patch.patch, verdict, unattended=self.unattended)
+                    self.remember_patch(patch.patch, reason or "Guest changes awaiting review.",
                                         blocked=not self._tools.automatic_ready)
                     self._require_unattended_guest()
                     if not self.verification or patch.snapshot != self.verification.observed_files:
                         raise ActionBlocked("The MicroVM workspace changed after verification.")
-                    await self.publish_patch(patch.apply)
-                    self.result.files_modified = patch.file_count
+                    if reason:
+                        held = "Use /apply to review saved guest changes."
+                    else:
+                        await self.publish_patch(patch.apply)
+                        self.result.files_modified = patch.file_count
+                        self._publication("applied", patch.patch._changes, verified=verdict.action == "pass")
         except BudgetExceeded:
             raise
         except (OSError, ValueError, RuntimeError) as error:
@@ -1147,12 +1154,21 @@ class AgentSession:
             if isinstance(self._history[-1], ModelResponse):
                 self._history[-1] = ModelResponse(parts=[TextPart(message)])
             return "failed", "PublicationFailed"
-        if failed:
-            answer = f"Verification {self.result.verification}. {verdict.detail}"
-            if isinstance(self._history[-1], ModelResponse):
-                self._history[-1] = ModelResponse(parts=[TextPart(answer)])
+        if self._steering:
+            return None
+        if failed or held:
+            detail = verdict.detail if verdict else "No verification decision."
+            answer = f"Unverified · {detail} {held}".strip()
+        elif verdict and verdict.no_applicable_check:
+            answer += f"\n\nWarning · Unverified. {verdict.detail}"
+        elif not self.unattended and verdict and verdict.detail:
+            answer += f"\n\nVerification · {verdict.detail}"
+        if (failed or held or (verdict and verdict.no_applicable_check)) and isinstance(self._history[-1], ModelResponse):
+            self._history[-1] = ModelResponse(parts=[TextPart(answer)])
         self._message("assistant", answer)
-        return ("failed", "VerificationIncomplete") if failed else ("completed", None)
+        if held and not failed and not (verdict and verdict.no_applicable_check):
+            return "failed", "PublicationFailed"
+        return ("failed", "VerificationIncomplete") if failed or held else ("completed", None)
 
     async def _run(self, prompt: str) -> tuple[Literal["completed", "failed"], str | None]:
         self._argument_errors.clear()
@@ -1198,8 +1214,12 @@ class AgentSession:
                             if self._meter:
                                 self._meter.reset()
                             continue
-                    if self.unattended:
-                        return await self._publish_unattended(verdict, text)
+                    if self.unattended or self.saved_id:
+                        result = await self._publish_result(verdict, text)
+                        if result is None:
+                            self._apply_steering()
+                            continue
+                        return result
                     self.result.verification = verdict.action if verdict else "not_required"
                     if self._review_patch and self.verification:
                         self._verified_guest = (self.verification.observed_files
@@ -1269,7 +1289,7 @@ class AgentSession:
                 attempts = self.feedback.repair_attempts if self.feedback else 0
                 detail = feedback_summary(self.feedback) if self.feedback else ""
                 if self.unattended:
-                    return await self._publish_unattended(
+                    return await self._publish_result(
                         Verdict("blocked", f"Stopped after {attempts} repair attempts. {detail}")
                     )
                 if self._workspace:

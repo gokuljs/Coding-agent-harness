@@ -56,6 +56,19 @@ class LocalPublication(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.visible, [False, False])
         self.assertEqual(self.path.read_text(), "hello")
 
+    async def test_saved_chat_creates_only_new_unverified_files_automatically(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
+        self.path = self.root / "new.py"
+        self.session.restore_proposal("9" * 32)
+        events = await self.send()
+        self.assertEqual(self.path.read_text(), "hello")
+        self.assertIn("Unverified", str(events))
+        self.assertEqual(self.session.result.files_modified, 1)
+        self.assertIsNone(self.session.proposal)
+        self.assertEqual(self.published[-1][1], "applied")
+        self.assertFalse(self.published[-1][-1])
+
     async def test_reopen_saved_proposal_and_review_it_before_applying(self):
         home = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.dict(os.environ, XDG_STATE_HOME=home))
