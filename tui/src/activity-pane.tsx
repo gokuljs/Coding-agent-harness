@@ -46,7 +46,7 @@ function RecentTool({ tool }: { tool: StageEntry }) {
     outcome === "failed" ? ["×", colors.error] : ["!", colors.attention]
   return <box height={1} flexDirection="row" gap={1}>
     <text fg={color} flexShrink={0}>{mark}</text>
-    <text fg={colors.text} flexGrow={1} minWidth={0} wrapMode="none" truncate>{singleLine(tool.label.replace(/^Running /, ""))}</text>
+    <text fg={colors.text} flexGrow={1} minWidth={0} wrapMode="none" truncate>{singleLine(tool.label)}</text>
     <text fg={colors.muted} flexShrink={0}>{duration}</text>
   </box>
 }

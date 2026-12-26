@@ -910,8 +910,8 @@ test("timed stages update the same transcript rows and preserve summaries and ap
     const summary = await terminal.waitForFrame((frame) => frame.includes("Updated README.md."))
     expect(summary).toMatch(/CIPHER +\n +Updated README\.md\./)
     expect(summary).toContain("✓ Thinking · 1.2s")
-    expect(summary).toContain("✓ Waiting for approval · 4.6s · Approved")
-    expect(summary).toContain("✓ Running edit · 100ms")
+    expect(summary).toContain("✓ Review · 4.6s · Approved")
+    expect(summary).toContain("✓ edit · 100ms")
     expect(summary).toContain("Thinking · 900ms")
     expect(summary.match(/Thinking ·/gu)).toHaveLength(2)
     expect(summary).not.toContain("Raw tool output")
@@ -934,9 +934,9 @@ test("unsuccessful stages have distinct symbols and text even without color", as
       disconnect("offline")
     })
     const frame = await terminal.waitForFrame((frame) => frame.includes("Disconnected"))
-    expect(frame).toContain("× Running read · 30ms · Failed")
-    expect(frame).toContain("! Waiting for approval · 300ms · Denied")
-    expect(frame).toMatch(/– Running bash · .* · Interrupted/)
+    expect(frame).toContain("× read · 30ms · Failed")
+    expect(frame).toContain("! Review · 300ms · Denied")
+    expect(frame).toMatch(/– bash · .* · Interrupted/)
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed

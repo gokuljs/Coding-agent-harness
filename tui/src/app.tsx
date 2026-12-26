@@ -581,9 +581,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
           break
         case "stage_started": {
           const startedAt = now
-          const label = event.kind === "model" ? "Thinking"
-            : event.kind === "approval" ? "Waiting for approval"
-            : event.name === "delegate" ? "Delegating" : `Running ${event.name ?? "tool"}`
+          const label = event.kind === "model" ? "Thinking" : event.kind === "approval" ? "Review" : event.name || "tool"
           setEntries((current) => [...current, { type: "stage", id: event.stage_id, kind: event.kind, label, startedAt }])
           break
         }
@@ -1105,7 +1103,8 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       </box> : <box marginTop={headerTop} marginBottom={sectionGap} flexShrink={0}>
         <SessionHeader width={width} inset={inset} rows={headerRows} workspace={workspace} context={context} mode={executionMode}
           sandbox={sandbox} grant={activeGrant} status={approval ? "approval" : status} clock={clock}
-          stage={stage} agents={activity ? [] : agents} agentsFocused={!showSummary && !inspecting && agentsFocused}
+          stage={stage && { label: stageLabel(stage), startedAt: stage.startedAt }}
+          agents={activity ? [] : agents} agentsFocused={!showSummary && !inspecting && agentsFocused}
           transcriptFocused={transcriptFocused} />
       </box>}
       {inspecting && (
@@ -1314,6 +1313,12 @@ const stageStyles: Record<StageEntry["kind"] | StageFinished["outcome"], [string
   interrupted: ["–", colors.muted, " · Interrupted"],
 }
 
+function stageLabel(stage: StageEntry) {
+  if (stage.finished || stage.kind === "model") return stage.label
+  if (stage.kind === "approval") return "Waiting for approval"
+  return stage.label === "delegate" ? "Delegating" : "Running " + stage.label
+}
+
 function StageLine({ stage }: { stage: StageEntry }) {
   const [now, setNow] = useState(stage.startedAt)
   useEffect(() => {
@@ -1327,7 +1332,7 @@ function StageLine({ stage }: { stage: StageEntry }) {
   const [symbol, color, suffix] = stageStyles[stage.finished?.outcome ?? stage.kind]
   return (
     <text fg={color} truncate>
-      {symbol} <span fg={stage.finished ? colors.muted : color}>{visibleText(stage.label)} · {duration}</span>{suffix}
+      {symbol} <span fg={stage.finished ? colors.muted : color}>{visibleText(stageLabel(stage))} · {duration}</span>{suffix}
     </text>
   )
 }
