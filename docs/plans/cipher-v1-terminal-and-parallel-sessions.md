@@ -2,11 +2,11 @@
 
 Launch `./start.sh` in the project or use `./start.sh --workspace /path/to/project`. A fresh composer waits for the first request before reserving a checkout. Use `./start.sh --resume <session-id>` to open a saved chat directly.
 
-After setup, use a terminal at least 110 columns wide to see conversations, the prompt and Git changes together. At 68–109 columns, **Ctrl+B** and **Ctrl+G** trade the space beside the prompt. Below 68 columns each panel opens full screen. **Esc** returns focus to the prompt.
+After setup, the chat uses the full terminal. Press **Ctrl+B** for conversations or **Ctrl+G** for Git changes. One panel opens at a time, beside the chat at 68 columns or wider and full screen below that. Press **Esc** or the same shortcut to close it. Selecting a conversation also closes the panel and restores its draft.
 
 ## Try the layout offline
 
-Run `./start.sh --preview` to try a sample Git diff and upload review without a model call or file upload. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the sample diff. **Ctrl+C** exits.
+Run `./start.sh --preview` to try an upload review without a model call or file upload. Press **Ctrl+G** to inspect the sample diff, then **Esc** to return. Press **Ctrl+N** and send a message. A rotating box marks the simulated run for 1.5 seconds. Press **Ctrl+B** and choose the earlier chat to return to the review. **Ctrl+C** exits.
 
 Open and saved chats appear together, newest activity first. The highlighted background marks the active chat. The arrow tracks keyboard selection even when a reply moves a row. **Review** means a decision is waiting. Set `CIPHER_REDUCED_MOTION=1` to use a static box.
 
@@ -19,8 +19,8 @@ Other terminals use their own font settings. Choose PT Mono with bold enabled fo
 ## Try two chats
 
 1. Use a temporary Git repository on a branch with at least one commit. Start a task in the first chat.
-2. Leave a draft in the first chat. Press **Ctrl+N** or select **+ new conversation** on the left. Send another task. Each worker has its own transcript, tools, approvals, costs and workspace.
-3. Press **Ctrl+G** to inspect the selected checkout. Press **Ctrl+B**, use **↑/↓** to select the first chat and press **Enter**. Its draft and Git changes return while the second worker stays open.
+2. Leave a draft in the first chat. Press **Ctrl+N** or open **Ctrl+B** and select **+ new conversation**. Send another task. Each worker has its own transcript, tools, approvals, costs and workspace.
+3. Press **Ctrl+G** to inspect the selected checkout. Press **Ctrl+B**, use **↑/↓** to select the first chat and press **Enter**. Its draft returns while the second worker stays open. Press **Ctrl+G** to check the first chat's changes.
 4. Review and apply any remote patch in its own chat with `/apply`. An idle chat with no verified changes has nothing to merge.
 5. Watch the session list. A child waits while its parent is busy or dirty. Once the parent is ready, Cipher checks the combined tree. A successful clean merge advances the local branch. Conflicts require a separate review. Cipher never pushes a session merge.
 

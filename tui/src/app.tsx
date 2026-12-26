@@ -57,7 +57,6 @@ type ReviewAction = ReviewChoice | "trust"
 
 interface AppProps {
   previewBanner?: string
-  initialPanels?: boolean
   setup?: SetupState
   requestFor?: (folder: string) => SetupRequest
   workspace: string
@@ -69,20 +68,23 @@ interface AppProps {
   devLogPath?: string
 }
 
-export function App({ previewBanner, workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor, initialPanels = true }: AppProps) {
+export function App({ previewBanner, workspace, resume, workerFor, history, devLogPath, onExit, onReset, setup, requestFor }: AppProps) {
   const { width, height } = useTerminalDimensions()
   const sequence = useRef(0)
-  const [sessions, showSessions] = useState(initialPanels)
   const [historyVersion, refreshHistory] = useReducer(value => value + 1, 0)
-  const [diff, showDiff] = useState(initialPanels)
   const [panel, focus] = useState<"sessions" | "changes" | "chat">("chat")
-  const [lastSide, last] = useState<"sessions" | "changes">("sessions")
   const [cursor, setCursor] = useState<string>()
   const [confirm, setConfirm] = useState<{ chat?: Chat; text: string } | null>(null)
   const [execution, setExecution] = useState<ExecutionMode>()
   const [chats, setChats] = useState<Chat[]>(() => [open(workspace, resume)])
   const [selected, setSelected] = useState(chats[0].key)
   const active = chats.find(c => c.key === selected) ?? chats[0]
+  // Opening conversations during startup shares the local history read.
+  const loadHistory = useMemo(() => {
+    if (!history) return
+    let pending: ReturnType<History> | undefined
+    return () => pending ??= history(active.project).finally(() => { pending = undefined })
+  }, [history, active.project])
   const [edited, setEdited] = useState<SetupState>()
   const [modal, configure] = useState<Preferences>()
   const resetBlocked = modal === "reset" && resetBlocker(chats)
@@ -91,15 +93,11 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   const request = useMemo(() => requestFor?.(active.folder), [requestFor, active.folder])
   const busy = !!active.approval || (active.status !== "idle" && active.status !== "disconnected")
   const background = chats.filter(c => c !== active && c.approval).length
-  const two = width >= 110
-  const side = panel === "chat" ? lastSide : panel
-  const left = sessions && (!diff || two || side === "sessions")
-  const right = diff && (!sessions || two || side === "changes")
   const full = width < 68 && panel !== "chat"
-  const listWidth = !left ? 0 : full ? width : width < 68 ? 0 :
+  const listWidth = panel !== "sessions" ? 0 : full ? width :
     Math.min(25, Math.max(22, Math.round(width * 0.16)))
-  const changesWidth = !right ? 0 : full ? width : width < 68 ? 0 :
-    Math.min(86, width - listWidth - 44, Math.max(36, Math.round(width * (left ? 0.31 : 0.38))))
+  const changesWidth = panel !== "changes" ? 0 : full ? width :
+    Math.min(86, width - 44, Math.max(36, Math.round(width * 0.38)))
   const bodyHeight = height - Number(!!previewBanner) - Number(!!notice) - Number(!!confirm || !!background)
   const latestExit = useRef<(ready?: number) => void>(() => {})
   latestExit.current = exit
@@ -184,19 +182,13 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   }
 
   function toggleSessions() {
-    last("sessions")
-    const closing = sessions && panel === "sessions"
-    if (!listWidth) refreshHistory()
-    showSessions(!closing)
-    focus(closing ? "chat" : "sessions")
+    if (panel !== "sessions") refreshHistory()
+    focus(panel === "sessions" ? "chat" : "sessions")
     setCursor(undefined)
   }
 
   function toggleDiff() {
-    last("changes")
-    const closing = diff && panel === "changes"
-    showDiff(!closing)
-    focus(closing ? "chat" : "changes")
+    focus(panel === "changes" ? "chat" : "changes")
   }
 
   function exit(ready?: number) {
@@ -254,10 +246,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
     } else if (panel !== "chat") {
       if (key.name === "escape" || key.name === "f3" || key.name === "tab") {
         key.preventDefault()
-        if (key.name === "tab" && listWidth && changesWidth &&
-            (panel === "sessions" ? key.shift : !key.shift)) {
-          focus(panel === "sessions" ? "changes" : "sessions")
-        } else focus("chat")
+        focus("chat")
       } else if (key.ctrl && key.name === "c") {
         key.preventDefault()
         exit()
@@ -299,7 +288,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
       <box flexDirection="row" flexGrow={1} minHeight={0}>
         <SessionList key={active.project} chats={chats} active={active} focused={panel === "sessions" && !confirm && !modal}
           disabled={!!confirm || !!modal} historyVersion={historyVersion}
-          width={listWidth} height={bodyHeight} history={history} cursor={cursor} setCursor={setCursor} select={select} close={close} />
+          width={listWidth} height={bodyHeight} history={loadHistory} cursor={cursor} setCursor={setCursor} select={select} close={close} />
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (!confirm && !modal) focus("chat") }}>
@@ -320,7 +309,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
                 setNotice("")
                 configure(mode)
               }}
-              onSessions={toggleSessions} onChanges={toggleDiff} hasList={!!listWidth} hasChanges={!!changesWidth} onExit={ready => latestExit.current(ready ? c.key : undefined)}
+              onSessions={toggleSessions} onChanges={toggleDiff} split={panel !== "chat"} onExit={ready => latestExit.current(ready ? c.key : undefined)}
               onSwitch={folder => {
                 const next = open(folder)
                 setChats(prev => prev.map(item => item.key === c.key ? next : item))
@@ -329,8 +318,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
           </box>
         ))}
         {changesWidth > 0 && <Changes key={active.key} chat={active} width={changesWidth} height={bodyHeight}
-          onFocus={() => { if (!confirm && !modal) { last("changes"); focus("changes") } }}
-          focused={panel === "changes" && !confirm && !modal} />}
+          focused={!confirm && !modal} />}
       </box>
     </box>
   </box>
@@ -347,8 +335,7 @@ interface SessionProps {
   devLogPath?: string
   enabled: boolean
   width: number
-  hasList: boolean
-  hasChanges: boolean
+  split: boolean
   onChanges: () => void
   startWorker: StartWorker
   onSwitch: (workspace: string) => void
@@ -356,7 +343,7 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, hasList, hasChanges,
+function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width, height, split,
   onSessions, onChanges, onConfig, preferences, merged }: SessionProps) {
   const renderer = useRenderer()
   const composer = useRef<TextareaRenderable>(null)
@@ -838,11 +825,6 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     if (key.name === "tab") {
       key.preventDefault()
       const next = surfaces.indexOf(activeFocus) + (key.shift ? -1 : 1)
-      if ((hasList || hasChanges) && (next < 0 || next === surfaces.length)) {
-        if (hasChanges && (!hasList || next > 0)) onChanges()
-        else onSessions()
-        return
-      }
       const target = surfaces[(next + surfaces.length) % surfaces.length]
       if (target === "agents") agentOrigin.current = activeFocus
       setAgentOpen(false)
@@ -912,10 +894,10 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     : ""
   const contextReport = entries.at(-1)?.type === "context"
   // Keep the split view compact as its transcript gains columns.
-  const dashboard = width >= (hasList || hasChanges ? 120 : 80) && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
+  const dashboard = width >= (split ? 120 : 80) && height >= 24 && !inspecting && !confirmWorkspace && !choosingExit && !contextReport
   const inset = width >= 56 ? 2 : 1
   const sectionGap = height >= 28 && !inspecting && !contextReport ? 1 : 0
-  const alignPanels = (hasList || hasChanges) && height >= 18
+  const alignPanels = split && height >= 18
   const headerTop = alignPanels ? 1 : sectionGap
   const lineWidth = width - 2 * inset
   const stage = status === "model" || status === "tool"

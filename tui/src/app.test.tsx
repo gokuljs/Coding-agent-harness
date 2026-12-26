@@ -1305,7 +1305,6 @@ async function renderApp(width = 88, height = 24, useMouse = false, devLogPath?:
   let closeWorker: ((reason: string) => void) | undefined
   const terminal = await testRender(
     <App
-      initialPanels={false}
       workspace={workspace}
       devLogPath={devLogPath}
       workerFor={(folder) => (handle, disconnected) => {
@@ -1557,14 +1556,15 @@ test("new chats share the pending history read and reopening shows all loaded ti
     }} />, { width: 80, height: 24, exitOnCtrlC: false })
   const keys = terminal.mockInput
   try {
-    await terminal.waitForFrame(f => f.includes("Loading history"))
+    expect(reads).toHaveLength(1)
     act(() => keys.pressKey("\x0e"))
+    act(() => keys.pressKey("\x02"))
+    await terminal.waitForFrame(f => f.includes("Loading history"))
     expect(reads).toHaveLength(1)
     await act(async () => reads[0].resolve([saved, second]))
     const first = await terminal.waitForFrame(f => f.includes("Can you build"))
     expect(first).toContain("Explain this code…")
     expect(first).toContain("Can you build a s…")
-    act(() => keys.pressKey("\x02"))
     act(() => keys.pressKey("\x02"))
     await terminal.waitForFrame(f => !f.includes("conversations"))
     act(() => keys.pressKey("\x02"))
@@ -1595,13 +1595,15 @@ test("the sidebar keeps the saved title before, during and after replay", async 
       }} />, { width: 156, height: 32, exitOnCtrlC: false })
   const keys = terminal.mockInput
   try {
+    await act(async () => keys.pressKey("\x02"))
     const initial = await terminal.waitForFrame(f => f.includes(saved.title))
     expect(initial).not.toContain("225a7f74")
     expect(replay).toBeUndefined()
-    act(() => keys.pressKey("\x02"))
     act(() => keys.pressKey("END"))
     act(() => keys.pressEnter())
-    const opening = await terminal.waitForFrame(f => f.includes("Starting"))
+    await terminal.waitForFrame(f => f.includes("Starting") && !f.includes("conversations"))
+    await act(async () => keys.pressKey("\x02"))
+    const opening = await terminal.waitForFrame(f => f.includes("▸ conversations"))
     expect(opening).toContain(saved.title)
     expect(opening).not.toContain("225a7f74")
     act(() => {
@@ -1664,7 +1666,42 @@ test("two live chats keep separate drafts and approvals through resize and disco
   }
 })
 
-test("an open diff yields to the focused list on narrow screens and restores on resize", async () => {
+test.each([40, 80, 156])("panels open on demand and dismiss back to the draft at %i columns", async width => {
+  const { terminal, emit, sent } = await renderApp(width, 24, true)
+  const keys = terminal.mockInput
+  try {
+    act(() => emit({ type: "status", phase: "idle" }))
+    const start = await terminal.waitForFrame(f => f.includes("Ready"))
+    expect(start).not.toMatch(/conversations|Reading changes/)
+    expect(sent).toEqual([])
+    await keys.typeText("draft")
+    const draft = () => terminal.waitForFrame(f => f.includes("draft") && !/conversations|Reading changes/.test(f))
+    for (const [shortcut, label] of [["\x02", "▸ conversations"], ["\x07", "▸ changes"]]) {
+      act(() => keys.pressKey(shortcut))
+      const open = await terminal.waitForFrame(f => f.includes(label))
+      expect(open.includes("draft")).toBe(width >= 68)
+      act(() => keys.pressKey(shortcut))
+      await draft()
+    }
+    act(() => keys.pressKey("\x02"))
+    act(() => keys.pressTab())
+    await draft()
+    if (width >= 68) {
+      act(() => keys.pressKey("\x02"))
+      await terminal.waitForFrame(f => f.includes("▸ conversations"))
+      await act(async () => terminal.mockMouse.click(width - 3, 12))
+      await draft()
+    }
+    await keys.typeText(" kept")
+    act(() => keys.pressEnter())
+    expect(sent).toEqual([{ type: "changes" }, { type: "prompt", text: "draft kept" }])
+  } finally {
+    act(() => terminal.renderer.destroy())
+    await terminal.renderer.closed
+  }
+})
+
+test("only the requested panel remains open across resizes until Escape restores the draft", async () => {
   const { terminal, emit, sent } = await renderApp(120, 40)
   const keys = terminal.mockInput
   try {
@@ -1673,7 +1710,8 @@ test("an open diff yields to the focused list on narrow screens and restores on 
     await keys.typeText("still here")
     act(() => keys.pressKey("\x02"))
     act(() => keys.pressKey("\x07"))
-    await terminal.waitForFrame(f => f.includes("▸ changes") && f.includes("conversations"))
+    const changes = await terminal.waitForFrame(f => f.includes("▸ changes"))
+    expect(changes).not.toContain("conversations")
     expect(sent).toEqual([{ type: "changes" }])
     act(() => emit({ type: "changes", truncated: true, files: [
       { path: "src/app.tsx", text: "-before\n+after", owned: true },
@@ -1688,10 +1726,14 @@ test("an open diff yields to the focused list on narrow screens and restores on 
     expect(narrow).toContain("still here")
     act(() => keys.pressKey("\x02"))
     await terminal.waitForFrame(f => f.includes("▸ conversations") && !f.includes("Binary file"))
+    act(() => terminal.resize(40, 16))
+    await terminal.waitForFrame(f => f.includes("▸ conversations") && !f.includes("still here"))
     act(() => terminal.resize(120, 40))
-    await terminal.waitForFrame(f => f.includes("▸ conversations") && f.includes("changes"))
+    const restored = await terminal.waitForFrame(f => f.includes("▸ conversations") && f.includes("still here"))
+    expect(restored).not.toContain("Binary file")
+    expect(sent).toHaveLength(1)
     await act(async () => { keys.pressEscape(); await Bun.sleep(40) })
-    await terminal.waitForFrame(f => f.includes("▸ Message"))
+    await terminal.waitForFrame(f => f.includes("▸ Message") && !f.includes("conversations"))
     act(() => keys.pressEnter())
     expect(sent.at(-1)).toEqual({ type: "prompt", text: "still here" })
   } finally {

@@ -35,7 +35,8 @@ test("tall terminals align panel headings and leave full model names beside shor
   const app = await launch("/work/worktree-" + id)
   try {
     act(() => {
-      app.resize(156, 46)
+      app.resize(170, 46)
+      app.mockInput.pressKey("\x07")
       app.emit({ type: "changes", branch: "cipher/" + id, truncated: false, files: [] })
       app.emit({ type: "context", model: "test-model", used: 3456, input_limit: 24000,
         capacity: 32000, reserved: 8000, estimated: false, breakdown: {} })
@@ -43,11 +44,11 @@ test("tall terminals align panel headings and leave full model names beside shor
     })
     const frame = await app.waitForFrame(f => f.includes("Check the project"))
     const lines = frame.split("\n")
-    expect(lines[1]).toMatch(/■ conversations.*worktree-a3b7a3b7 +test-model.*■ changes.*cipher\/a3b7a3b7 · 0 files/)
+    expect(lines[1]).toMatch(/worktree-a3b7a3b7 +test-model.*▸ changes.*cipher\/a3b7a3b7a3b7.* · 0 files/)
     expect(lines[2]).toMatch(/Sandbox pending.*Context .*3,456/)
-    expect(lines[4].slice(25, 108).trim()).toBe("")
-    expect(lines[5].indexOf("You")).toBe(27)
-    expect(lines[6].indexOf("Check the project")).toBe(27)
+    expect(lines[4].slice(0, 105).trim()).toBe("")
+    expect(lines[5].indexOf("You")).toBe(2)
+    expect(lines[6].indexOf("Check the project")).toBe(2)
     expect(frame).not.toContain("0 active")
     act(() => app.emit({ type: "sandbox_status", status: "blocked" }))
     const blocked = await app.waitForFrame(f => f.includes("Commands blocked"))
@@ -61,28 +62,31 @@ test("the conversation gets more space than the diff and stays put as files chan
   try {
     act(() => {
       app.resize(156, 46)
+      app.mockInput.pressKey("\x07")
       app.emit({ type: "changes", branch: "main", truncated: false, files: [] })
       app.emit({ type: "message", role: "user", text: "Check the changes" })
     })
     const empty = await app.waitForFrame(f => f.includes("No local changes"))
-    const heading = (frame: string) => frame.split("\n").find(row => row.includes("■ changes"))!
-    // 25 columns for conversations, 83 for chat and 48 for the diff.
-    expect(heading(empty).indexOf("■ changes")).toBe(110)
+    const heading = (frame: string) => frame.split("\n").find(row => row.includes("▸ changes"))!
+    // 97 columns for chat and 59 for the diff, including its two-column inset.
+    expect(heading(empty).indexOf("▸ changes")).toBe(99)
     act(() => app.emit({ type: "changes", branch: "main", truncated: false,
       files: [{ path: "src/app.tsx", status: "M", text: "-before\n+after", owned: true }] }))
     const patch = await app.waitForFrame(f => f.includes("+ after"))
-    expect(heading(patch).indexOf("■ changes")).toBe(110)
+    expect(heading(patch).indexOf("▸ changes")).toBe(99)
     expect(patch).toContain("Verified session edit")
   } finally { await app.close() }
 })
 
-test("the first prompt shares the screen with live panels and yields to a transcript", async () => {
+test("the first prompt starts full width, shows panel shortcuts and yields to a transcript", async () => {
   const app = await launch("/work/cipher")
   try {
     const frame = await app.waitForFrame(f => f.includes("■ Message Cipher"))
-    expect(frame).toContain("■ conversations")
-    expect(frame).toContain("+ new conversation")
-    expect(frame).toContain("■ changes")
+    expect(frame).not.toContain("conversations")
+    expect(frame).not.toContain("+ new conversation")
+    expect(frame).not.toMatch(/[■▸] changes/)
+    expect(frame).toContain("Ctrl+B chats")
+    expect(frame).toContain("Ctrl+G changes")
     expect(frame).toContain("openai · test-model")
     expect(frame).toContain("/work/cipher")
     expect(frame).toContain("test-model")

@@ -18,7 +18,7 @@ const setup: SetupState = {
   credentials: [], logfireAvailable: false, catalogs: {},
 }
 
-test("the opening diff leaves the parent free and two real workers show only their own Git changes", async () => {
+test("opening the diff on demand leaves the parent free and workers show only their own Git changes", async () => {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "cipher-parallel-")))
   const folder = join(home, "project")
   const env = {
@@ -101,20 +101,27 @@ test("the opening diff leaves the parent free and two real workers show only the
       } while (Date.now() < until)
       throw new Error("Expected " + text + " in session " + sessions + "\n" + captureCharFrame())
     }
-    const welcome = await wait("+ parent edit", 0)
-    expect(welcome).toContain("■ conversations")
-    expect(welcome).toContain("■ changes")
-    expect(welcome).toContain("main · 1 file")
+    const welcome = await wait("Message Cipher", 0)
+    expect(welcome).not.toMatch(/conversations|parent edit/)
+    expect(requests).toEqual([])
+    act(() => mockInput.pressKey("\x07"))
+    const preview = await wait("+ parent edit", 0)
+    expect(preview).toContain("▸ changes")
+    expect(preview).toContain("main · 1 file")
+    act(() => mockInput.pressKey("\x02"))
     const history = await wait("Explain this codebase", 0)
     expect(history).not.toContain("225a7f74")
-    expect(history).toContain("■ Message Cipher")
+    expect(history).toContain("▸ conversations")
+    expect(history).not.toContain("parent edit")
 
     act(() => mockInput.pressKey("\x0e"))
+    act(() => mockInput.pressKey("\x07"))
     await wait("+ parent edit", 1)
     expect(opened[0].workspace).toBe(folder)
     expect(opened[0].model).toBe(setup.model)
 
     act(() => mockInput.pressKey("\x0e"))
+    act(() => mockInput.pressKey("\x07"))
     const clean = await wait("No local changes", 2)
     expect(clean).not.toContain("parent edit")
     const child = opened[1]
@@ -123,20 +130,23 @@ test("the opening diff leaves the parent free and two real workers show only the
     expect(child.workspace).toBe(join(env.XDG_STATE_HOME, "cipher", "sessions", "worktree-" + child.id))
     expect(readFileSync(join(child.workspace, "sample.txt"), "utf8")).toBe("original\n")
     writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
-    act(() => mockInput.pressKey("\x07"))
+    act(() => mockInput.pressKey("r"))
     const updated = await wait("+ child edit", 2)
-    expect(updated.split("\n")[5]).toContain("▏ New chat")
-    expect(updated.split("\n").map(line => line.slice(0, 25)).join("\n")).not.toContain(child.id.slice(0, 8))
     expect(updated).not.toContain("parent edit")
 
     act(() => mockInput.pressKey("\x02"))
+    const sessions = await wait("▸ conversations", 2)
+    expect(sessions.split("\n")[5]).toContain("▏ New chat")
+    expect(sessions.split("\n").map(line => line.slice(0, 25)).join("\n")).not.toContain(child.id.slice(0, 8))
     act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressArrow("down"))
     act(() => mockInput.pressEnter())
+    act(() => mockInput.pressKey("\x07"))
     const back = await wait("+ parent edit", 2)
-    expect(back.split("\n")[6]).toContain("▏ New chat")
-    expect(back).toContain("Explain this codebase")
     expect(back).not.toContain("child edit")
+    act(() => mockInput.pressKey("\x02"))
+    const restored = await wait("Explain this codebase", 2)
+    expect(restored.split("\n")[6]).toContain("▏ New chat")
     expect(readFileSync(join(folder, "sample.txt"), "utf8")).toBe("parent edit\n")
     expect(requests.every(type => type === "changes")).toBe(true)
     expect(failures).toEqual([])
