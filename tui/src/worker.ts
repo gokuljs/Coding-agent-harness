@@ -138,12 +138,14 @@ export function errorText(error: unknown): string {
 }
 
 export async function savedChats(project: string, workspace: string): Promise<import("./sessions").SavedChat[]> {
-  const process = Bun.spawn({
-    cmd: ["uv", "run", "--project", project, "--locked", "coding-agent-worker",
-      "--list-sessions", "--include-titles", "--workspace", workspace],
+  const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
+  const child = Bun.spawn({
+    cmd: [python, "-I", "-m", "coding_agent.session_history", workspace],
+    // Keep tracing plugins out of this short-lived local title reader.
+    env: { ...process.env, PYDANTIC_DISABLE_PLUGINS: "__all__" },
     cwd: project, stdin: "ignore", stdout: "pipe", stderr: "ignore",
   })
-  const [code, text] = await Promise.all([process.exited, new Response(process.stdout).text()])
+  const [code, text] = await Promise.all([child.exited, new Response(child.stdout).text()])
   const response = JSON.parse(text)
   if (code !== 0 || response.type !== "sessions" || !Array.isArray(response.items)) throw new Error("History unavailable")
   return response.items

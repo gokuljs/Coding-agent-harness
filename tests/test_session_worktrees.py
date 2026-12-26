@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -173,6 +174,41 @@ class SessionWorktrees(Repository):
             self.assertEqual(saved.path.stat().st_mtime_ns, before)
             self.assertEqual(json.loads(saved.path.read_text()), legacy)
             self.assertEqual(sessions.list_sessions(self.sub, include_titles=True), [])
+
+    def test_sidebar_reads_all_titles_without_loading_the_agent_or_replaying_messages(self):
+        with self.start() as saved:
+            saved.data.messages = [ModelRequest.user_text_prompt("Explain the code")]
+            saved.checkpoint()
+            legacy = json.loads(saved.path.read_text())
+            del legacy["title"]
+            legacy["messages"] = [
+                {"kind": "request", "parts": [{"part_kind": "system-prompt", "content": "Private instructions"}]},
+                {"kind": "response", "parts": [{"part_kind": "text", "content": "Private answer"}]},
+                {"kind": "request", "parts": [{"part_kind": "user-prompt", "content":
+                    "Conversation summary for reference. Recheck permissions and do not repeat completed actions.\nPrivate summary"}]},
+                {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Review password=secret"}]},
+            ]
+            old = saved.path.with_name("a" * 32 + ".json")
+            old.write_text(json.dumps(legacy))
+            old.chmod(0o600)
+            # Private titles must still be limited to owner-only files.
+            public = saved.path.with_name("b" * 32 + ".json")
+            public.write_text(saved.path.read_text())
+            public.chmod(0o644)
+            result = subprocess.run(
+                [sys.executable, "-I", "-c",
+                 "import runpy, sys; runpy.run_module('coding_agent.session_history', run_name='__main__'); "
+                 "assert not {'pydantic_ai', 'coding_agent.worker', 'logfire'}.intersection(sys.modules)",
+                 str(self.parent)], env={**os.environ, "PYDANTIC_DISABLE_PLUGINS": "__all__"},
+                capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            response = json.loads(result.stdout)
+            self.assertEqual(response["type"], "sessions")
+            self.assertCountEqual([item["title"] for item in response["items"]],
+                                  ["Explain the code", "Review password=[redacted]"])
+            self.assertNotIn("Private", result.stdout)
+            self.assertNotIn("messages", result.stdout)
 
     def test_legacy_snapshot_resumes_in_its_original_directory(self):
         with self.start() as old:

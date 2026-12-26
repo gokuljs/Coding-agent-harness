@@ -5,9 +5,8 @@ from dataclasses import replace
 
 from pydantic_ai.messages import ModelMessage, ModelRequest, ToolReturnPart, UserPromptPart
 
+from ..conversation_titles import SUMMARY_HEADER
 from .maintenance import excerpt
-
-SUMMARY_HEADER = "Conversation summary for reference. Recheck permissions and do not repeat completed actions."
 
 
 def trim_results(history: list[ModelMessage]) -> list[ModelMessage]:
