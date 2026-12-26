@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url"
 import { parseArgs } from "node:util"
 import { checkSettings, setupRequest } from "./setup-request"
-import { checkoutPreview, deferredWorker, errorText, savedChats, workerLauncher } from "./worker"
+import { checkoutPreview, deferredWorker, errorText, preloadHistory, savedChats, workerLauncher } from "./worker"
 import { resolveWorkspace } from "./workspace"
 
 async function main() {
@@ -36,12 +36,12 @@ async function main() {
   const requestFor = (folder: string) => setupRequest(projectRoot, folder)
   // Read local settings while OpenTUI loads. Preview never starts a Python process.
   const startup = values.preview ? undefined : checkSettings(requestFor(workspace))
+  const history = startup && preloadHistory(folder => savedChats(projectRoot, folder), workspace, startup.status, values.execution)
   const [{ createCliRenderer }, { createRoot }, { Bootstrap }, { Preview }] = await Promise.all([
     import("@opentui/core"), import("@opentui/react"), import("./bootstrap"), import("./preview"),
   ])
   const renderer = await createCliRenderer({ exitOnCtrlC: false, useMouse: true, targetFps: 30 })
   const root = createRoot(renderer)
-  const history = (folder: string) => savedChats(projectRoot, folder)
   renderer.once("destroy", () => root.unmount())
   root.render(values.preview ? <Preview onExit={() => renderer.destroy()} /> :
     <Bootstrap

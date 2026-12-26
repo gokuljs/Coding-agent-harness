@@ -1,5 +1,9 @@
+import { existsSync } from "node:fs"
+import { homedir } from "node:os"
 import { resolve } from "node:path"
 import { parseWorkerEvent, type WorkerEvent, type WorkerRequest } from "./protocol"
+import type { History, SavedChat } from "./sessions"
+import type { SetupState } from "./setup-request"
 
 export interface WorkerConnection {
   send(request: WorkerRequest): Promise<void>
@@ -137,7 +141,27 @@ export function errorText(error: unknown): string {
   return error instanceof Error ? error.message : "Unexpected error."
 }
 
-export async function savedChats(project: string, workspace: string): Promise<import("./sessions").SavedChat[]> {
+// Overlap the first local title read with terminal startup. A later refresh,
+// workspace switch or return from first-time setup must read current history.
+export function preloadHistory(load: History, workspace: string,
+  status: Promise<Pick<SetupState, "complete" | "sandboxPending" | "sandboxConfigured">>, execution?: string,
+): History {
+  const state = process.env.XDG_STATE_HOME || resolve(homedir(), ".local", "state")
+  if (!existsSync(resolve(state, "cipher", "sessions"))) return load
+  let first: Promise<SavedChat[]> | undefined = load(workspace)
+  const discard = () => { first = undefined }
+  void first.catch(discard)
+  void status.then(setup => {
+    if (!setup.complete || setup.sandboxPending || (execution === "microvm" && !setup.sandboxConfigured)) discard()
+  }, discard)
+  return folder => {
+    const pending = first
+    discard()
+    return folder === workspace && pending ? pending : load(folder)
+  }
+}
+
+export async function savedChats(project: string, workspace: string): Promise<SavedChat[]> {
   const python = resolve(project, process.env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
   const child = Bun.spawn({
     cmd: [python, "-I", "-m", "coding_agent.session_history", workspace],
