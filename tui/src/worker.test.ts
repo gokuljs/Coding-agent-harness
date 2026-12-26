@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs"
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import type { WorkerEvent, WorkerRequest } from "./protocol"
@@ -7,7 +7,7 @@ import { deferredWorker, preloadHistory } from "./worker"
 
 const changes = { type: "changes" as const, files: [], truncated: false }
 
-test("startup reads existing local history once and only reuses it for the launch folder", async () => {
+test("startup preloads only SQLite history and reuses it once for the launch folder", async () => {
   const state = mkdtempSync(join(tmpdir(), "cipher-history-"))
   const previous = process.env.XDG_STATE_HOME
   process.env.XDG_STATE_HOME = state
@@ -21,7 +21,13 @@ test("startup reads existing local history once and only reuses it for the launc
     expect(folders).toEqual(["/one"])
 
     mkdirSync(join(state, "cipher", "sessions"), { recursive: true, mode: 0o700 })
+    const store = join(state, "cipher", "store")
+    mkdirSync(store, { mode: 0o700 })
     folders.length = 0
+    expect(preloadHistory(read, "/one", ready)).toBe(read)
+    expect(folders).toEqual([])
+
+    writeFileSync(join(store, "history.sqlite3"), "", { mode: 0o600 })
     const history = preloadHistory(read, "/one", ready)
     expect(folders).toEqual(["/one"])
     await history("/one")

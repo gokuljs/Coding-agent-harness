@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from pydantic_ai.messages import ModelRequest, ModelResponse, TextPart, ToolCallPart, ToolReturnPart
 from pydantic_ai.usage import RequestUsage
 
+from coding_agent import session_store
 from coding_agent.context.limits import ModelLimits
 from coding_agent.microvm import MicroVMTools
 from coding_agent.sessions import open_session, read_snapshot
@@ -79,7 +80,7 @@ class ModelSwitch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(read_snapshot(self.saved.id).provider, "anthropic")
         trace.protect_settings.assert_called_once()
         trace.observe.assert_called_with("model_switch", {"provider": "anthropic", "model": "second", "choice": "continue"})
-        self.assertNotIn("new-secret", self.saved.path.read_text() + str(self.events))
+        self.assertNotIn("new-secret", str(session_store.read(self.saved.id)) + str(self.events))
         session._telemetry = None
         await session.run_prompt("continue")
         messages, _ = self.replacement.request.await_args.args
@@ -121,7 +122,7 @@ class ModelSwitch(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(snapshot.endpoint, endpoint)
         self.assertEqual(snapshot.model, "second")
         self.assertEqual(self.settings["CODING_AGENT_API_KEY"], "replacement-key")
-        self.assertNotIn("replacement-key", self.saved.path.read_text())
+        self.assertNotIn("replacement-key", str(session_store.read(self.saved.id)))
         self.replacement.request.assert_not_awaited()
 
     async def test_unsupported_or_unfinished_exchanges_leave_the_old_model_usable(self):

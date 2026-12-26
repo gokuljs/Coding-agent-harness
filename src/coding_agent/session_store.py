@@ -137,3 +137,9 @@ def summaries(workspace=None, *, include_titles=False, limit=None, offset=0):
     query += " ORDER BY updated DESC, id DESC LIMIT ? OFFSET ?"
     with connect() as db:
         return [dict(row) for row in db.execute(query, (*args, -1 if limit is None else limit, offset))]
+
+
+def exists(session_id):
+    _check_id(session_id)
+    with connect() as db:
+        return db.execute("SELECT 1 FROM chats WHERE id=?", (session_id,)).fetchone() is not None

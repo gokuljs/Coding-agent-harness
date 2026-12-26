@@ -28,8 +28,9 @@ def seed(home, project, count):
     profile.write_text(json.dumps(dict(version=1, complete=True, provider="self-hosted", model="test",
                                        endpoint="http://127.0.0.1:1/v1", execution="local", tracing=False)))
     profile.chmod(0o600)
-    folder = home / ".local/state/cipher/sessions"
-    folder.mkdir(mode=0o700, parents=True)
+    from coding_agent import session_store
+
+    os.environ["XDG_STATE_HOME"] = str(home / ".local/state")
     other = home / "unrelated"
     other.mkdir()
     for i in range(count):
@@ -43,10 +44,7 @@ def seed(home, project, count):
                 {"part_kind": "text", "content": REPLY}]}]
         data = dict(workspace=str(root), identity=[info.st_dev, info.st_ino], provider="self-hosted",
                     model="test", execution="local", title=title, messages=messages)
-        path = folder / f"{i:032x}.json"
-        path.write_text(json.dumps(data))
-        path.chmod(0o600)
-        os.utime(path, (1_700_000_000 + i,) * 2)
+        session_store.save(f"{i:032x}", data)
 
 
 def trial(home, project, count, submit=False):

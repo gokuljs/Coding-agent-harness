@@ -147,7 +147,7 @@ export function preloadHistory(load: History, workspace: string,
   status: Promise<Pick<SetupState, "complete" | "sandboxPending" | "sandboxConfigured">>, execution?: string,
 ): History {
   const state = process.env.XDG_STATE_HOME || resolve(homedir(), ".local", "state")
-  if (!existsSync(resolve(state, "cipher", "sessions"))) return load
+  if (!existsSync(resolve(state, "cipher", "store", "history.sqlite3"))) return load
   let first: Promise<SavedChat[]> | undefined = load(workspace)
   const discard = () => { first = undefined }
   void first.catch(discard)

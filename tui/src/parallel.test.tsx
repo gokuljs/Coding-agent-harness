@@ -54,14 +54,29 @@ test("opening the diff on demand leaves the parent free and workers show only th
     git("commit", "-qm", "Add initial text")
     writeFileSync(join(folder, "sample.txt"), "parent edit\n")
 
-    // A pre-title snapshot must be named on startup without reserving its checkout.
+    // Only the SQLite chat should appear, even with a valid old snapshot in the same project.
     const savedDir = join(env.XDG_STATE_HOME, "cipher", "sessions")
     mkdirSync(savedDir, { recursive: true, mode: 0o700 })
     const { dev, ino } = statSync(folder)
     writeFileSync(join(savedDir, "225a7f74".repeat(4) + ".json"), JSON.stringify({
       workspace: folder, identity: [dev, ino], execution: "local", model: setup.model, provider: setup.provider,
-      messages: [{ kind: "request", parts: [{ part_kind: "user-prompt", content: "Explain this codebase" }] }],
+      title: "Legacy chat",
+      messages: [{ kind: "request", parts: [{ part_kind: "user-prompt", content: "Legacy chat" }] }],
     }), { mode: 0o600 })
+    const python = resolve(project, env.UV_PROJECT_ENVIRONMENT || ".venv", "bin/python")
+    execFileSync(python, ["-I", "-c", `
+import sys
+from pathlib import Path
+from coding_agent.session_store import save
+from coding_agent.worktrees import identity
+
+folder, model, provider = sys.argv[1:]
+save("da572106" * 4, {
+    "workspace": folder, "identity": identity(Path(folder)), "execution": "local",
+    "model": model, "provider": provider, "title": "Explain this codebase",
+    "messages": [{"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Explain this codebase"}]}],
+})
+`, folder, setup.model, setup.provider], { cwd: project, env })
 
     const workerFor: WorkerFactory = (workspace, id, mode, eager) => (receive, disconnect) => {
       const launch = workerLauncher(project, workspace, undefined, mode, id)
@@ -110,7 +125,7 @@ test("opening the diff on demand leaves the parent free and workers show only th
     expect(preview).toContain("main · 1 file")
     act(() => mockInput.pressKey("\x02"))
     const history = await wait("Explain this codebase", 0)
-    expect(history).not.toContain("225a7f74")
+    expect(history).not.toMatch(/Legacy chat|225a7f74|da572106/)
     expect(history).toContain("▸ conversations")
     expect(history).not.toContain("parent edit")
 
@@ -127,7 +142,7 @@ test("opening the diff on demand leaves the parent free and workers show only th
     const child = opened[1]
     expect(child.id).not.toBe(opened[0].id)
     expect(child.original_workspace).toBe(folder)
-    expect(child.workspace).toBe(join(env.XDG_STATE_HOME, "cipher", "sessions", "worktree-" + child.id))
+    expect(child.workspace).toBe(join(env.XDG_STATE_HOME, "cipher", "store", "worktree-" + child.id))
     expect(readFileSync(join(child.workspace, "sample.txt"), "utf8")).toBe("original\n")
     writeFileSync(join(child.workspace, "sample.txt"), "child edit\n")
     act(() => mockInput.pressKey("r"))

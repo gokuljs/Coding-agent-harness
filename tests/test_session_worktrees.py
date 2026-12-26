@@ -11,7 +11,8 @@ from unittest.mock import patch
 
 from pydantic_ai.messages import ModelRequest, ModelResponse, SystemPromptPart, TextPart, UserPromptPart
 
-from coding_agent import sessions
+from coding_agent import session_store, sessions
+from coding_agent.worktrees import identity
 
 
 def git(root, *args):
@@ -69,7 +70,7 @@ class SessionWorktrees(Repository):
             prompt = "Review sk-" + "x" * 100 + " " + "界" * 90
             saved.data.messages = [ModelRequest.user_text_prompt(prompt)]
             saved.checkpoint()
-            title = json.loads(saved.path.read_text())["title"]
+            title = session_store.read(saved.id)["title"]
             self.assertTrue(title.startswith("Review [redacted] 界"))
             self.assertEqual(len(title), 70)
 
@@ -149,12 +150,11 @@ class SessionWorktrees(Repository):
             child.checkpoint()
         self.sub.rename(self.parent / "old")
         self.sub.mkdir()
-        row, = sessions.list_sessions(self.sub, include_titles=True)
-        self.assertNotIn("title", row)
+        self.assertEqual(sessions.list_sessions(self.sub, include_titles=True), [])
         with self.assertRaises(sessions.SessionError):
             sessions.project_workspace(child.data.workspace)
 
-    def test_legacy_sidebar_title_needs_no_resume_or_snapshot_rewrite(self):
+    def test_sidebar_titles_need_no_resume_or_snapshot_rewrite(self):
         with self.start() as saved:
             saved.data.messages = [
                 ModelRequest(parts=[SystemPromptPart("private instructions")]),
@@ -164,37 +164,28 @@ class SessionWorktrees(Repository):
                 ModelRequest.user_text_prompt("private follow-up"),
             ]
             saved.checkpoint()
-            legacy = json.loads(saved.path.read_text())
-            del legacy["title"]
-            saved.path.write_text(json.dumps(legacy))
-            before = saved.path.stat().st_mtime_ns
-            row, = sessions.list_sessions(self.parent, include_titles=True)
-            self.assertEqual(row, {**sessions.list_sessions(self.parent)[0], "title": "Fix the login page"})
+            before, = sessions.list_sessions(self.parent)
+            with patch.object(session_store, "read", side_effect=AssertionError("Unexpected transcript read")):
+                row, = sessions.list_sessions(self.parent, include_titles=True)
+            self.assertEqual(row, {**before, "title": "Fix the login page"})
             self.assertNotIn("messages", row)
-            self.assertEqual(saved.path.stat().st_mtime_ns, before)
-            self.assertEqual(json.loads(saved.path.read_text()), legacy)
+            self.assertEqual(sessions.list_sessions(self.parent), [before])
             self.assertEqual(sessions.list_sessions(self.sub, include_titles=True), [])
 
     def test_sidebar_reads_all_titles_without_loading_the_agent_or_replaying_messages(self):
         with self.start() as saved:
             saved.data.messages = [ModelRequest.user_text_prompt("Explain the code")]
             saved.checkpoint()
-            legacy = json.loads(saved.path.read_text())
-            del legacy["title"]
-            legacy["messages"] = [
-                {"kind": "request", "parts": [{"part_kind": "system-prompt", "content": "Private instructions"}]},
-                {"kind": "response", "parts": [{"part_kind": "text", "content": "Private answer"}]},
-                {"kind": "request", "parts": [{"part_kind": "user-prompt", "content":
-                    "Conversation summary for reference. Recheck permissions and do not repeat completed actions.\nPrivate summary"}]},
-                {"kind": "request", "parts": [{"part_kind": "user-prompt", "content": "Review password=secret"}]},
+        with self.start() as saved:
+            saved.data.messages = [
+                ModelRequest(parts=[SystemPromptPart("Private instructions")]),
+                ModelResponse(parts=[TextPart("Private answer")]),
+                ModelRequest.user_text_prompt(
+                    "Conversation summary for reference. Recheck permissions and do not repeat completed actions.\nPrivate summary"
+                ),
+                ModelRequest.user_text_prompt("Review password=secret"),
             ]
-            old = saved.path.with_name("a" * 32 + ".json")
-            old.write_text(json.dumps(legacy))
-            old.chmod(0o600)
-            # Private titles must still be limited to owner-only files.
-            public = saved.path.with_name("b" * 32 + ".json")
-            public.write_text(saved.path.read_text())
-            public.chmod(0o644)
+            saved.checkpoint()
             result = subprocess.run(
                 [sys.executable, "-I", "-c",
                  "import runpy, sys; runpy.run_module('coding_agent.session_history', run_name='__main__'); "
@@ -210,16 +201,32 @@ class SessionWorktrees(Repository):
             self.assertNotIn("Private", result.stdout)
             self.assertNotIn("messages", result.stdout)
 
-    def test_legacy_snapshot_resumes_in_its_original_directory(self):
-        with self.start() as old:
-            old.data.messages = [ModelRequest(parts=[UserPromptPart("start")])]
-            old.checkpoint()
-        fields = ("version", "workspace", "identity", "execution", "provider", "model", "messages")
-        saved = json.loads(old.path.read_text())
-        old.path.write_text(json.dumps({k: saved[k] for k in fields}))
-        with sessions.open_session({}, resume=old.id) as resumed:
-            self.assertEqual(resumed.data.original_workspace, self.parent)
-            self.assertEqual(resumed.data.checkout, self.parent)
+    def test_sidebar_refuses_a_public_database(self):
+        with self.start() as saved:
+            saved.data.messages = [ModelRequest.user_text_prompt("Private title")]
+            saved.checkpoint()
+        (session_store.directory() / "history.sqlite3").chmod(0o644)
+        with self.assertRaises(sessions.SessionError):
+            sessions.list_sessions(self.parent, include_titles=True)
+
+    def test_legacy_json_is_neither_imported_nor_deleted(self):
+        old = self.home / "state" / "cipher" / "sessions" / ("a" * 32 + ".json")
+        old.parent.mkdir(parents=True, mode=0o700)
+        raw = sessions.Snapshot(
+            workspace=self.parent, identity=identity(self.parent), execution="local", provider="offline", model="demo",
+            messages=[ModelRequest.user_text_prompt("Old conversation")], title="Old conversation",
+        ).model_dump_json()
+        old.write_text(raw)
+        old.chmod(0o600)
+        self.assertEqual(sessions.list_sessions(self.parent, include_titles=True), [])
+        with self.assertRaisesRegex(sessions.SessionError, "not found"):
+            with sessions.open_session({}, resume=old.stem):
+                self.fail("Unexpected JSON fallback")
+        with self.start() as fresh:
+            fresh.data.messages = [ModelRequest.user_text_prompt("Fresh conversation")]
+            fresh.checkpoint()
+        self.assertEqual([row["id"] for row in sessions.list_sessions(self.parent)], [fresh.id])
+        self.assertEqual(old.read_text(), raw)
 
     def test_second_session_without_a_commit_is_refused_and_releases_lease(self):
         standalone = self.home / "standalone"

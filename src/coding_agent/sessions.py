@@ -1,13 +1,10 @@
 """Private, local conversation snapshots shared by the CLI and TUI."""
 
-import fcntl
 import hashlib
-import json
-import os
+import sqlite3
 import re
 from contextlib import contextmanager
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from uuid import uuid4
 
 from pydantic import BaseModel
@@ -15,7 +12,8 @@ from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, Text
 
 from .conversation_titles import conversation_title
 from .feedback.state import CheckResult, Run
-from .session_history import Summary, _folder, _read, list_sessions as list_sessions
+from . import session_store as store
+from .session_history import Summary, list_sessions as list_sessions
 from .trace_payloads import _mask
 from .worktrees import SessionError, checkout_root, identity, reserve, validate_workspace
 
@@ -79,21 +77,14 @@ class Snapshot(Summary):
         self.spending = session._supervisor.spending.checkpoint()
 
 
-def _path(session_id, workspace=None):
-    if not re.fullmatch(r"[0-9a-f]{32}", session_id):
-        raise SessionError("Invalid session ID.")
-    return _folder(workspace) / f"{session_id}.json"
-
-
 def project_workspace(workspace: Path) -> Path:
     """Only a private saved registration may link a child to its original project."""
     root = Path(workspace).resolve()
     tree = checkout_root(root)
     match = re.fullmatch(r"worktree-([0-9a-f]{32})", tree.name)
-    if match and tree.parent == _folder().resolve():
+    if match and tree.parent == store.directory().resolve():
         try:
-            raw, _ = _read(_path(match[1]))
-            data = Summary.model_validate_json(raw)
+            data = Summary.model_validate(store.read(match[1]))
         except FileNotFoundError:
             return root
         validate_workspace(data)
@@ -103,29 +94,26 @@ def project_workspace(workspace: Path) -> Path:
 
 
 def read_snapshot(session_id):
-    path = _path(session_id)
     try:
-        raw, _ = _read(path)
-        data = Snapshot.model_validate_json(raw)
+        data = Snapshot.model_validate(store.read(session_id))
         validate_workspace(data)
-        if path.resolve().is_relative_to(data.workspace):
+        if store.directory().resolve().is_relative_to(data.workspace):
             raise SessionError("Keep Cipher session storage outside the selected workspace.")
         if not data.messages or not isinstance(data.messages[0], ModelRequest):
             raise SessionError("The saved conversation is incomplete.")
         data.refresh_title()
         return data
     except FileNotFoundError:
-        raise SessionError("Session not found.") from None
+        raise SessionError("Session not found. Old JSON chats are excluded from SQLite history.") from None
     except SessionError:
         raise
-    except (ValueError, OSError):
+    except (ValueError, OSError, sqlite3.Error):
         raise SessionError("Could not read the saved session.") from None
 
 
 class SessionFile:
-    def __init__(self, session_id, path, data, activity=None):
+    def __init__(self, session_id, data, activity=None):
         self.id = session_id
-        self.path = path
         self.data = data
         self._activity = activity
 
@@ -168,16 +156,11 @@ class SessionFile:
         # Keep credentials and permissions out of resumable conversation history.
         payload["messages"] = _mask(payload["messages"])
         payload["checks"] = _mask(payload["checks"])
-        encoded = json.dumps(payload, allow_nan=False)
-        Snapshot.model_validate_json(encoded)
-        with NamedTemporaryFile(dir=self.path.parent, mode="w", delete=False) as stream:
-            try:
-                stream.write(encoded)
-                stream.flush()
-                os.fsync(stream.fileno())
-                os.replace(stream.name, self.path)
-            finally:
-                Path(stream.name).unlink(missing_ok=True)
+        Snapshot.model_validate(payload)
+        try:
+            store.save(self.id, payload)
+        except sqlite3.Error as error:
+            raise SessionError("Could not save this conversation.") from error
 
 
 @contextmanager
@@ -185,15 +168,8 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
     """Lock through final save so two processes cannot fork one budget or history."""
     session_id = uuid4().hex if resume is None else resume
     root = Path(workspace or ".").resolve()
-    path = _path(session_id, checkout_root(root) if resume is None else None)
-    if resume is not None and not path.is_file():
-        raise SessionError("Session not found.")
-    lock = os.open(path.with_suffix(".lock"), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    try:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise SessionError("This session is already open.") from None
+    store.directory(root)
+    with store.session_lock(session_id):
         if resume is not None:
             data = read_snapshot(session_id)
             if workspace is not None and Path(workspace).resolve() != data.workspace:
@@ -222,7 +198,5 @@ def open_session(settings, *, resume=None, workspace=None, execution=None, provi
         data.endpoint = endpoint
         settings["CODING_AGENT_PROVIDER"] = data.provider
         settings["CODING_AGENT_MODEL"] = data.model
-        with reserve(data, path, parallel=parallel and resume is None) as activity:
-            yield SessionFile(session_id, path, data, activity)
-    finally:
-        os.close(lock)
+        with reserve(data, session_id, parallel=parallel and resume is None) as activity:
+            yield SessionFile(session_id, data, activity)

@@ -162,9 +162,10 @@ class RunCommand(unittest.TestCase):
         first = json.loads(text)
         self.assertEqual(code, 0, text)
         key = first["session_id"]
-        snapshot = self.state / "cipher" / "sessions" / f"{key}.json"
-        self.assertEqual(snapshot.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("private-key-value", snapshot.read_text())
+        database = self.state / "cipher" / "store" / "history.sqlite3"
+        self.assertEqual(database.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(b"private-key-value", database.read_bytes())
+        self.assertFalse((self.state / "cipher" / "sessions" / f"{key}.json").exists())
         self.settings["CODING_AGENT_PROVIDER"] = "anthropic"
         code, text = self.invoke("--resume", key, "continue", "--output", "json")
         self.assertEqual(code, 0, text)
