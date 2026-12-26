@@ -136,12 +136,17 @@ export function SessionList({ chats, active, focused, width, height, history, hi
     }
     return byId
   }, [saved])
-  const openIds = new Set(chats.map(c => c.id))
-  const rows = [...chats, ...Array.from(summaries.values()).filter(item => !openIds.has(item.id))]
   const summaryFor = (item: Chat | SavedChat) => item.id ? summaries.get(item.id) : undefined
-  const updatedAt = (item: Chat | SavedChat) =>
-    "key" in item ? item.updatedAt ?? summaryFor(item)?.updated_at ?? 0 : item.updated_at
-  rows.sort((a, b) => updatedAt(b) - updatedAt(a))
+  const visible = width > 0
+  const rows = useMemo(() => {
+    // Worker events and cursor movement should not repeatedly sort hidden history.
+    if (!visible) return []
+    const openIds = new Set(chats.map(c => c.id))
+    const items = [...chats, ...Array.from(summaries.values()).filter(item => !openIds.has(item.id))]
+    const updatedAt = (item: Chat | SavedChat) =>
+      "key" in item ? item.updatedAt ?? summaryFor(item)?.updated_at ?? 0 : item.updated_at
+    return items.sort((a, b) => updatedAt(b) - updatedAt(a))
+  }, [chats, summaries, visible])
 
   // Track the selected chat even if new history or a worker message moves it.
   // Position zero is always the new-conversation action.
@@ -197,7 +202,7 @@ export function SessionList({ chats, active, focused, width, height, history, hi
   }
 
   // Keep the current project's history ready while the sidebar is hidden.
-  if (!width) return null
+  if (!visible) return null
   const newSelected = focused && current === 0
   return <box width={width} height="100%" flexShrink={0} paddingX={padding} paddingTop={compact ? 0 : 1}
     backgroundColor={colors.panel} flexDirection="column">

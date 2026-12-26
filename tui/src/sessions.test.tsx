@@ -79,6 +79,16 @@ test("open and saved conversations share one newest-first order", async () => {
   } finally { await ui.destroy() }
 })
 
+test("hidden history loads without sorting the conversation list", async () => {
+  let reads = 0
+  const active = { ...chat, get updatedAt() { reads++; return chat.updatedAt } }
+  const ui = await render(0, 24, false, [active], [saved])
+  try {
+    await ui.terminal.flush()
+    expect(reads).toBe(0)
+  } finally { await ui.destroy() }
+})
+
 test("a saved title stays in place through replay and clears with the conversation", () => {
   const starting: Chat = { ...chat, label: "", status: "starting" }
   const opened = updateChat(starting, { type: "session_opened", workspace: "/work", id: saved.id,
