@@ -39,8 +39,8 @@ test("the dashboard, conversation, review and composer all use a black backgroun
     const painted = terminal.captureSpans().lines.flatMap((line, row) =>
       line.spans.filter((span) => span.bg.toInts().join(",") !== "0,0,0,255")
         .map((span) => [row, span.text]))
-    // Only the two cells of the 60% context bar use a colored background.
-    expect(painted).toEqual([[3, "▆"], [4, "█"]])
+    // Only the masthead and the 60% context bar have colored backgrounds.
+    expect(painted).toEqual([[0, " CIPHER "], [3, "▆"], [4, "█"]])
   } finally {
     act(() => terminal.renderer.destroy())
     await terminal.renderer.closed
@@ -516,20 +516,21 @@ test("the seven-row dashboard shows input usage, activity and model before the t
     })
     const ready = await terminal.waitForFrame((frame) => frame.includes("60%"))
     const [title, usage, , , history, totals, state, transcript] = ready.split("\n")
-    expect(title).toMatch(/◈ cipher +workspace +gpt-5-mini +MicroVM +Sandbox pending/)
+    expect(title).toMatch(/CIPHER +workspace +gpt-5-mini +MicroVM +Sandbox pending/)
     expect(usage).toMatch(/SESSION.*CONTEXT +~60%.*SUBAGENTS +0 active/)
     expect(totals).toContain("~7,200 / 12,000")
     expect(history.split("│")[1]).toContain("█")
     expect(state).toContain("Ready")
     expect(transcript).toContain("You")
     expect(ready.match(/60%/gu)).toHaveLength(1)
-    expect(ready).toContain("Message cipher · /context")
+    expect(ready).toContain("Message Cipher · /context")
     expect(ready).toContain("▸ Message")
     expect(ready).toContain("Tab transcript")
     const shortcuts = terminal.captureSpans().lines.at(-1)!.spans
     const enter = shortcuts.find((span) => span.text.includes("Enter"))
     const send = shortcuts.find((span) => span.text.includes("send"))
     expect(enter?.fg.toInts()).toEqual([255, 134, 46, 255])
+    expect(enter!.attributes & TextAttributes.BOLD).toBe(TextAttributes.BOLD)
     expect(send?.fg.toInts()).toEqual([155, 164, 172, 255])
     act(() => {
       terminal.resize(48, 12)
@@ -759,7 +760,7 @@ test("timed stages update the same transcript rows and preserve summaries and ap
       emit({ type: "status", phase: "idle" })
     })
     const summary = await terminal.waitForFrame((frame) => frame.includes("Updated README.md."))
-    expect(summary).toContain("◈ Cipher")
+    expect(summary).toMatch(/CIPHER +\n +Updated README\.md\./)
     expect(summary).toContain("✓ Thinking · 1.2s")
     expect(summary).toContain("✓ Waiting for approval · 4.6s · Approved")
     expect(summary).toContain("✓ Running edit · 100ms")
@@ -932,7 +933,7 @@ test("Approve all covers this folder for the session after worker confirmation",
       emit({ type: "status", phase: "tool" })
     })
     const active = await terminal.waitForFrame((frame) => frame.includes("Running tool"))
-    expect(active.split("\n")[0]).toMatch(/cipher.*Local +Sandbox pending +Approve all active/)
+    expect(active.split("\n")[0]).toMatch(/CIPHER.*Local +Sandbox pending +Approve all active/)
     expect(active).toContain("/approvals off")
     act(() => {
       emit({ type: "cleared" })
@@ -1096,7 +1097,7 @@ test("a failed save can be retried without clearing the conversation prematurely
       emit({ type: "status", phase: "idle" })
     })
     const cleared = await terminal.waitForFrame((frame) => !frame.includes("Keep until cleared"))
-    expect(cleared).toContain("Message cipher")
+    expect(cleared).toContain("Message Cipher")
     expect(cleared).not.toContain("MEMORY.md changed")
   } finally {
     act(() => terminal.renderer.destroy())

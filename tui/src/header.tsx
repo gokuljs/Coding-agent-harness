@@ -2,6 +2,7 @@ import { basename } from "node:path"
 import { useEffect, useState } from "react"
 import type { ActivityHistory } from "./activity"
 import { contextMeter } from "./context"
+import { Brand } from "./brand"
 import { colors, sessionHeading, visibleText } from "./display"
 import { BoxLoader } from "./loader"
 import { SessionMetrics } from "./metrics"
@@ -114,7 +115,7 @@ export function SessionHeader(props: HeaderProps) {
   if (rows === 7) return (
     <box height={rows} flexDirection="column" flexShrink={0}>
       <box height={1} flexDirection="row" gap={2} paddingX={2}>
-        <text fg={colors.thinking} flexShrink={0}><b>◈ cipher</b></text>
+        <Brand />
         {focus}
         <text fg={colors.text} truncate wrapMode="none" flexGrow={1}><b>{folder}</b></text>
         {model && !grant && <text fg={colors.muted} maxWidth="25%" truncate wrapMode="none">{model}</text>}

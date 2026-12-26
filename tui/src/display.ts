@@ -7,6 +7,8 @@ export const colors = {
   secondary: "#858e96",
   edge: "#444444",
   text: "#f5f0eb",
+  paper: "#fff1cd",
+  print: "#c51a10",
   title: "#c3ccd2",
   muted: "#9ba4ac",
   accent: "#ff862e",

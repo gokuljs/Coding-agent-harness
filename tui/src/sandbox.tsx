@@ -1,6 +1,7 @@
 import type { ScrollBoxRenderable } from "@opentui/core"
 import { useKeyboard, useTerminalDimensions } from "@opentui/react"
 import { useEffect, useRef, useState } from "react"
+import { Brand } from "./brand"
 import { colors, visibleText } from "./display"
 import {
   sandboxConnection, type Deployment, type SandboxConnection, type SandboxRequest, type SandboxState,
@@ -310,7 +311,10 @@ export function Sandbox({ workspace, originalWorkspace, busy, onClose, onSaved, 
     : "↑↓ Move  Enter Choose  " + (page === "menu" ? "r Refresh  " : "") + "Esc Back"
   return (
     <box flexDirection="column" flexGrow={1} backgroundColor={colors.background} paddingX={2} paddingY={1} gap={1}>
-      <text fg={colors.accent} flexShrink={0}>CIPHER   /   {title}</text>
+      <box flexDirection="row" gap={2} flexShrink={0}>
+        <Brand />
+        <text fg={colors.paper} flexShrink={1}><b>{title}</b></text>
+      </box>
       <scrollbox key={page} ref={scroll} height={descriptionRows} flexShrink={1} flexGrow={page === "review" ? 1 : 0} minHeight={1} scrollX={false}>
         <text fg={colors.text} wrapMode={page === "review" ? "char" : "word"}>{visibleText(description)}</text>
       </scrollbox>

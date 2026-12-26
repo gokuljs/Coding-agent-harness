@@ -1,6 +1,7 @@
 import { useKeyboard } from "@opentui/react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { App } from "./app"
+import { Brand } from "./brand"
 import { colors, visibleText } from "./display"
 import type { ExecutionMode } from "./protocol"
 import { Sandbox } from "./sandbox"
@@ -28,7 +29,7 @@ function Startup({ error, retry, exit, resetting }: { error: string; retry: () =
   })
   return (
     <box flexGrow={1} flexDirection="column" backgroundColor={colors.background} paddingX={3} paddingY={1}>
-      <text fg={colors.accent}><b>CIPHER</b></text>
+      <Brand />
       <box height={1} />
       <text fg={error ? colors.attention : colors.text}>{error ? visibleText(error)
         : resetting ? "Clearing saved credentials and settings…" : "Checking private settings…"}</text>

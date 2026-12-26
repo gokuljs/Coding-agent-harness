@@ -29,7 +29,7 @@ function resetBlocker(chats: Chat[]) {
   }
 }
 
-const composerHint = "Message cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
+const composerHint = "Message Cipher · " + commands.map((command) => "/" + command).join(" ") + " /keep <name> /agents /cancel /workspace"
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
 function memoryReview(name?: string) {
@@ -522,7 +522,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
             setVerification(null)
             addEntry("You", event.text, colors.accent)
           }
-          else addEntry("◈ Cipher", event.text, colors.thinking)
+          else addEntry("CIPHER", event.text, colors.paper)
           break
         case "status":
           setStatus(event.phase)
@@ -920,9 +920,9 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
     if (!connected) return "Waiting for the worker"
     if (flatInput && (approval || offline)) return "Message Cipher…"
     if (flatInput) return width < 44 ? "Message Cipher…" : "Message Cipher…  @ files  / commands"
-    if (activeGrant) return width >= 33 ? "Message cipher · /approvals off" : "/approvals off"
+    if (activeGrant) return width >= 33 ? "Message Cipher · /approvals off" : "/approvals off"
     if (lineWidth >= composerHint.length) return composerHint
-    return hints("Message cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
+    return hints("Message Cipher", "/context", "/workspace", "/agents", "/verify", "/feedback", "/checks")
   }
 
   function footerHint() {
@@ -1175,7 +1175,7 @@ function Session({ chatKey, offline, workspace, startWorker, onSwitch, onExit, d
       <text paddingX={inset} fg={colors.muted} wrapMode="word" flexShrink={0}>
         {switching ? footer : footer.split(" · ").map((item, index) => {
           const [key, ...action] = item.split(" ")
-          return <span key={item}>{index ? " · " : ""}<span fg={index === 0 ? colors.accent : colors.text}>{key}</span>{action.length ? " " + action.join(" ") : ""}</span>
+          return <span key={item}>{index ? " · " : ""}<span fg={index === 0 ? colors.accent : colors.paper}><b>{key}</b></span>{action.length ? " " + action.join(" ") : ""}</span>
         })}
       </text>}
     </box>

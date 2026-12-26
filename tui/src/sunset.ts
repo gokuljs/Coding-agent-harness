@@ -103,9 +103,9 @@ const tinyRider = [
 ]
 
 const black = RGBA.fromHex(colors.background)
-const paper = RGBA.fromHex("#fff1cd")
+const paper = RGBA.fromHex(colors.paper)
 const sky = RGBA.fromHex("#cd1815")
-const shadow = RGBA.fromHex("#c51a10")
+const shadow = RGBA.fromHex(colors.print)
 const sun = RGBA.fromHex("#ff9628")
 const dust = RGBA.fromHex("#f56a1b")
 const rock = RGBA.fromHex("#99130d")

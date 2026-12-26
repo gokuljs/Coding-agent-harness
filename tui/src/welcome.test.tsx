@@ -93,6 +93,8 @@ test("the first prompt starts full width, shows panel shortcuts and yields to a 
     expect(frame).toContain("Ctrl+N new")
     expect(frame).toMatch(/[▀▄]/)
     const lines = app.captureSpans().lines
+    const brand = lines.flatMap(line => line.spans).find(span => span.text === " CIPHER ")
+    expect(brand?.bg.toInts()).toEqual([197, 26, 16, 255])
     const title = lines.filter(line => line.spans.some(span =>
       span.text.includes("█") && span.fg.toInts().join() === "255,241,205,255"))
     expect(title).toHaveLength(7)
@@ -233,6 +235,7 @@ test("narrow welcome keeps the folder name and the input in view", async () => {
     act(() => app.resize(40, 18))
     const frame = await app.waitForFrame(f => f.includes("C I P H E R"))
     expect(frame).toContain("█")
+    expect(frame).not.toContain(" CIPHER ")
     expect(frame).toMatch(/openai · test-model +….*\/cipher/)
     expect(frame).toContain("■ Message Cipher")
     expect(frame).toContain("^N new")
