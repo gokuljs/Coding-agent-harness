@@ -5,11 +5,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { App } from "./app"
 import { Brand } from "./brand"
 import { colors, visibleText } from "./display"
+import { plainYes } from "./reset"
 import type { ExecutionMode } from "./protocol"
 import { Sandbox } from "./sandbox"
 import type { SandboxConnection } from "./sandbox-request"
 import type { History, WorkerFactory } from "./sessions"
 import { checkSettings, Setup, type SetupRequest, type SetupState } from "./setup"
+import type { WorkerConnection } from "./worker"
 
 interface BootstrapProps {
   workspace: string
@@ -33,7 +35,7 @@ function startDraft(workspace: string) {
   return { text: "", nextText: "", submitted: false, sessions: false, identity }
 }
 
-function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<typeof startDraft>; error: string; retry: () => void; exit: () => void; resetting?: boolean }) {
+function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<typeof startDraft>; error: string; retry?: () => void; exit: () => void; resetting?: boolean }) {
   const input = useRef<TextareaRenderable>(null)
   const [queued, setQueued] = useState(draft?.submitted)
   const editing = draft && !error && !resetting
@@ -41,15 +43,16 @@ function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<
     if (editing && key.ctrl && key.name === "b") draft.sessions = !draft.sessions
     else if (editing && key.name !== "escape" && !(key.ctrl && key.name === "c")) return
     key.preventDefault()
+    if (resetting && !error) return
     if (key.name === "escape" || key.ctrl && key.name === "c") exit()
-    if (error && key.name === "return") retry()
+    if (error && (resetting ? plainYes(key) : key.name === "return")) retry?.()
   })
   return (
     <box flexGrow={1} flexDirection="column" backgroundColor={colors.background} paddingX={3} paddingY={1}>
       <Brand />
       <box height={1} />
       <text fg={error ? colors.attention : colors.text}>{error ? visibleText(error)
-        : resetting ? "Clearing saved credentials and settings…" : "Checking private settings…"}</text>
+        : resetting ? "Stopping workers and clearing local data…" : "Checking private settings…"}</text>
       <box flexGrow={1} />
       {editing && queued && <text height={1} fg={colors.accent} truncate>Queued · {visibleText(draft.text)}</text>}
       {editing && <box flexDirection="row" backgroundColor={colors.panel} padding={1}>
@@ -70,7 +73,9 @@ function Startup({ error, retry, exit, resetting, draft }: { draft?: ReturnType<
             setQueued(true)
           }} />
       </box>}
-      <text fg={colors.muted}>{error ? "Enter retry   Esc exit" : "Esc exit"}</text>
+      {(!resetting || error) && <text fg={colors.muted}>
+        {error && retry && (resetting ? "y retry reset   " : "Enter retry   ")}Esc exit
+      </text>}
     </box>
   )
 }
@@ -86,6 +91,8 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
   const pending = useRef<AbortController | null>(null)
   const [fresh, setFresh] = useState(false)
   const [chosenMode, setChosenMode] = useState<ExecutionMode>()
+  const workers = useRef(new Set<WorkerConnection>())
+  const retryReset = useRef<SetupRequest | undefined>(undefined)
 
   useEffect(() => {
     const { controller, status } = firstCheck.current ?? checkSettings(request)
@@ -119,29 +126,63 @@ export function Bootstrap({ requestFor, workspace, workerFor, execution, connect
     return () => pending.current?.abort()
   }, [request, attempt, execution, props.resume])
 
-  async function reset() {
-    // Close the live chats and cancel any old model refresh before opening a fresh setup.
+  async function reset(confirmed: SetupRequest) {
+    retryReset.current = undefined
     pending.current?.abort()
     const { signal } = pending.current = new AbortController()
+    draft.text = draft.nextText = ""
+    draft.submitted = draft.sessions = false
     setFresh(true)
     setChosenMode(undefined)
     setSetup(undefined)
     setError("")
+    const stopped = await Promise.allSettled([...workers.current].map(worker => worker.close()))
+    if (signal.aborted) return
+    if (stopped.some(result => result.status === "rejected")) {
+      setError("Reset cancelled. A worker could not stop. Exit and restart Cipher before trying /reset again.")
+      return
+    }
     try {
-      const initial = await request({ action: "reset" }, signal)
-      if (!signal.aborted) setSetup(initial)
+      const initial = await confirmed({ action: "reset" }, signal)
+      if (!signal.aborted) setSetup({ ...initial, complete: false })
     } catch (cause) {
-      if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Could not reset Cipher.")
+      if (signal.aborted) return
+      retryReset.current = confirmed
+      setError(cause instanceof Error ? cause.message : "Could not reset Cipher.")
     }
   }
 
   // Without an explicit override the worker restores a saved chat's own mode
   // or reads the latest preference when a fresh chat sends its first prompt.
-  const launch = useCallback<WorkerFactory>((folder, id, mode, eager) =>
-    workerFor(folder, id, mode ?? chosenMode ?? execution, eager), [workerFor, chosenMode, execution])
+  const launch = useCallback<WorkerFactory>((folder, id, mode, eager) => {
+    const start = workerFor(folder, id, mode ?? chosenMode ?? execution, eager)
+    return (receive, disconnect) => {
+      // Include previously closed chats still flushing a checkpoint. Unmount
+      // and reset must wait for the same shutdown, with no late UI callbacks.
+      let closing: Promise<void> | undefined
+      let disconnected = false
+      const worker: WorkerConnection = {
+        send: input => closing || disconnected ? Promise.reject(new Error("Worker stopped.")) : child.send(input),
+        close: () => closing ??= Promise.resolve().then(() => child.close()).then(() => {
+          workers.current.delete(worker)
+        }),
+      }
+      const child = start(event => {
+        if (!closing && !disconnected) receive(event)
+      }, reason => {
+        if (closing || disconnected) return
+        disconnected = true
+        workers.current.delete(worker)
+        disconnect(reason)
+      })
+      if (!disconnected) workers.current.add(worker)
+      return worker
+    }
+  }, [workerFor, chosenMode, execution])
 
-  if (!setup) return <Startup draft={fresh ? undefined : draft} error={error} exit={props.onExit} resetting={fresh} retry={() => {
-    if (fresh) return void reset()
+  if (!setup && fresh) return <Startup error={error} exit={props.onExit} resetting
+    retry={retryReset.current ? () => retryReset.current && void reset(retryReset.current) : undefined} />
+  if (!setup) return <Startup draft={draft} error={error} exit={props.onExit} retry={() => {
     setError("")
     setAttempt(previous => previous + 1)
   }} />

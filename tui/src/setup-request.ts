@@ -14,12 +14,13 @@ export interface SetupState {
   logfireAvailable: boolean
   catalogs: Record<string, string[]>
   notice?: string
+  resetWarning?: string
 }
 
 export type SetupResult = SetupState & { choice?: "continue" | "fresh" }
 
 export interface SetupInput {
-  action: "status" | "refresh" | "verify" | "save" | "trace" | "reset"
+  action: "status" | "refresh" | "verify" | "save" | "trace" | "reset_preview" | "reset"
   provider?: string
   model?: string
   endpoint?: string
@@ -68,7 +69,8 @@ export function setupRequest(projectRoot: string, workspace: string): SetupReque
         throw new Error("Could not read the setup response.")
       }
       if (typeof result?.error === "string") throw new Error(result.error)
-      if (typeof result?.complete !== "boolean" || !result.catalogs || !Array.isArray(result.credentials)) {
+      if (typeof result?.complete !== "boolean" || !result.catalogs || !Array.isArray(result.credentials) ||
+          (result.resetWarning !== undefined && typeof result.resetWarning !== "string")) {
         throw new Error("Incomplete setup response.")
       }
       return result

@@ -15,21 +15,12 @@ import { ActivityLine, transcriptRows, type StageEntry } from "./transcript"
 import { SessionList, chatName, updateChat, type Chat, type History, type SavedChat, type WorkerFactory } from "./sessions"
 import { resolveWorkspace } from "./workspace"
 import { Setup, type SetupRequest, type SetupResult, type SetupState } from "./setup"
+import { ResetDialog } from "./reset"
 import { Sandbox } from "./sandbox"
 import { WelcomeArt, Identity, WelcomeFooter } from "./welcome"
 import { Mentions, useMentions } from "./mentions"
 
 type Preferences = "settings" | "model" | "sandbox" | "reset"
-
-function resetBlocker(chats: Chat[]) {
-  for (const chat of chats) {
-    if (chat.approval) return "Resolve pending approvals before resetting. Use Ctrl+B to switch chats."
-    if (chat.status !== "idle" && chat.status !== "disconnected") return "Finish or cancel running tasks before resetting. Check Ctrl+B for busy chats."
-    if (chat.pending) return "Review pending suggestions with /memory before resetting. Use Ctrl+B to switch chats."
-    if (chat.review) return "Review pending patches with /apply or close the affected chat before resetting."
-    if (chat.merge && chat.merge !== "integrated") return "Finish pending merges or close the affected chat before resetting."
-  }
-}
 
 const exitChoices = ["Review memories", "Discard and exit", "Cancel"]
 
@@ -57,7 +48,7 @@ interface AppProps {
   history?: History
   resume?: string
   onExit: () => void
-  onReset?: () => void
+  onReset?: (request: SetupRequest) => void
   devLogPath?: string
 }
 
@@ -84,7 +75,6 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   }, [history, active.project])
   const [edited, setEdited] = useState<SetupState>()
   const [modal, configure] = useState<Preferences>()
-  const resetBlocked = modal === "reset" && resetBlocker(chats)
   const [notice, setNotice] = useState("")
   const preferences = edited ?? setup
   const request = useMemo(() => requestFor?.(active.folder), [requestFor, active.folder])
@@ -221,16 +211,6 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   }
 
   useKeyboard(key => {
-    if (modal === "reset") {
-      key.preventDefault()
-      if (key.name === "y" && !key.ctrl && !key.meta && !key.shift && !resetBlocked) {
-        configure(undefined)
-        onReset?.()
-      } else if (["escape", "f3", "n", "return", "enter"].includes(key.name) || (key.ctrl && key.name === "c")) {
-        configure(undefined)
-      }
-      return
-    }
     if (modal) return
     if (confirm) {
       key.preventDefault()
@@ -271,16 +251,8 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
   })
 
   return <box width="100%" height="100%" flexDirection="column" backgroundColor={colors.background}>
-    {modal === "reset" && <box flexGrow={1} flexDirection="column" paddingX={2} paddingY={1} gap={1}>
-      <text fg={colors.attention}><b>Reset Cipher settings?</b></text>
-      <text fg={colors.text}>
-        {"This clears Cipher’s saved credentials and settings, then reopens setup.\n"}
-        {"All open chats stop. Unsent drafts and unapplied changes may be lost.\n"}
-        {"You keep saved chats, shell variables and .env files."}
-      </text>
-      {resetBlocked && <text fg={colors.attention}>{resetBlocked}</text>}
-      <text fg={colors.accent} flexShrink={0}>{resetBlocked ? "Esc cancel" : "Enter or Esc cancel    y reset"}</text>
-    </box>}
+    {modal === "reset" && request && onReset && <ResetDialog chats={chats} request={request}
+      cancel={() => configure(undefined)} confirm={() => onReset(request)} />}
     {modal === "sandbox" && <Sandbox workspace={active.folder} originalWorkspace={active.project} busy={busy}
       onClose={() => configure(undefined)} onSaved={mode => {
         if (preferences) setEdited({ ...preferences, execution: mode })
@@ -308,7 +280,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
         {chats.map(c => (
           <box key={c.key} visible={!full && c === active} flexGrow={1} minWidth={0} height="100%"
             onMouseDown={() => { if (split && !confirm && !modal) focus("chat") }}>
-            <Session chatKey={c.key} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start}
+            <Session chatKey={c.key} resetting={modal === "reset"} offline={!!previewBanner} workspace={c.folder} height={bodyHeight} startWorker={c.start}
               initialDraft={c.key === initialChat.current ? initialDraft : undefined}
               devLogPath={devLogPath} merged={c.merged} pendingPatch={c.review}
               activity={c === active ? activity : undefined} showActivity={focus} onToggleActivity={toggleActivity} background={background}
@@ -316,9 +288,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
               preferences={preferences} onConfig={mode => {
                 if (previewBanner) throw new Error("Settings are unavailable in the offline preview.")
                 if (mode === "reset") {
-                  if (!onReset) throw new Error("Restart Cipher to reset settings.")
-                  const blocker = resetBlocker(chats)
-                  if (blocker) throw new Error(blocker)
+                  if (!onReset || !request) throw new Error("Restart Cipher to reset local data.")
                   setNotice("")
                   configure("reset")
                   return
@@ -346,6 +316,7 @@ export function App({ previewBanner, workspace, resume, workerFor, history, devL
 interface SessionProps {
   initialDraft?: AppProps["initialDraft"]
   chatKey: number
+  resetting: boolean
   offline: boolean
   height: number
   merged?: number
@@ -369,7 +340,7 @@ interface SessionProps {
   onExit: (ready?: boolean) => void
 }
 
-function Session({ chatKey, initialDraft, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
+function Session({ chatKey, resetting, initialDraft, offline, workspace, startWorker, onSwitch, onExit, devLogPath, enabled, width: available, height, split,
   canSplit, activity, showActivity, onToggleActivity, background, onSessions, onChanges, onConfig, preferences, merged, pendingPatch }: SessionProps) {
   const renderer = useRenderer()
   const activityFocused = activity === "list" || activity === "detail"
@@ -508,7 +479,7 @@ function Session({ chatKey, initialDraft, offline, workspace, startWorker, onSwi
   // Keep the text until this specific request is accepted by the worker.
   useEffect(() => {
     const worker = connection.current
-    if (!launch?.requestId || delivery.current !== "waiting" || status !== "idle" || !worker) return
+    if (resetting || !launch?.requestId || delivery.current !== "waiting" || status !== "idle" || !worker) return
     try {
       const folder = resolveWorkspace(launch.workspace)
       const info = statSync(folder, { bigint: true })
@@ -523,7 +494,7 @@ function Session({ chatKey, initialDraft, offline, workspace, startWorker, onSwi
     } catch (error) {
       finishStartup(errorText(error))
     }
-  }, [launch, status])
+  }, [launch, status, resetting])
 
   useEffect(() => {
     if (!merged) return

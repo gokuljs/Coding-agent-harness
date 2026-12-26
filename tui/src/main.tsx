@@ -22,7 +22,7 @@ async function main() {
     console.log("Ctrl+N creates a chat. Ctrl+B switches conversations. Ctrl+G opens the Git diff.")
     console.log("Activity opens beside chats at 108×24 or larger. Ctrl+T, F2 or /activity toggles it.")
     console.log("Use /sessions to switch chats and /workspace <directory> to open another folder.")
-    console.log("Use /reset to clear Cipher’s saved credentials and preferences and reopen setup.")
+    console.log("Use /reset to review and clear local Cipher data across all projects, then reopen setup.")
     return
   }
   if (values.execution !== undefined && values.execution !== "local" && values.execution !== "microvm") {
